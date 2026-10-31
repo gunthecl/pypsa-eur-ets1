@@ -5,14 +5,21 @@ Market Stability Reserve (scripts/msr_simulation.py):
 
 | Script | What it does |
 |---|---|
-| `build_eur28_adm.sbatch` | Base run for 28 countries (EU27 without CY/MT, plus GB, NO, CH), one node per country, TYNDP 2026 commodity prices (`cluster/build_variant.py`) |
-| `rolling_msr_eur28_adm.sbatch` | Rolling window 2025-2060 (two periods per window) with the MSR loop; 2025 at a fixed allowance price of 73 EUR/t; first without, then with a non-ETS cap (-65 % by 2050) (`cluster/run_rolling_msr.py`) |
+| `rolling_msr_eur28_adm.sbatch` | Rolling window 2025-2060 (two periods per window) with the MSR loop (`scripts/run_rolling_msr.py` via `cluster/run_rolling_msr.py`); 2025 at a fixed allowance price of 73 EUR/t; first without, then with a non-ETS cap (-65 % by 2050) |
 | `perfect_2060_msr.sbatch` | Perfect foresight 2025-2060 with the MSR loop, starting from the supply of a rolling run (`cluster/run_perfect_msr_2060.py`) |
-| `verify_pf_dispatch.sbatch` | Checks a perfect-foresight result by dispatching every period as a single-year network (`scripts/verify_pf_dispatch.py`) |
+| `verify_pf_dispatch.sbatch` | Checks a perfect-foresight result (a rolling window or a PF run, `NETWORK`) by dispatching every period as a single-year network (`scripts/verify_pf_dispatch.py`) |
 
-Time resolution 730 segments (`RES`, e.g. `--export=ALL,RES=50seg` for quick tests),
-Gurobi barrier without crossover. All drivers store their progress, so a job that hits
-the 24 h limit continues where it stopped when submitted again.
+The setup is `config/config.ets_eur28.yaml`: 28 countries (EU27 without CY/MT, plus GB,
+NO, CH), one node per country, 730 time segments, TYNDP 2026 commodity prices. Further
+config files go in `CONFIGS` (e.g. `--export=ALL,CONFIGS=config/my_overlay.yaml`). The
+drivers build the shared resources (`resources/ets_eur28/`), the grid path and the
+myopic 2025 seed (`results/ets_eur28_seed2025/`) themselves on the first run; each run
+keeps its own composed networks. Gurobi barrier without crossover. All drivers store
+their progress, so a job that hits the 24 h limit continues where it stopped when
+submitted again.
+
+`build_eur28_adm.sbatch`, `build_variant.py` and `make_bundle.sh` belong to the earlier
+workflow (before PyPSA-Eur v2026.09) and no longer work.
 
 ## Resources (measured)
 
@@ -26,23 +33,25 @@ job above ~340 GB never starts there; use `--partition=standard --qos=short` for
 
 ## 1. Transfer
 
-Option A, archive of a laptop run (code, configs, data and the run's `resources/`). On the laptop, in Git Bash:
+Code: clone the repository on the cluster, or copy a commit from the laptop (Git Bash):
 
 ```bash
-bash cluster/make_bundle.sh                 # creates pypsa_cluster_bundle.tar.gz (~5-6 GB)
-scp pypsa_cluster_bundle.tar.gz pik-cluster:/p/tmp/<user>/
+git archive --format=tar HEAD | gzip > code.tar.gz
+scp code.tar.gz pik-cluster:/p/tmp/<user>/
+# on the cluster, in an empty folder:  tar -xzf ../code.tar.gz
 ```
 
-On the cluster:
+Data: `data/` is gitignored. Compute nodes are offline, so everything the workflow
+downloads must be there before a job starts. Reuse an existing data folder without
+extra space as hard links (`cp -aln <old checkout>/data/. data/`), copy files only the
+laptop has (e.g. manual downloads, `data/costs/archive/v0.15.0/costs_20{55,60}.csv`),
+then check on a login node that nothing is left to download:
 
 ```bash
-mkdir -p /p/tmp/<user>/pypsa-adb-industry && cd /p/tmp/<user>/pypsa-adb-industry
-tar -xzf ../pypsa_cluster_bundle.tar.gz
+pixi run snakemake --configfile config/config.ets_eur28.yaml -n --quiet rules     results/ets_eur28/networks/solved_2060.nc      # no retrieve_* jobs may remain
 ```
 
-Option B, git: clone the repository on the cluster, then copy the gitignored inputs:
-`data/` except `data/cutout` (including `data/costs/primary/v0.13.3/costs_20{45,55,60}.csv`)
-and, to reuse a laptop run, its `resources/<run>/`.
+Missing downloads can be run on the login node (`--until retrieve_<name>`).
 
 ## 2. Environment
 
@@ -100,16 +109,16 @@ of simultaneous sessions, so several jobs at the same time may need several free
 
 The PIK Snakemake profile (pik-piam/pypsa-eur-iam) submits every rule as its own SLURM
 job via the SLURM executor. These drivers instead use one allocation in which Snakemake
-runs locally, because they call only a few rules per solve (e.g. `prepare_perfect_foresight`,
-`solve_sector_network_perfect`) and with the profile their resources would come from the
+runs locally, because they call only a few rules per solve (`compose_network`,
+`solve_network`) and with the profile their resources would come from the
 rule definitions: the solve would get `solving: mem` (30 GB) and 6 h,
-`prepare_perfect_foresight` the profile default of 1 GB / 20 min - both far too little. `restart-times: 2` would also rerun a
+`compose_network` the profile default of 1 GB / 20 min - both far too little. `restart-times: 2` would also rerun a
 failed multi-hour solve twice. Partition (`priority`) and the excluded node follow the profile.
 
 The driver keeps `--rerun-triggers mtime` (the profile uses `code`/`input`/`params`): the
-archive does not carry Snakemake's metadata, and the scripts changed after the input
-networks were built, so a code trigger could rebuild upstream rules instead of reusing the
-copied `resources/`. Compute nodes are offline; `storage-cached-http-skip-remote-checks`
+ETS settings reach the solves through environment variables, which Snakemake does not
+track, so the drivers decide themselves what to rebuild (they delete the composed and
+solved networks of a window before building it). Compute nodes are offline; `storage-cached-http-skip-remote-checks`
 is set in the driver as in the profile, and nothing needs downloading.
 
 ## 4. Submit
@@ -123,8 +132,7 @@ export SBATCH_ACCOUNT=<your account>
 
 ```bash
 mkdir -p cluster/logs                          # SLURM opens the log files before the script runs
-sbatch cluster/build_eur28_adm.sbatch          # base run, once
-sbatch cluster/rolling_msr_eur28_adm.sbatch    # rolling window with the MSR
+sbatch cluster/rolling_msr_eur28_adm.sbatch    # rolling window with the MSR (builds the resources)
 sbatch cluster/perfect_2060_msr.sbatch         # perfect foresight with the MSR
 ```
 
@@ -141,8 +149,10 @@ grep committed cluster/logs/<job name>-<jobid>.out   # rolling: one line per com
 ## 5. Results
 
 - Rolling window: `results/<run>/rolling_msr_summary.json` (per window: iterations, supply,
-  net emissions, prices, model and MSR TNAC) and `results/<run>/msr_state.csv` (per year:
-  cap, supply, intake, release, TNAC, MSR stock).
+  net emissions, prices, model and MSR TNAC), `results/<run>/msr_state.csv` (per year:
+  cap, supply, intake, release, TNAC, MSR stock), the solved windows
+  `results/<run>/windows/window_<P1>_<P2>.nc` and the committed periods
+  `results/<run>/committed/committed_<P1>.nc`.
 - Perfect foresight: `results/<run>/pfmsr_state.json` (per iteration) and
   `results/<run>/networks/final.nc`.
 - ETS prices per period (EUR/t) are also stored in the networks' `meta`.
@@ -152,7 +162,5 @@ grep committed cluster/logs/<job name>-<jobid>.out   # rolling: one line per com
 - **Out of memory**: raise `--mem`, or reduce `--cpus-per-task` (threads add some memory).
 - **Infeasible**: the job stops with a traceback; computing the infeasible subsystem can take
   hours on this model size, so cancel it (`scancel <jobid>`) and diagnose with smaller runs.
-- **Snakemake tries to rebuild inputs**: the archive includes all inputs of this run. If it
-  still wants to rerun upstream rules, check that file timestamps survived the transfer
-  (`tar` keeps them) and that `resources/<run>/` is complete.
-- **Locked directory** after a killed job: `pixi run snakemake --configfile <the run's config> --unlock`.
+- **Snakemake tries to download**: a dataset is missing in `data/` (see 1. Transfer).
+- **Locked directory** after a killed job: `pixi run snakemake --configfile config/config.ets_eur28.yaml --unlock`.

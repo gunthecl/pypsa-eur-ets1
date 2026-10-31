@@ -21,11 +21,15 @@
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR}"
 export PATH="$HOME/.pixi/bin:$PATH"   # batch jobs do not read ~/.bashrc
+export PYTHONIOENCODING=utf-8
 mkdir -p cluster/logs
 
 echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
-# start from the supply of the rolling run with the same credit cap (_cr50to100_..._tg_lh_li);
-# periods it does not cover fall back to the cap
+# start from the supply of the rolling run (scripts/run_rolling_msr.py, tag _p25);
+# periods it does not cover fall back to the cap. Further config files in CONFIGS.
+CONFIGS="config/config.ets_eur28.yaml ${CONFIGS:-}"
+ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_p25}"
+# shellcheck disable=SC2086
 pixi run python cluster/run_perfect_msr_2060.py --threads "${SLURM_CPUS_PER_TASK}" \
-    --initial-guess rolling:results/pathway_myopia_vs_perfect_eu27_fixed25_730seg_2060_tyndp_rolling_msrc_cr50to100_cov_crk_tg_lh_li/rolling_msr_summary.json
+    --configfile ${CONFIGS} --initial-guess "rolling:${ROLLING}/rolling_msr_summary.json"
 echo "end: $(date)"
