@@ -2550,6 +2550,23 @@
         }
       }
     },
+    "EtsWindowConfig": {
+      "description": "Rolling-window solves of the ETS/MSR drivers.",
+      "properties": {
+        "brownfield_network": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Network with the committed capacities of the previous window; the first planning horizon starts from it (brownfield) instead of the existing capacities of the base year."
+        }
+      }
+    },
     "ExistingCapacitiesConfig": {
       "description": "Configuration for `existing_capacities` settings.",
       "properties": {
@@ -14685,6 +14702,23 @@
           "default": true,
           "description": "Add retrofittable H2 boilers and force the fixed gas boiler fleet to follow heat demand.",
           "type": "boolean"
+        }
+      }
+    },
+    "ets_window": {
+      "description": "Rolling-window solves of the ETS/MSR drivers.",
+      "properties": {
+        "brownfield_network": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Network with the committed capacities of the previous window; the first planning horizon starts from it (brownfield) instead of the existing capacities of the base year."
         }
       }
     }

@@ -72,6 +72,17 @@ class PerfectForesightConfig(BaseModel):
     )
 
 
+class EtsWindowConfig(BaseModel):
+    """Rolling-window solves of the ETS/MSR drivers."""
+
+    brownfield_network: str | None = Field(
+        None,
+        description="Network with the committed capacities of the previous "
+        "window; the first planning horizon starts from it (brownfield) instead "
+        "of the existing capacities of the base year.",
+    )
+
+
 class EtsIndustryConfigUpdater(ConfigUpdater):
     name: str = ""
     docs_url: str | None = None
@@ -172,4 +183,5 @@ class EtsIndustryConfigUpdater(ConfigUpdater):
                 PerfectForesightConfig,
                 Field(default_factory=PerfectForesightConfig),
             ),
+            ets_window=(EtsWindowConfig, Field(default_factory=EtsWindowConfig)),
         )

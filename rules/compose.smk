@@ -186,6 +186,12 @@ def get_compose_inputs(w):
         else:
             raise ValueError(f"Invalid foresight type: {foresight}")
 
+    # ETS rolling window: committed state of the previous window as the
+    # brownfield of the window's first horizon (scripts/_ets_industry_config.py)
+    window_brownfield = cfg["ets_window"]["brownfield_network"]
+    if window_brownfield and horizon == horizons[0]:
+        inputs["window_brownfield"] = window_brownfield
+
     # imported by compose_network.py; listed so code changes trigger reruns
     inputs["code_dependencies"] = [
         "scripts/add_electricity.py",

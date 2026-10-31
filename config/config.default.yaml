@@ -1581,3 +1581,7 @@ weather_years:
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#perfect_foresight_cf
 perfect_foresight:
   retrofit_gas_boilers: true
+
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#ets_window_cf
+ets_window:
+  brownfield_network:

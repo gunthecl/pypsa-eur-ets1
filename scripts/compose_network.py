@@ -90,7 +90,12 @@ if __name__ == "__main__":
         | (SECTOR_RENEWABLE_CARRIERS & set(n.generators.carrier))
     )
 
-    if foresight != "overnight" and is_first_horizon:
+    # ETS rolling window (ets_window.brownfield_network): the window's first
+    # horizon starts from the committed state of the previous window instead
+    # of the existing capacities of the base year
+    window_brownfield = inputs.get("window_brownfield") if is_first_horizon else None
+
+    if foresight != "overnight" and is_first_horizon and not window_brownfield:
         add_existing_capacities(n, inputs, params, costs)
         if foresight == "myopic":
             adjust_renewable_capacity_limits(
@@ -102,6 +107,15 @@ if __name__ == "__main__":
     if foresight == "myopic" and not is_first_horizon:
         apply_brownfield(
             n, n_previous, inputs, params, current_horizon, renewable_carriers
+        )
+    elif window_brownfield:
+        apply_brownfield(
+            n,
+            pypsa.Network(window_brownfield),
+            inputs,
+            params,
+            current_horizon,
+            renewable_carriers,
         )
 
     if foresight == "perfect":
