@@ -8,10 +8,10 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from functools import partial, wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Callable, Union
 
 import atlite
 import fiona
@@ -990,7 +990,7 @@ def rename_techs(label: str) -> str:
 
 
 def load_cutout(
-    cutout_files: Union[str, list[str]], time: Union[None, pd.DatetimeIndex] = None
+    cutout_files: str | list[str], time: None | pd.DatetimeIndex = None
 ) -> atlite.Cutout:
     """
     Load and optionally combine multiple cutout files.
@@ -1037,3 +1037,60 @@ def load_costs(cost_file: str) -> pd.DataFrame:
     """
 
     return pd.read_csv(cost_file, index_col=0)
+
+
+def convert_lines_to_transport_links(n: pypsa.Network) -> None:
+    """
+    Replace AC lines by a transport model of lossy, unidirectional link pairs.
+
+    Each line becomes a forward link and a ``-reversed`` link, both with losses
+    of 3% per 1000 km and the line's loading limit (``s_max_pu``), expansion
+    bounds and capital cost (on the forward link only). The two capacities are
+    kept equal by ``add_lossy_bidirectional_link_constraints`` in
+    solve_network. A single bidirectional link with efficiency < 1 would turn
+    losses into gains on reverse flows, letting loop flows create energy.
+    """
+    lines = n.lines
+    if lines.empty:
+        return
+
+    attrs = dict(
+        carrier="DC",
+        p_nom_extendable=lines.s_nom_extendable.values,
+        p_nom=lines.s_nom.values,
+        p_nom_min=lines[["s_nom", "s_nom_min"]].max(axis=1).values,
+        p_nom_max=lines.s_nom_max.values,
+        p_max_pu=lines.s_max_pu.values,
+        p_min_pu=0,
+        efficiency=(1 - 0.03 * lines.length / 1e3).values,
+        marginal_cost=0,
+    )
+    n.add(
+        "Link",
+        lines.index,
+        bus0=lines.bus0.values,
+        bus1=lines.bus1.values,
+        length=lines.length.values,
+        capital_cost=lines.capital_cost.values,
+        **attrs,
+    )
+    reversed_i = lines.index + "-reversed"
+    n.add(
+        "Link",
+        reversed_i,
+        bus0=lines.bus1.values,
+        bus1=lines.bus0.values,
+        length=0,
+        capital_cost=0,
+        **attrs,
+    )
+
+    if "reversed" not in n.links:
+        n.links["reversed"] = False
+    n.links["reversed"] = n.links["reversed"].fillna(False).astype(bool)
+    n.links.loc[reversed_i, "reversed"] = True
+    if "length_original" in n.links:
+        n.links.loc[lines.index, "length_original"] = lines.length.values
+        n.links.loc[reversed_i, "length_original"] = lines.length.values
+
+    n.remove("Line", lines.index)

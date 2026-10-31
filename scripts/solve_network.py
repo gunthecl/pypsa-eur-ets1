@@ -27,10 +27,11 @@ Additionally, some extra constraints specified in :mod:`solve_network` are added
 """
 
 import importlib
+import importlib.util
+import json
 import logging
 import os
 import re
-import sys
 from functools import partial
 from typing import Any
 
@@ -48,6 +49,7 @@ from scripts._benchmark import memory_logger
 from scripts._helpers import (
     PYPSA_V1,
     configure_logging,
+    convert_lines_to_transport_links,
     get,
     set_scenario_config,
     update_config_from_wildcards,
@@ -267,8 +269,22 @@ def add_co2_sequestration_limit(
     if not n.investment_periods.empty:
         nyears = n.snapshot_weightings.groupby(level="period").generators.sum() / 8760
         periods = n.investment_periods
+        # PyPSA's own define_operational_limit scales the LHS (the actual
+        # sequestered-CO2 level) by investment_period_weightings.years for
+        # multi-period stores with e_initial_per_period=True (confirmed via
+        # pypsa/optimization/global_constraints.py's stores_per_period branch
+        # - real years per period, e.g. 5.0 for 5-year-spaced horizons here).
+        # The RHS below must match that scaling, or the constraint becomes
+        # years-times too tight - confirmed empirically: without this factor,
+        # a real perfect-foresight solve's sequestration usage matched
+        # limit_dict[period]/years almost exactly (5.0/25 Mt in 2025), not
+        # the intended limit_dict[period] itself.
+        period_years = n.investment_period_weightings["years"]
         limit = pd.Series(
-            {period: nyears[period] * get(limit_dict, period) for period in periods}
+            {
+                period: nyears[period] * period_years[period] * get(limit_dict, period)
+                for period in periods
+            }
         )
         limit.index = limit.index.map(lambda s: f"co2_sequestration_limit-{s}")
         names = limit.index
@@ -368,8 +384,42 @@ def add_retrofit_gas_boiler_constraint(
     n: pypsa.Network, snapshots: pd.DatetimeIndex
 ) -> None:
     """
-    Allow retrofitting of existing gas boilers to H2 boilers and impose load-following must-run condition on existing gas boilers.
-    Modifies the network in place, no return value.
+    Allow retrofitting of existing gas boilers to H2 boilers and impose a
+    combined load-following must-run condition on the existing (fixed)
+    gas-boiler fleet at each heat bus. Modifies the network in place, no
+    return value.
+
+    One equality per (bus, snapshot) pins the *combined heat output* of
+    every fixed-vintage gas boiler plus its retrofitted-H2 counterpart at
+    that bus to a demand-proportional schedule, leaving the model free to
+    choose how that pinned total is split across vintages and between
+    gas/H2 - this is what makes the "must run, but the fuel is a free
+    choice" intent actually satisfiable.
+
+    Two real bugs, both confirmed via IIS on perfect-foresight solves, are
+    fixed here relative to the original per-vintage version:
+
+    1. Over-determination: the original pinned each vintage's dispatch
+       independently (one equality per vintage), which is over-determined
+       whenever more than one fixed vintage shares a bus (true at every
+       historically-built heat bus) - confirmed infeasible at GB0 0 rural
+       heat, the UK's DST-transition representative snapshot. Fixed by
+       grouping into one equality per bus, covering the combined fleet.
+
+    2. Capacity/demand mismatch: pinning to `profile * fleet_capacity`
+       (profile=1 at the bus's own peak-demand snapshot) implicitly assumes
+       the fixed fleet's rated heat-output capacity exactly equals that
+       peak demand. Real historical capacity and demand come from different
+       data sources and don't match exactly - at GB0 0 rural heat the fleet
+       could put out ~14.9 GW while peak demand is ~12.3 GW, so pinning to
+       full capacity at the peak hour force-feeds ~2.6 GW nowhere, with no
+       heat storage/dump at this bus to absorb it - a second, independent
+       infeasibility, confirmed via IIS after fix 1 alone. Fixed by capping
+       the reference capacity used for scaling at that bus's own peak
+       demand, which guarantees the pinned output can never exceed local
+       demand at any snapshot (profile <= 1 always), while still preserving
+       the demand-proportional must-run shape whenever the fleet has enough
+       capacity to reach it.
 
     n : pypsa.Network
         The PyPSA network to be modified
@@ -388,36 +438,121 @@ def add_retrofit_gas_boiler_constraint(
     p_nom = n.links.loc[gas_i, "p_nom"]
     n.links.loc[gas_i, "p_nom"] = 0
 
-    # heat profile
+    # heat profile (per bus/period, 0-1 normalised to that bus's own peak
+    # demand within the period) plus the raw peak itself (needed below to
+    # cap the fleet's reference capacity - see bug 2 in the docstring).
     cols = n.loads_t.p_set.columns[
         n.loads_t.p_set.columns.str.contains("heat")
         & ~n.loads_t.p_set.columns.str.contains("industry")
         & ~n.loads_t.p_set.columns.str.contains("agriculture")
     ]
-    profile = n.loads_t.p_set[cols].div(
-        n.loads_t.p_set[cols].groupby(level=0).max(), level=0
-    )
+    peak_by_period = n.loads_t.p_set[cols].groupby(level=0).max()
+    profile = n.loads_t.p_set[cols].div(peak_by_period, level=0)
     # to deal if max value is zero
     profile.fillna(0, inplace=True)
     profile.rename(columns=n.loads.bus.to_dict(), inplace=True)
-    profile = profile.reindex(columns=n.links.loc[gas_i, "bus1"])
-    profile.columns = gas_i
-
-    rhs = profile.mul(p_nom)
+    peak_by_period.rename(columns=n.loads.bus.to_dict(), inplace=True)
+    # broadcast each period's peak back out to every snapshot in that period
+    peak = peak_by_period.reindex(n.snapshots, level=0)
 
     dispatch = n.model["Link-p"]
     active = get_activity_mask(n, c, snapshots, gas_i)
-    rhs = rhs[active]
-    if PYPSA_V1:
-        p_gas = dispatch.sel(name=gas_i)
-        p_h2 = dispatch.sel(name=h2_i)
-    else:
-        p_gas = dispatch.sel(Link=gas_i)
-        p_h2 = dispatch.sel(Link=h2_i)
+    link_dim = "name" if PYPSA_V1 else "Link"
+    efficiency = n.links.loc[gas_i.union(h2_i), "efficiency"]
 
-    lhs = p_gas + p_h2
+    bus_of_gas = n.links.loc[gas_i, "bus1"]
+    # h2_i is assumed index-aligned with gas_i by vintage, exactly as the
+    # previous implementation's elementwise `p_gas + p_h2` pairing relied on.
+    h2_of_gas = pd.Series(h2_i.values, index=gas_i)
 
-    n.model.add_constraints(lhs == rhs, name="gas_retrofit")
+    for bus in bus_of_gas.unique():
+        vintages = bus_of_gas[bus_of_gas == bus].index
+        if bus not in profile.columns:
+            continue
+
+        # time-varying total heat-output capacity: only vintages still
+        # active (within build_year + lifetime) at a given snapshot
+        # contribute, so retiring vintages don't leave a stale requirement
+        # behind; converted to heat units (p_nom * efficiency) so it's
+        # directly comparable to demand.
+        active_here = active[vintages]
+        p_nom_heat = p_nom.loc[vintages] * efficiency.loc[vintages]
+        fleet_heat_capacity_t = (
+            active_here.astype(float).mul(p_nom_heat, axis=1).sum(axis=1)
+        )
+        if (fleet_heat_capacity_t == 0).all():
+            continue
+
+        # cap the reference capacity at the bus's own peak demand: this
+        # guarantees rhs(t) = profile(t) * capacity <= profile(t) * peak
+        # <= demand(t) at every snapshot, so the pinned fleet output can
+        # never exceed what the bus actually needs (bug 2).
+        capacity_for_scaling = pd.concat(
+            [fleet_heat_capacity_t, peak[bus]], axis=1
+        ).min(axis=1)
+
+        rhs = profile[bus].mul(capacity_for_scaling)
+        rhs = rhs.where(active_here.any(axis=1))
+
+        h2_vintages = pd.Index(h2_of_gas.loc[vintages].values)
+        eff_gas = xr.DataArray(
+            efficiency.loc[vintages].values, dims=link_dim, coords={link_dim: vintages}
+        )
+        eff_h2 = xr.DataArray(
+            efficiency.loc[h2_vintages].values,
+            dims=link_dim,
+            coords={link_dim: h2_vintages},
+        )
+        p_gas_heat = (dispatch.sel({link_dim: vintages}) * eff_gas).sum(link_dim)
+        p_h2_heat = (dispatch.sel({link_dim: h2_vintages}) * eff_h2).sum(link_dim)
+        lhs = p_gas_heat + p_h2_heat
+
+        n.model.add_constraints(lhs == rhs, name=f"gas_retrofit-{bus}")
+
+
+def fix_zero_cost_capacities(n: pypsa.Network, size: float = 1e7) -> None:
+    """
+    Turn extendable generators and links without capital cost into fixed
+    capacities of ``size`` MW.
+
+    Their optimal size is indeterminate (any size above the peak flow costs
+    nothing), so the barrier solver lets these variables drift to arbitrary,
+    huge values (~1e9 MW), which hurts conditioning. Fixing them removes the
+    capacity variables altogether. Excluded are links whose capacity enters
+    other constraints (charger/discharger ratios, reversed link pairs, CHP
+    ratios, pipeline retrofits, DC vintages) and anything with a minimum load,
+    which a large fixed capacity would turn into a huge must-run. ``size`` must
+    stay well above the largest flow these components ever carry: the EU gas
+    supply alone peaks at ~1.3e6 MW in the 730seg EU27 runs.
+    """
+    gens = n.generators
+    gens_i = gens.index[
+        gens.p_nom_extendable & (gens.capital_cost == 0) & (gens.p_min_pu <= 0)
+    ]
+    links = n.links
+    reversed_ = links.get("reversed", pd.Series(False, index=links.index))
+    coupled = links.carrier.str.contains(
+        "charger|CHP|pipeline|^DC$", regex=True
+    ) | reversed_.fillna(False).astype(bool)
+    links_i = links.index[
+        links.p_nom_extendable
+        & (links.capital_cost == 0)
+        & (links.p_min_pu <= 0)
+        & ~coupled
+    ]
+    for c, idx in [("Generator", gens_i), ("Link", links_i)]:
+        df = n.static(c)
+        if c == "Link":
+            dynamic_min = n.links_t.p_min_pu
+        else:
+            dynamic_min = n.generators_t.p_min_pu
+        idx = idx.difference(dynamic_min.columns[(dynamic_min > 0).any()])
+        df.loc[idx, "p_nom"] = np.maximum(df.loc[idx, "p_nom"], size)
+        df.loc[idx, "p_nom_extendable"] = False
+        logger.info(
+            f"Fixed {len(idx)} zero-cost {c}s at {size:g} MW: "
+            f"{sorted(df.loc[idx, 'carrier'].unique())}"
+        )
 
 
 def prepare_network(
@@ -459,6 +594,9 @@ def prepare_network(
         ):
             df.where(df.abs() > solve_opts["clip_p_max_pu"], other=0.0, inplace=True)
 
+    if fixed_size := solve_opts.get("fix_zero_cost_capacities"):
+        fix_zero_cost_capacities(n, fixed_size)
+
     if load_shedding := solve_opts.get("load_shedding"):
         # intersect between macroeconomic and surveybased willingness to pay
         # http://journal.frontiersin.org/article/10.3389/fenrg.2015.00055/full
@@ -476,6 +614,20 @@ def prepare_network(
             marginal_cost=load_shedding,  # Eur/MWh
             p_nom=np.inf,
         )
+        if solve_opts.get("load_shedding_sinks"):
+            # diagnostic: also absorb surplus at the same penalty, so forced
+            # production (e.g. minimum part loads) cannot cause infeasibility
+            n.add(
+                "Generator",
+                buses_i,
+                " load sink",
+                bus=buses_i,
+                carrier="load",
+                marginal_cost=-load_shedding,
+                p_min_pu=-1,
+                p_max_pu=0,
+                p_nom=np.inf,
+            )
 
     if solve_opts.get("curtailment_mode"):
         n.add("Carrier", "curtailment", color="#fedfed", nice_name="Curtailment")
@@ -1061,6 +1213,39 @@ def add_chp_constraints(n):
         n.model.add_constraints(lhs <= rhs, name="chplink-backpressure")
 
 
+def add_dc_vintage_expansion_limit(n: pypsa.Network) -> None:
+    """
+    Cap the combined capacity of all investment-period vintages of a DC link.
+
+    In perfect foresight, prepare_perfect_foresight turns each line (and each
+    extendable DC link) into one extendable link per period, named
+    ``<name>-<period>``, each carrying the full ``p_nom_max``. Without this
+    constraint the vintages' bounds add up, so a corridor could reach a multiple
+    of the ``s_nom_max`` it has in the myopic pathway.
+    """
+    dc = n.links.query("carrier == 'DC' and p_nom_extendable")
+    periods = "|".join(str(p) for p in n.investment_periods)
+    corridor = pd.Series(
+        dc.index.str.replace(rf"-({periods})$", "", regex=True), index=dc.index
+    )
+    corridor = corridor[corridor.duplicated(keep=False)]
+    p_nom_max = dc.p_nom_max[corridor.index].groupby(corridor).max()
+    p_nom_max = p_nom_max[np.isfinite(p_nom_max)]
+    corridor = corridor[corridor.isin(p_nom_max.index)]
+    if corridor.empty:
+        return
+
+    dim = "name" if PYPSA_V1 else "Link-ext"
+    groups = xr.DataArray(
+        corridor.values, coords={dim: corridor.index}, dims=dim, name="corridor"
+    )
+    lhs = n.model["Link-p_nom"].loc[corridor.index].groupby(groups).sum()
+    rhs = xr.DataArray(p_nom_max.rename_axis("corridor"))
+
+    n.model.add_constraints(lhs <= rhs, name="Link-DC_vintage_expansion_limit")
+    logger.info(f"Capped combined vintage capacity for {len(p_nom_max)} DC corridors.")
+
+
 def add_pipe_retrofit_constraint(n):
     """
     Add constraint for retrofitting existing CH4 pipelines to H2 pipelines.
@@ -1222,7 +1407,9 @@ def extra_functionality(
     if n._multi_invest:
         add_carbon_constraint(n, snapshots)
         add_carbon_budget_constraint(n, snapshots)
-        add_retrofit_gas_boiler_constraint(n, snapshots)
+        if config.get("perfect_foresight", {}).get("retrofit_gas_boilers", True):
+            add_retrofit_gas_boiler_constraint(n, snapshots)
+        add_dc_vintage_expansion_limit(n)
     else:
         add_co2_atmosphere_constraint(n, snapshots)
 
@@ -1235,9 +1422,15 @@ def extra_functionality(
     if n.params.custom_extra_functionality:
         source_path = n.params.custom_extra_functionality
         assert os.path.exists(source_path), f"{source_path} does not exist"
-        sys.path.append(os.path.dirname(source_path))
         module_name = os.path.splitext(os.path.basename(source_path))[0]
-        module = importlib.import_module(module_name)
+        # load exactly this file: a module search via sys.path picked up a stray
+        # copy of the same name in the working directory instead
+        spec = importlib.util.spec_from_file_location(module_name, source_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        logger.info(
+            f"Loaded custom extra functionality from {os.path.abspath(source_path)}"
+        )
         custom_extra_functionality = getattr(module, module_name)
         custom_extra_functionality(n, snapshots, snakemake)  # pylint: disable=E0601
 
@@ -1268,6 +1461,42 @@ def check_objective_value(n: pypsa.Network, solving: dict) -> None:
                 f"Objective value {n.objective} differs from expected value "
                 f"{expected_value} by more than {atol}."
             )
+
+
+def period_years_override() -> dict[int, list[int]]:
+    """
+    Calendar years each investment period stands for, if set by the ETS/MSR
+    drivers (PF_PERIOD_YEARS, JSON {period: [years]}), e.g. the centred mapping
+    2030 -> 2028..2032 with the first period reduced to its future years.
+    """
+    return {
+        int(p): v
+        for p, v in json.loads(os.environ.get("PF_PERIOD_YEARS", "{}")).items()
+    }
+
+
+def apply_period_years(n: pypsa.Network, config: dict) -> None:
+    """
+    Discount weight of each investment period = sum of the social discount
+    factors of the calendar years it stands for (PF_PERIOD_YEARS), relative to
+    the first period's year as before. For a uniform shift (centred periods)
+    this only scales all weights by a constant; it matters for a period that
+    covers fewer years, e.g. the first one when part of it is history.
+    """
+    years = period_years_override()
+    if not years or not len(n.investment_periods):
+        return
+    r = config["costs"]["social_discountrate"]
+    base = n.investment_periods[0]
+    for period in n.investment_periods:
+        if int(period) in years:
+            n.investment_period_weightings.at[period, "objective"] = sum(
+                (1 + r) ** -(y - base) for y in years[int(period)]
+            )
+    logger.info(
+        "Period weights from PF_PERIOD_YEARS: "
+        f"{n.investment_period_weightings.objective.round(4).to_dict()}"
+    )
 
 
 def solve_network(
@@ -1359,6 +1588,7 @@ def solve_network(
     # add to network for extra_functionality
     n.config = config
     n.params = params
+    apply_period_years(n, config)
 
     if rolling_horizon and rule_name == "solve_operations_network":
         kwargs["horizon"] = cf_solving.get("horizon", 365)
@@ -1385,14 +1615,150 @@ def solve_network(
             )
         check_objective_value(n, solving)
 
-    if "warning" in condition:
-        raise RuntimeError("Solving status 'warning'. Discarding solution.")
+    # Capture the EtsCap constraint's shadow price (EUR/t) - PyPSA auto-assigns
+    # duals for its own GlobalConstraints (e.g. CO2Limit, visible via
+    # n.global_constraints["mu"] after reload) but NOT for custom constraints
+    # added via extra_functionality/custom_extra_functionality, which are
+    # otherwise lost on export (confirmed: n.model isn't persisted to netCDF).
+    # Mutating `config` in-place here propagates into n.meta at export time
+    # (n.meta = dict(snakemake.config, ...) in __main__ below), and n.meta DOES
+    # round-trip through netCDF export/reload (verified empirically - contrary
+    # to an earlier assumption that it was write-only).
+    if (
+        condition == "optimal"
+        and n.model is not None
+        and "EtsCap" in n.model.constraints
+    ):
+        ets_dual = n.model.dual["EtsCap"]
+        ets_price = (
+            float(ets_dual.values) if hasattr(ets_dual, "values") else float(ets_dual)
+        )
+        config["ets_cap_shadow_price_eur_per_t"] = -ets_price
+        logger.info(f"EtsCap shadow price captured: {-ets_price:.2f} EUR/t")
+
+    # NonEtsCap: the residual "old total cap - ETS1 cap" constraint applying
+    # only to non-ETS-covered emissions (see data/custom_extra_functionality.py).
+    # Same capture mechanism as EtsCap above.
+    if (
+        condition == "optimal"
+        and n.model is not None
+        and "NonEtsCap" in n.model.constraints
+    ):
+        non_ets_dual = n.model.dual["NonEtsCap"]
+        non_ets_price = (
+            float(non_ets_dual.values)
+            if hasattr(non_ets_dual, "values")
+            else float(non_ets_dual)
+        )
+        config["non_ets_cap_shadow_price_eur_per_t"] = -non_ets_price
+        logger.info(f"NonEtsCap shadow price captured: {-non_ets_price:.2f} EUR/t")
+
+    # Perfect-foresight variant: one EtsCap-{period} constraint per investment
+    # period (see data/custom_extra_functionality.py's ETS_CAP_MT_BY_YEAR block).
+    # Same round-trip-via-config approach as the myopic case above, but storing a
+    # {period: price} dict instead of one scalar.
+    if condition == "optimal" and n.model is not None:
+        period_prices = {}
+        for cname in n.model.constraints:
+            if not cname.startswith("EtsCap-"):
+                continue
+            period = cname.removeprefix("EtsCap-")
+            dual = n.model.dual[cname]
+            price = float(dual.values) if hasattr(dual, "values") else float(dual)
+            # The dual is in present-value objective units: the cap binds one
+            # representative year that the objective counts with the period's
+            # discounted weighting. Divide it out to get EUR/t in that year.
+            weighting = n.investment_period_weightings.objective[int(period)]
+            period_prices[period] = -price / weighting
+        if period_prices:
+            config["ets_cap_shadow_price_eur_per_t_by_year"] = period_prices
+            logger.info(f"EtsCap-by-year shadow prices captured: {period_prices}")
+
+    # Carbon removals credited against the ETS cap (ETS_CREDIT_REMOVALS, see
+    # data/custom_extra_functionality.py): surrendered allowances are the gross
+    # ETS emissions minus this credit, so drivers need it for TNAC accounting.
+    if condition == "optimal" and n.model is not None:
+        credits = {
+            c: float(n.model.solution[c]) / 1e6
+            for c in n.model.variables
+            if c.startswith("EtsRemovalCredit")
+        }
+        if credits:
+            config["ets_removal_credit_mt"] = credits
+            logger.info(
+                f"ETS removal credit (Mt, over the solved snapshots): {credits}"
+            )
+
+    # Non-ETS cap (NonEtsCap-{period}, NON_ETS_CAP_MT in
+    # data/custom_extra_functionality.py): EUR/t in the period's own year
+    if condition == "optimal" and n.model is not None:
+        non_ets = {
+            c.removeprefix("NonEtsCap-"): -float(n.model.dual[c].values)
+            / n.investment_period_weightings.objective[
+                int(c.removeprefix("NonEtsCap-"))
+            ]
+            for c in n.model.constraints
+            if c.startswith("NonEtsCap-")
+        }
+        if non_ets:
+            config["non_ets_price_eur_per_t_by_year"] = non_ets
+            logger.info(f"Non-ETS cap shadow prices (EUR/t): {non_ets}")
+
+    # Banking with explicit bank variables (TnacBalance-{period}, see
+    # data/custom_extra_functionality.py). One more allowance per year in
+    # period p raises that period's balance rhs by years_p; the dual of that
+    # equality is the change in (discounted) objective, so the EUR/t price in
+    # the period's own year is -dual * years_p / objective weighting.
+    if condition == "optimal" and n.model is not None:
+        balance = [c for c in n.model.constraints if c.startswith("TnacBalance-")]
+        if balance:
+            weightings = n.investment_period_weightings
+            years_override = period_years_override()
+            duals, prices = {}, {}
+            for cname in balance:
+                period = int(cname.removeprefix("TnacBalance-"))
+                dual = float(n.model.dual[cname].values)
+                duals[str(period)] = dual
+                n_years = (
+                    len(years_override[period])
+                    if period in years_override
+                    else weightings.years[period]
+                )
+                prices[str(period)] = -dual * n_years / weightings.objective[period]
+            config["ets_tnac_balance_dual_by_year"] = duals
+            config["ets_tnac_price_eur_per_t_by_year"] = prices
+            config["ets_bank_mt_by_year"] = {
+                p: float(n.model.solution[f"EtsBank-{p}"]) / 1e6 for p in prices
+            }
+            logger.info(f"Allowance prices with banking (EUR/t): {prices}")
+            logger.info(f"Bank at end of period (Mt): {config['ets_bank_mt_by_year']}")
 
     if "infeasible" in condition:
+        # PYPSA_SKIP_IIS: fail at once (an IIS of a large multi-period model can
+        # take longer than the solve itself, e.g. for the ETS outer-loop drivers)
+        if os.environ.get("PYPSA_SKIP_IIS"):
+            raise RuntimeError(
+                "Solving status 'infeasible' (IIS skipped, PYPSA_SKIP_IIS)."
+            )
         labels = n.model.compute_infeasibilities()
         logger.info(f"Labels:\n{labels}")
         n.model.print_infeasibilities()
         raise RuntimeError("Solving status 'infeasible'. Infeasibilities computed.")
+
+    # Catch-all for any other non-ok status (e.g. status="warning" with
+    # condition="other" - the pattern Gurobi returns after "Numerical trouble
+    # encountered": 0 primals, 0 duals, objective=nan). The two checks above
+    # only match specific termination conditions by substring, so a network
+    # that never actually solved could previously fall through both and get
+    # exported as if it were a valid result - confirmed to happen for real
+    # via a genuinely infeasible model that Gurobi's barrier method couldn't
+    # certify cleanly (an ill-conditioned/hard-to-detect infeasibility, not a
+    # numerics bug).
+    if not rolling_horizon and status != "ok":
+        raise RuntimeError(
+            f"Solving status '{status}' with termination condition '{condition}'. "
+            "Discarding solution."
+        )
 
 
 if __name__ == "__main__":
@@ -1417,6 +1783,10 @@ if __name__ == "__main__":
 
     n = pypsa.Network(snakemake.input.network)
     planning_horizons = snakemake.wildcards.get("planning_horizons", None)
+
+    if snakemake.config["electricity"].get("transmission_model", "ac") == "transport":
+        logger.info("Solving with the transport model (lines as lossy link pairs).")
+        convert_lines_to_transport_links(n)
 
     prepare_network(
         n,
