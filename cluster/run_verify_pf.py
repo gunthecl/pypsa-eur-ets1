@@ -4,9 +4,10 @@
 """
 Cluster wrapper for the PF verification scripts (scripts/verify_pf_dispatch.py,
 scripts/verify_pf_overnight.py): opens the Gurobi licence tunnel, checks the
-licence and runs the given script with its arguments.
+licence, reopens the tunnel before every Snakemake call and runs the given
+script with its arguments.
 
-    pixi run python cluster/run_verify_pf.py scripts/verify_pf_dispatch.py --network ... --out ...
+    pixi run python cluster/run_verify_pf.py scripts/verify_pf_dispatch.py --network ...
 """
 
 import logging
@@ -20,8 +21,14 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "cluster"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from gurobi_hpc import check_gurobi_license, setup_gurobi_tunnel_and_env  # noqa: E402
+import ets_workflow as w  # noqa: E402
+from gurobi_hpc import (  # noqa: E402
+    check_gurobi_license,
+    ensure_tunnel,
+    setup_gurobi_tunnel_and_env,
+)
 
 # no GitHub version check when loading networks (urlopen without timeout
 # through the licence proxy)
@@ -36,6 +43,14 @@ def main() -> None:
         Path(__file__).with_name("gurobi_tunnel.yaml").read_text(encoding="utf-8")
     )
     tunnel = setup_gurobi_tunnel_and_env(tunnel_config)
+    # the scripts import the same ets_workflow module (sys.modules)
+    run_snakemake = w.run_snakemake
+
+    def run_snakemake_with_tunnel(*a, **k):
+        ensure_tunnel(tunnel_config)
+        return run_snakemake(*a, **k)
+
+    w.run_snakemake = run_snakemake_with_tunnel
     try:
         if not check_gurobi_license():
             raise SystemExit(

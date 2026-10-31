@@ -1,16 +1,17 @@
-# SPDX-FileCopyrightText: : 2023- The PyPSA-Eur Authors
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
 #
 # SPDX-License-Identifier: MIT
 
 """
 Test 2 of the perfect-foresight verification: each investment period of a
-solved perfect-foresight network, cut out as a single-year overnight network
-with the capacities fixed at the PF result, dispatched with a plain annual ETS
-cap (the myopic EtsCap, ETS_CAP_MT) set to the PF run's net ETS emissions of
-that period. The cap's shadow price must equal the PF allowance price of the
-period (the TnacBalance dual converted with -mu*Y/W in solve_network), and the
-dispatch must reproduce the PF period (ETS emissions, credited removals,
-electricity prices up to the period's objective weighting).
+solved perfect-foresight network (a rolling window or a PF MSR run), cut out
+as a single-year overnight network with the capacities fixed at the PF result,
+dispatched with a plain annual ETS cap (the myopic EtsCap, ETS_CAP_MT) set to
+the PF run's net ETS emissions of that period. The cap's shadow price must
+equal the PF allowance price of the period (the TnacBalance dual converted
+with -mu*Y/W in solve_network), and the dispatch must reproduce the PF period
+(ETS emissions, credited removals, electricity prices up to the period's
+objective weighting).
 
 Inter-period links of the PF network are cut as follows: assets active in the
 period only, capacities fixed at p_nom_opt; per-period cyclic stores and
@@ -19,55 +20,50 @@ start from the PF level at the end of the previous period; per-period global
 constraints are kept for this period (the sequestration limit is added again
 by prepare_network for the single year).
 
+The cut network is solved by the workflow's solve rule as the composed
+network of a test run (resources/<run>/networks/composed_<period>.nc, only
+the solve rule is allowed to run) on the shared resources of the base config.
+
 Usage:
-    python scripts/verify_pf_dispatch.py --network results/<pf run>/networks/final.nc \
-        --config config/<generated>.yaml --out results/verify_pf/test2 --periods 2030,2040
+    python scripts/verify_pf_dispatch.py --network results/<run>/windows/window_2030_2035.nc \
+        --periods 2030,2035 --threads 12
 """
 
 import argparse
-import copy
 import json
 import logging
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pypsa
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-sys.path.insert(0, str(REPO_ROOT / "data"))
-sys.path.insert(0, str(REPO_ROOT))
 
-import solve_network as sn  # noqa: E402
-from custom_extra_functionality import ETS_CO2_PORTS, port_efficiency  # noqa: E402
-from run_msr_myopic_fixed25 import SCOPE_SCALE  # noqa: E402
-from run_rolling_msr_fixed25 import credit_max_real_mt  # noqa: E402
+import ets_workflow as w  # noqa: E402
+from run_rolling_msr import DEFAULT_CONFIG, credit_max_real_mt  # noqa: E402
 
 logger = logging.getLogger("verify_pf")
 
-NOM = {
-    "Generator": "p_nom",
-    "Link": "p_nom",
-    "Store": "e_nom",
-    "StorageUnit": "p_nom",
-    "Line": "s_nom",
-}
 STATIC = ["Carrier", "Bus", "Load", "Generator", "Link", "Store", "StorageUnit", "Line"]
-
-
-def credit_max_model_mt(period: int) -> float:
-    """Credit cap of a period in model units, as in the rolling run."""
-    return SCOPE_SCALE * credit_max_real_mt(period)
-
-
-def active(df: pd.DataFrame, period: int) -> pd.Series:
-    """PyPSA's activity rule: build_year <= period < build_year + lifetime."""
-    return (df.build_year <= period) & (period < df.build_year + df.lifetime)
+STEP = 0.005  # cap shift for the price bracket, share of gross ETS emissions
+SLACK_EUR_PER_MWH = 1e5
+# environment of the drivers that must not reach the dispatch solves
+DRIVER_ENV = [
+    "ETS_TNAC_WINDOW",
+    "ETS_CAP_MT_BY_YEAR",
+    "ETS_FIXED_PRICE",
+    "GRID_PATH_FILE",
+    "GRID_PATH_IDLE_FIX",
+    "PF_PERIOD_YEARS",
+    "NON_ETS_CAP_MT",
+    "ETS_CREDIT_REMOVALS",
+    "ETS_CREDIT_REMOVALS_FROM_YEAR",
+    "ETS_CREDIT_MAX_MT",
+]
 
 
 def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
@@ -84,9 +80,9 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
         df = n.static(c).copy()
         if df.empty:
             continue
-        if c in NOM:
-            nom = NOM[c]
-            df = df[active(df, period)]
+        if c in w.NOM:
+            nom = w.NOM[c]
+            df = df[w.active(df, period)]
             df[nom] = df[f"{nom}_opt"]
             df[f"{nom}_min"] = 0.0
             df[f"{nom}_extendable"] = False
@@ -96,9 +92,9 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
             through = ~df.e_cyclic & ~per & ~df.e_initial_per_period.astype(bool)
             if previous is not None:
                 # only stores that also ran in the previous period carry its end
-                # level; period-specific copies (e.g. a year's HVC waste stock,
-                # see get_period_specific_assets) keep their own e_initial
-                through &= active(df, previous)
+                # level; period-specific copies (e.g. a year's budget) keep their
+                # own e_initial
+                through &= w.active(df, previous)
             if previous is not None and through.any():
                 last = n.snapshots[n.snapshots.get_level_values("period") == previous][
                     -1
@@ -141,93 +137,103 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
     return m
 
 
-def ets_emissions_mt(n: pypsa.Network, snapshots) -> float:
-    """ETS-covered emissions (Mt/yr) from link flows, as the constraint counts them."""
-    w = n.snapshot_weightings.generators.loc[snapshots]
-    total = 0.0
-    for carrier, (bus_col, eff_col) in ETS_CO2_PORTS.items():
-        links = n.links[
-            (n.links.carrier == carrier)
-            & (n.links[bus_col].map(n.buses.carrier) == "co2")
-        ]
-        cols = n.links_t.p0.columns.intersection(links.index)
-        if cols.empty:
-            continue
-        eff = port_efficiency(links.loc[cols], eff_col)
-        total += float(
-            n.links_t.p0.loc[snapshots, cols]
-            .mul(w, axis=0)
-            .mul(eff.values, axis=1)
+def mean_prices(n: pypsa.Network, snapshots) -> pd.Series:
+    mp = n.buses_t.marginal_price.loc[snapshots]
+    wt = n.snapshot_weightings.objective.loc[snapshots]
+    return mp.mul(wt.values, axis=0).sum() / wt.sum()
+
+
+class DispatchRun:
+    """Single-year solves of cut-out periods through the workflow's solve rule."""
+
+    def __init__(self, args):
+        self.configfiles = [Path(f).resolve() for f in args.configfile]
+        config = w.load_config(self.configfiles)
+        self.base = config["run"]["name"]
+        self.run = args.run or f"{self.base}_verify_dispatch"
+        self.threads = args.threads
+        self.solver_options = config["solving"]["solver"]["options"]
+        self.resources = REPO_ROOT / "resources" / self.run / "networks"
+        self.results = REPO_ROOT / "results" / self.run
+
+    def overlay(self, period: int) -> Path:
+        slack = {
+            "enable": True,
+            "default_cost": SLACK_EUR_PER_MWH,
+            "all_carriers": True,
+        }
+        return w.write_overlay(
+            self.results / "config" / f"dispatch_{period}.yaml",
+            {
+                "run": {
+                    "name": self.run,
+                    "shared_resources": {
+                        "policy": self.base,
+                        "exclude": ["networks/composed"],
+                    },
+                },
+                "foresight": "overnight",
+                "planning_horizons": [period],
+                "solving": {
+                    "options": {
+                        "noisy_costs": False,
+                        "load_shedding": slack,
+                        "load_sinks": slack,
+                    },
+                    "solver_options": {self.solver_options: {"threads": self.threads}},
+                },
+            },
+        )
+
+    def dispatch(self, m: pypsa.Network, period: int, env: dict) -> tuple:
+        """
+        Solve the cut-out period. Every bus gets a shedding and a sink
+        generator at SLACK_EUR_PER_MWH: they keep the solver away from
+        numerically infeasible corners of the fixed-capacity problem and must
+        stay at ~0 - their energy is reported.
+        """
+        composed = self.resources / f"composed_{period}.nc"
+        composed.parent.mkdir(parents=True, exist_ok=True)
+        m.export_to_netcdf(str(composed))
+        target = self.results / "networks" / f"solved_{period}.nc"
+        w.run_snakemake(
+            [*self.configfiles, self.overlay(period)],
+            target,
+            env,
+            cores=self.threads,
+            extra_args=["--allowed-rules", "solve_network"],
+        )
+        s = pypsa.Network(str(target))
+        price = s.meta.get("ets_cap_shadow_price_eur_per_t")
+        credit = s.meta.get("ets_removal_credit_mt", {}).get("EtsRemovalCredit", 0.0)
+        slack = s.generators.index[s.generators.carrier == "load"]
+        slack_mwh = float(
+            s.generators_t.p[slack.intersection(s.generators_t.p.columns)]
+            .abs()
+            .mul(s.snapshot_weightings.generators, axis=0)
             .sum()
             .sum()
         )
-    return total / 1e6 / (w.sum() / 8760)
-
-
-def mean_prices(n: pypsa.Network, snapshots) -> pd.Series:
-    mp = n.buses_t.marginal_price.loc[snapshots]
-    w = n.snapshot_weightings.objective.loc[snapshots]
-    return mp.mul(w.values, axis=0).sum() / w.sum()
-
-
-STEP = 0.005  # cap shift for the price bracket, share of gross ETS emissions
-SLACK_EUR_PER_MWH = 1e5
-
-
-def dispatch(n: pypsa.Network, period: int, config: dict, params) -> tuple:
-    """
-    Cut out and dispatch one period. Every bus gets a shedding and a sink
-    generator at SLACK_EUR_PER_MWH (solving option load_shedding[_sinks]): they
-    keep the solver away from numerically infeasible corners of the fixed-
-    capacity problem and must stay at ~0 - their energy is reported.
-    """
-    m = period_network(n, period)
-    solving = copy.deepcopy(config["solving"])
-    solving["options"]["load_shedding"] = SLACK_EUR_PER_MWH
-    solving["options"]["load_shedding_sinks"] = True
-    sn.prepare_network(
-        m,
-        solving["options"],
-        foresight="overnight",
-        planning_horizons=str(period),
-        co2_sequestration_potential=config["sector"].get(
-            "co2_sequestration_potential", 200
-        ),
-    )
-    cfg = copy.deepcopy(config)
-    sn.solve_network(
-        m, config=cfg, params=params, solving=solving, planning_horizons=str(period)
-    )
-    price = cfg.get("ets_cap_shadow_price_eur_per_t")
-    credit = (
-        float(m.model.solution["EtsRemovalCredit"].values) / 1e6
-        if "EtsRemovalCredit" in m.model.variables
-        else 0.0
-    )
-    slack = m.generators.index[m.generators.carrier == "load"]
-    slack_mwh = float(
-        m.generators_t.p[slack]
-        .abs()
-        .mul(m.snapshot_weightings.generators, axis=0)
-        .sum()
-        .sum()
-    )
-    return m, price, credit, slack_mwh
+        return s, price, credit, slack_mwh
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--network", required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--network", required=True, help="solved PF network")
+    parser.add_argument(
+        "--configfile",
+        nargs="+",
+        default=[str(DEFAULT_CONFIG)],
+        help="base config files of the PF run (run.name = shared resources)",
+    )
+    parser.add_argument("--run", default=None, help="run name of the test solves")
     parser.add_argument("--periods", default=None)
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    dr = DispatchRun(args)
 
     n = pypsa.Network(args.network)
     meta = n.meta
@@ -243,49 +249,29 @@ def main():
         if args.periods
         else list(n.investment_periods)
     )
+    gross_by_period = w.ets_emissions_by_period_mt(n)
+    shared = REPO_ROOT / "resources" / dr.base
 
-    config = yaml.safe_load(Path(args.config).read_text())
-    config["foresight"] = "overnight"
-    config["solving"]["options"]["noisy_costs"] = False
-    options = config["solving"]["solver"]["options"]
-    config["solving"]["solver_options"][options]["threads"] = args.threads
-    custom = str(REPO_ROOT / "data" / "custom_extra_functionality.py")
-    params = SimpleNamespace(custom_extra_functionality=custom)
-    # custom_extra_functionality(n, snapshots, snakemake) reads the module-level name
-    sn.snakemake = SimpleNamespace(
-        config=config,
-        params=params,
-        input=SimpleNamespace(),
-        wildcards=SimpleNamespace(),
-    )
-    for k in [
-        "ETS_TNAC_WINDOW",
-        "ETS_CAP_MT_BY_YEAR",
-        "ETS_FIXED_PRICE",
-        "GRID_PATH_FILE",
-        "PF_PERIOD_YEARS",
-    ]:
-        os.environ.pop(k, None)
-    os.environ["ETS_SPARSE_EMISSIONS"] = "1"
-
-    report_path = out / "report.json"
+    report_path = dr.results / "report.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
     for period in periods:
         if str(period) in report:
             continue
-        sns = n.snapshots[n.snapshots.get_level_values("period") == period]
-        gross_pf = ets_emissions_mt(n, sns)
+        env = w.base_env()
+        for k in DRIVER_ENV:
+            env.pop(k, None)
+        env["ETS_SPARSE_EMISSIONS"] = "1"
+        env["ETS_EU_LEVEL_SHARE"] = json.dumps(w.eu_level_shares(shared, [period]))
+        gross_pf = gross_by_period[period]
         credit = credit_pf.get(period, 0.0)
         net_pf = gross_pf - credit
-        os.environ["ETS_CAP_MT"] = repr(net_pf)
+        env["ETS_CAP_MT"] = repr(net_pf)
         if credit > 0 or period >= 2040:
-            os.environ["ETS_CREDIT_REMOVALS"] = "1"
-            os.environ["ETS_CREDIT_MAX_MT"] = repr(credit_max_model_mt(period))
-        else:
-            os.environ.pop("ETS_CREDIT_REMOVALS", None)
-            os.environ.pop("ETS_CREDIT_MAX_MT", None)
+            env["ETS_CREDIT_REMOVALS"] = "1"
+            env["ETS_CREDIT_MAX_MT"] = repr(w.SCOPE_SCALE * credit_max_real_mt(period))
 
-        m, price, credit_on, slack_mwh = dispatch(n, period, config, params)
+        m = period_network(n, period)
+        s, price, credit_on, slack_mwh = dr.dispatch(m, period, env)
         # the cap price is unique only if the abatement curve has no step at the
         # cap: a gap above 1 % is checked by moving the cap by -/+ STEP (the
         # prices there bracket the range of valid shadow prices at the cap)
@@ -298,14 +284,14 @@ def main():
             bracket = []
             # shift relative to gross emissions: the net cap is ~0 once removals offset them
             for sign in (-1, 1):
-                os.environ["ETS_CAP_MT"] = repr(net_pf + sign * STEP * gross_pf)
-                bracket.append(dispatch(n, period, config, params)[1])
-            os.environ["ETS_CAP_MT"] = repr(net_pf)
+                env["ETS_CAP_MT"] = repr(net_pf + sign * STEP * gross_pf)
+                bracket.append(dr.dispatch(m, period, env)[1])
 
-        pr_pf, pr_on = mean_prices(n, sns), mean_prices(m, m.snapshots)
-        ac = m.buses.index[m.buses.carrier == "AC"]
+        sns = n.snapshots[n.snapshots.get_level_values("period") == period]
+        pr_pf, pr_on = mean_prices(n, sns), mean_prices(s, s.snapshots)
+        ac = s.buses.index[s.buses.carrier == "AC"]
         ratio = (pr_pf[ac] / pr_on[ac]).replace([np.inf, -np.inf], np.nan).dropna()
-        w = float(n.investment_period_weightings.objective[period])
+        wo = float(n.investment_period_weightings.objective[period])
         y = float(n.investment_period_weightings.years[period])
         report[str(period)] = {
             "pf_price_eur_t": pf_price.get(period),
@@ -316,9 +302,9 @@ def main():
             "pf_gross_mt": gross_pf,
             "pf_credit_mt": credit,
             "pf_net_mt": net_pf,
-            "dispatch_gross_mt": ets_emissions_mt(m, m.snapshots),
+            "dispatch_gross_mt": w.ets_emissions_mt(s, period),
             "dispatch_credit_mt": credit_on,
-            "objective_weight": w,
+            "objective_weight": wo,
             "years_weight": y,
             "ac_price_ratio_pf_over_dispatch_median": float(ratio.median())
             if len(ratio)
@@ -328,13 +314,13 @@ def main():
             else None,
             "ac_price_mean_pf_raw": float(pr_pf[ac].mean()),
             "ac_price_mean_dispatch": float(pr_on[ac].mean()),
-            "dispatch_objective": float(m.objective),
+            "dispatch_objective": float(s.objective),
             "slack_mwh": slack_mwh,
             "price_at_cap_minus_plus_step": bracket,
         }
-        report_path.write_text(json.dumps(report, indent=1))
+        w.dump_json(report_path, report)
         logger.info(f"period {period}: {report[str(period)]}")
-        del m
+        del s, m
 
     for p, r in report.items():
         print(
@@ -357,8 +343,10 @@ def main():
                     "price_at_cap_minus_plus_step",
                 ]
             },
+            flush=True,
         )
 
 
 if __name__ == "__main__":
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     main()

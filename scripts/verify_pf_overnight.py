@@ -1,145 +1,42 @@
-# SPDX-FileCopyrightText: : 2023- The PyPSA-Eur Authors
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
 #
 # SPDX-License-Identifier: MIT
 
 """
-Test 1 of the perfect-foresight verification: one prepared sector network
-solved (a) as a standard PyPSA-Eur overnight optimisation and (b) through the
-perfect-foresight path (prepare_perfect_foresight with one investment period,
-multi-period solve) with
+Test 1 of the perfect-foresight verification: one planning horizon solved
+(a) as a myopic single-horizon run and (b) as a perfect-foresight run with
+this one investment period. Both compose the horizon from the existing
+capacities on the shared resources of the base config; (b) adds the
+perfect-foresight preparation (prepare_perfect_foresight, multi-period
+snapshots, solve). With one period the weightings are 1, so (b) must reproduce
+(a): objective, capacities and prices.
 
-    w1: years = 1, objective weight = 1  -> must reproduce (a) exactly
-    w5: years = 5, objective weight = sum of the 5 discount factors of the
-        period  -> same solution, objective = weight x (a)
-
-Both use the same config (the run's generated config), solver and extra
-functionality; noisy costs are switched off so the two problems are the same
-up to the formulation. The ETS/MSR constraints are env-driven and stay off.
+Noisy costs are switched off so the two problems are the same up to the
+formulation. The ETS/MSR constraints are env-driven and stay off.
 
 Usage:
-    python scripts/verify_pf_overnight.py --year 2040 --threads 12 \
-        --network resources/<run>/networks/base_s_29___2040.nc \
-        --config config/<generated>.yaml --out results/verify_pf/test1_2040
+    python scripts/verify_pf_overnight.py --year 2030 --threads 12 \
+        [--configfile config/config.ets_eur28.yaml <overlay>]
 """
 
 import argparse
-import copy
-import json
 import logging
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pypsa
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-sys.path.insert(0, str(REPO_ROOT))
-# the drivers' switch for perfect foresight under PyPSA >= 1.0 (upstream PyPSA-Eur
-# refuses it); verifying that path is the point of this test
-os.environ["ETS_MSR_ALLOW_PYPSA1_PERFECT"] = "1"
 
-import prepare_perfect_foresight as ppf  # noqa: E402
-import solve_network as sn  # noqa: E402
+import ets_workflow as w  # noqa: E402
+from run_rolling_msr import DEFAULT_CONFIG  # noqa: E402
+from verify_pf_dispatch import DRIVER_ENV  # noqa: E402
 
 logger = logging.getLogger("verify_pf")
-
-COMPONENTS = {
-    "Generator": "p_nom",
-    "Link": "p_nom",
-    "Store": "e_nom",
-    "StorageUnit": "p_nom",
-    "Line": "s_nom",
-}
-
-
-def load_config(path: Path, foresight: str, threads: int) -> dict:
-    config = yaml.safe_load(path.read_text())
-    config["foresight"] = foresight
-    opts = config["solving"]["options"]
-    opts["noisy_costs"] = False
-    opts["custom_extra_functionality"] = None
-    options = config["solving"]["solver"]["options"]
-    config["solving"]["solver_options"][options]["threads"] = threads
-    return config
-
-
-def solve(n: pypsa.Network, config: dict, planning_horizons: str | None) -> None:
-    solving = copy.deepcopy(config["solving"])
-    params = SimpleNamespace(custom_extra_functionality=None)
-    # as solve_network's __main__ (the perfect path converts the lines in
-    # prepare_perfect_foresight already, so this is a no-op there)
-    np.random.seed(solving["options"].get("seed", 123))
-    if (
-        config["electricity"].get("transmission_model", "ac") == "transport"
-        and not n.lines.empty
-    ):
-        sn.convert_lines_to_transport_links(n)
-    sn.prepare_network(
-        n,
-        solving["options"],
-        foresight=config["foresight"],
-        planning_horizons=planning_horizons,
-        co2_sequestration_potential=config["sector"].get(
-            "co2_sequestration_potential", 200
-        ),
-        limit_max_growth=config["sector"].get("limit_max_growth"),
-    )
-    sn.solve_network(
-        n,
-        config=config,
-        params=params,
-        solving=solving,
-        planning_horizons=planning_horizons,
-    )
-
-
-def perfect_network(
-    path: Path,
-    year: int,
-    config: dict,
-    years_w: float,
-    objective_w: float,
-    out_dir: Path,
-) -> pypsa.Network:
-    """The perfect-foresight preparation (prepare_perfect_foresight __main__) for one period."""
-    # one period: concat_networks derives the year weighting from the gap to the
-    # next period, which does not exist (NaN) -> skip its weighting and set both
-    # weights explicitly
-    weighting = ppf.get_investment_weighting
-    ppf.get_investment_weighting = lambda time_weighting, r: pd.Series(
-        1.0, index=time_weighting.index
-    )
-    try:
-        n = ppf.concat_networks(
-            [year], [str(path)], config["costs"]["social_discountrate"]
-        )
-    finally:
-        ppf.get_investment_weighting = weighting
-    n.investment_period_weightings.loc[year, "years"] = years_w
-    n.investment_period_weightings.loc[year, "objective"] = objective_w
-    ppf.adjust_lvlimit(n)
-    ppf.adjust_CO2_glc(n)
-    ppf.adjust_stores(n)
-    if config.get("perfect_foresight", {}).get("phase_outs", True):
-        ppf.set_all_phase_outs(n, [year])
-    if config.get("perfect_foresight", {}).get("retrofit_gas_boilers", True):
-        ppf.add_H2_boilers(n)
-    ppf.set_carbon_constraints(n, co2_budget=config["co2_budget"], sector_opts="")
-    ppf.update_heat_pump_efficiency(n=n, years=[year])
-    ppf.reduce_capacities_perfect(n)
-    # as in the pipeline (prepare_perfect_foresight writes the network, the solve
-    # rule reads it): the round trip turns concat_networks' string timesteps into
-    # timestamps matching the time series
-    tmp = out_dir / f"_prepared_{year}_{years_w:g}.nc"
-    ppf.sanitize_custom_columns(n)
-    ppf.sanitize_carriers(n, config)
-    n.export_to_netcdf(tmp)
-    return pypsa.Network(tmp)
 
 
 def strip_year(name: str) -> str:
@@ -150,25 +47,24 @@ def strip_year(name: str) -> str:
 
 def capacities(n: pypsa.Network) -> pd.Series:
     out = {}
-    for c, attr in COMPONENTS.items():
+    for c, attr in w.NOM.items():
         df = n.static(c)
         if df.empty:
             continue
-        col = f"{attr}_opt"
-        s = df[col].groupby(df.index.map(strip_year)).sum()
+        s = df[f"{attr}_opt"].groupby(df.index.map(strip_year)).sum()
         for k, v in s.items():
             out[(c, k)] = v
     return pd.Series(out)
 
 
-def bus_prices(n: pypsa.Network) -> pd.DataFrame:
+def bus_prices(n: pypsa.Network) -> pd.Series:
     """Snapshot-weighted mean marginal price per bus, single-index snapshots."""
     mp = n.buses_t.marginal_price
-    w = n.snapshot_weightings.objective
+    wt = n.snapshot_weightings.objective
     if isinstance(mp.index, pd.MultiIndex):
         mp = mp.droplevel(0)
-        w = w.droplevel(0)
-    return mp.mul(w, axis=0).sum() / w.sum()
+        wt = wt.droplevel(0)
+    return mp.mul(wt, axis=0).sum() / wt.sum()
 
 
 def compare(ref: pypsa.Network, other: pypsa.Network, weight: float) -> dict:
@@ -231,67 +127,76 @@ def compare(ref: pypsa.Network, other: pypsa.Network, weight: float) -> dict:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--year", type=int, required=True)
-    parser.add_argument("--network", required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--configfile",
+        nargs="+",
+        default=[str(DEFAULT_CONFIG)],
+        help="base config files (run.name = shared resources)",
+    )
     parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--variants", default="overnight,w1,w5")
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
+    configfiles = [Path(f).resolve() for f in args.configfile]
+    config = w.load_config(configfiles)
+    base = config["run"]["name"]
+    options = config["solving"]["solver"]["options"]
+    out = REPO_ROOT / "results" / f"{base}_verify_pf_test1_{args.year}"
 
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    path = Path(args.network)
-    year = args.year
-    variants = args.variants.split(",")
-    r = yaml.safe_load(Path(args.config).read_text())["costs"]["social_discountrate"]
-    w5 = float(sum((1 + r) ** -t for t in range(5)))
+    env = w.base_env()
+    for k in DRIVER_ENV + ["ETS_CAP_MT"]:
+        env.pop(k, None)
 
     solved = {}
-    for v in variants:
-        target = out / f"{v}.nc"
-        if target.exists():
-            solved[v] = pypsa.Network(target)
-            logger.info(f"{v}: reusing {target}")
-            continue
-        if v == "overnight":
-            config = load_config(Path(args.config), "overnight", args.threads)
-            n = pypsa.Network(path)
-            solve(n, config, str(year))
-        else:
-            config = load_config(Path(args.config), "perfect", args.threads)
-            years_w, objective_w = (1.0, 1.0) if v == "w1" else (5.0, w5)
-            n = perfect_network(path, year, config, years_w, objective_w, out)
-            solve(n, config, None)
-        n.export_to_netcdf(target)
-        solved[v] = n
-        logger.info(f"{v}: objective {n.objective:.6e}")
-
-    report = {"year": year, "network": str(path), "w5": w5}
-    if "overnight" in solved:
-        for v, weight in [("w1", 1.0), ("w5", w5)]:
-            if v in solved:
-                report[f"overnight_vs_{v}"] = compare(
-                    solved["overnight"], solved[v], weight
-                )
-    (out / "report.json").write_text(json.dumps(report, indent=1))
-    for k, rep in report.items():
-        if isinstance(rep, dict):
-            print(
-                k,
-                {
-                    x: rep[x]
-                    for x in [
-                        "objective_ratio",
-                        "expected_ratio",
-                        "capacity_max_abs_diff_mw",
-                        "price_max_abs_diff",
-                    ]
+    for foresight in ("myopic", "perfect"):
+        run = f"{base}_verify_pf_test1_{args.year}_{foresight}"
+        overlay = w.write_overlay(
+            out / f"{foresight}.yaml",
+            {
+                "run": {
+                    "name": run,
+                    "shared_resources": {
+                        "policy": base,
+                        "exclude": ["networks/composed"],
+                    },
                 },
-            )
+                "foresight": foresight,
+                "planning_horizons": [args.year],
+                "solving": {
+                    "options": {"noisy_costs": False},
+                    "solver_options": {options: {"threads": args.threads}},
+                },
+            },
+        )
+        target = REPO_ROOT / "results" / run / "networks" / f"solved_{args.year}.nc"
+        w.run_snakemake(
+            [*configfiles, overlay], target, env, cores=args.threads, rebuild=False
+        )
+        solved[foresight] = pypsa.Network(str(target))
+        logger.info(f"{foresight}: objective {solved[foresight].objective:.6e}")
+
+    report = {
+        "year": args.year,
+        "myopic_vs_perfect": compare(solved["myopic"], solved["perfect"], 1.0),
+    }
+    w.dump_json(out / "report.json", report)
+    rep = report["myopic_vs_perfect"]
+    print(
+        {
+            x: rep[x]
+            for x in [
+                "objective_ratio",
+                "expected_ratio",
+                "capacity_max_abs_diff_mw",
+                "price_max_abs_diff",
+            ]
+        },
+        flush=True,
+    )
+    print("worst capacities:", rep["capacity_worst_values"], flush=True)
 
 
 if __name__ == "__main__":
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     main()

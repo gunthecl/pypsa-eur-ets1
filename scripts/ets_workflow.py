@@ -99,13 +99,15 @@ def run_snakemake(
     env: dict | None = None,
     cores: int = 4,
     rebuild: bool = True,
+    extra_args: list[str] | None = None,
 ) -> None:
     """
     Build targets with the given config files (several files go after a
     single --configfile; a second --configfile would replace the first).
     rebuild: delete existing targets first (results that depend on the
     environment, e.g. ETS settings, are not tracked by Snakemake); otherwise
-    existing targets are kept.
+    existing targets are kept. extra_args: further Snakemake arguments (e.g.
+    --allowed-rules solve_network).
     """
     targets = [Path(t) for t in (targets if isinstance(targets, list) else [targets])]
     if not rebuild:
@@ -128,6 +130,7 @@ def run_snakemake(
     ]
     if os.name == "nt":  # metadata file names exceed MAX_PATH for long run names
         cmd.append("--drop-metadata")
+    cmd += extra_args or []
     rel_targets = [repo_path(t) for t in targets]
     print(f"[ets] snakemake -> {' '.join(rel_targets)}", flush=True)
     subprocess.run(
