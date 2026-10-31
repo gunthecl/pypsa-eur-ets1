@@ -1,0 +1,442 @@
+# SPDX-FileCopyrightText: : 2023- The PyPSA-Eur Authors
+#
+# SPDX-License-Identifier: MIT
+"""
+Pure, PyPSA-independent simulation of the EU ETS Market Stability Reserve (MSR).
+
+The implementation of the MSR, and its coupling to the energy system model in
+the rolling-window and perfect-foresight drivers, is based on the approach of
+the LIMES model (Potsdam Institute for Climate Impact Research), with the
+parameters updated to current EU ETS law:
+
+  - Upper threshold: 833 MtCO2 (bank size, i.e. TNAC at end of previous year)
+  - "Special regime" upper threshold: 1096 MtCO2 (introduced 2024, Fit-for-55 revision)
+  - Lower threshold: 400 MtCO2
+  - Intake rate: 24% of TNAC, extended through 2030 by the Fit-for-55 revision;
+    the rate drops to 12% only after 2030
+  - Minimum intake threshold: 200 MtCO2 until 2030, 100 after (no intake below it)
+  - Outtake rate: 100 MtCO2
+  - Invalidation (cancellation): starts in 2023. In 2023, allowances held in the
+    MSR above the volume AUCTIONED in 2022 are invalidated. From 2024 onward,
+    the threshold is FIXED at 400 MtCO2 (not tied to any auction volume).
+
+INTAKE TIMING: the Commission decides an intake volume V_x
+in May of year x from the TNAC at the end of x-1 (intake_decision_mt) and
+withholds it from 1 Sept x to 31 Aug x+1, so the calendar-year intake is
+I_y = V_y/3 + 2 V_{y-1}/3, capped at the auctioned volume. The
+200 Mt (100 Mt after 2030) minimum is a threshold (no intake below it), not a
+floor. The decision rule reproduces all three published decisions exactly:
+24% of TNAC 2023 (1111.74) = 266.82 (2024), 24% of TNAC 2024 (1148.05) =
+275.53 (2025), TNAC 2025 - 833 = 190.49 (2026); see test_msr_simulation.py.
+
+The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
+(assumption); it only limits the intake.
+
+Data:
+  - MSR stock at the end of 2025: 400 Mt.
+  - The EU ETS cap is a fixed, exogenous trajectory set by the Linear Reduction
+    Factor (LRF): -84 Mt/yr through 2027, -86 Mt/yr from 2028, plus a one-off
+    -27 Mt rebasing in 2026, anchored at the published 2024 cap (1,386.051745 Mt,
+    European Commission - already includes that year's -90 Mt rebasing and
+    +78.4 Mt maritime-transport addition). See eu_ets_cap_mt() below. The cap is
+    a different quantity from the allowance SUPPLY fed into the PyPSA solve
+    (the cap minus MSR intake plus releases) - see
+    scripts/run_rolling_msr_fixed25.py's module docstring for how the two relate.
+"""
+
+from dataclasses import dataclass
+
+UPPER_THRESHOLD_MT = 833.0
+SPECIAL_REGIME_UPPER_MT = 1096.0
+LOWER_THRESHOLD_MT = 400.0
+OUTTAKE_RATE_MT = 100.0
+SPECIAL_REGIME_START_YEAR = 2024  # 833-1096 band: intake = TNAC - 833
+INTAKE_RATE_CUTOVER_YEAR = 2030  # 24% through this year, 12% after (Fit-for-55)
+INTAKE_RATE_BEFORE_CUTOVER = 0.24
+INTAKE_RATE_AFTER_CUTOVER = 0.12
+# Minimum intake volume (Decision 2015/1814 Art. 1(5): no intake "unless the
+# number ... would be less than 100 million", doubled until 31.12.2030 by
+# Decision 2023/852). A THRESHOLD - below it the intake is zero, not a floor.
+MIN_INTAKE_THRESHOLD_BEFORE_CUTOVER_MT = 200.0
+MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT = 100.0
+# Assumption: the 833-1096 band also applies after 2030 (not settled in law;
+# with the 12% rate it creates a step at 1096 Mt: 263 vs 131.5 Mt).
+SPECIAL_REGIME_AFTER_CUTOVER = True
+# Auction share of the cap (rest freely allocated): linear from 50% in 2025 to
+# 100% in 2040 (assumption). Only limits the intake (allowances can only be
+# withheld from auctions); total supply is the cap either way.
+AUCTION_SHARE_START_YEAR, AUCTION_SHARE_START = 2025, 0.5
+AUCTION_SHARE_FULL_YEAR = 2040
+
+# Invalidation (cancellation) parameters - see module docstring. Distinct start
+# year from SPECIAL_REGIME_START_YEAR above; the two rules changed independently.
+INVALIDATION_START_YEAR = 2023
+INVALIDATION_THRESHOLD_FROM_2024_MT = 400.0
+# Real volume of allowances AUCTIONED in 2022 (not "preliminary auction") - the
+# 2023-specific invalidation threshold. NOT YET SOURCED from a published figure;
+# supply it before simulating 2023 itself. Irrelevant to this pathway's actual
+# simulated years (2026-2050), which only ever hit the fixed-400 branch below.
+AUCTIONED_MT_2022 = None
+
+# Real published TNAC figures (European Commission, Climate Action), MtCO2,
+# keyed by the year at whose end the TNAC is measured (published in May of the
+# following year).
+PUBLISHED_TNAC_MT = {
+    2023: 1111.736535,
+    2024: 1148.049585,
+    2025: 1023.494202,
+}
+# Published MSR intake decisions (MtCO2), keyed by decision year x: decided in
+# May x from the TNAC at the end of x-1, withheld from 1 Sept x to 31 Aug x+1.
+#   2024: 24% of 1111.736535 (EC, "around 267 million", 2024-06-01)
+#   2025: 24% of 1148.049585 = 275.531900 (EC, 2025-05-28)
+#   2026: 1023.494202 - 833 = 190.494202 (C/2026/2957)
+PUBLISHED_INTAKE_DECISION_MT = {
+    2024: 0.24 * 1111.736535,
+    2025: 275.5319004,
+    2026: 190.494202,
+}
+
+DEFAULT_INITIAL_MSR_STOCK_MT = 400.0  # real figure, end of 2025
+
+# Real, official verified emissions for EU ETS stationary installations
+# (activity codes 20-45 & 99, i.e. excluding aviation code 10 and maritime
+# code 50), MtCO2/yr, all countries. Source: EEA EU ETS data viewer
+# (Historical Emissions dashboard, "2. Verified emissions" series, gap-filled
+# for installations not yet reporting):
+# https://www.eea.europa.eu/en/analysis/maps-and-charts/emissions-trading-viewer-1-dashboards
+# Note this is the closest available real-world analog to this model's
+# ETS_CO2_PORTS scope (power + industry), not an exact match - EEA's
+# "stationary installations" also covers some industrial subsectors (glass,
+# ceramics, pulp/paper, chemicals, etc.) not individually represented here.
+VERIFIED_EMISSIONS_2024_MT = 1033.512
+# Used to seed the 2025->2030 linear interpolation
+# since 2025 itself is never independently solved.
+VERIFIED_EMISSIONS_2025_MT = 1011.352
+
+# --- Real EU ETS cap trajectory (Linear Reduction Factor), MtCO2 ---
+# This is the FIXED, exogenous cap - NOT the iterated supply guess fed into PyPSA
+# as ETS_CAP_MT. Anchored at the real published 2024
+# cap; -84 Mt/yr through 2027, -86 Mt/yr from 2028, plus a one-off -27 Mt
+# rebasing in 2026 (Fit-for-55 revision).
+EU_ETS_CAP_BASE_YEAR = 2024
+EU_ETS_CAP_BASE_MT = 1386.051745  # European Commission published 2024 cap
+EU_ETS_ONEOFF_REBASING_MT = {
+    2026: 27.0
+}  # 2024's own -90Mt rebasing is already baked into the base
+
+
+def _eu_ets_annual_reduction_mt(year: int) -> float:
+    return 84.0 if year <= 2027 else 86.0
+
+
+def eu_ets_cap_mt(year: int) -> float:
+    """
+    Real EU ETS cap (MtCO2) for `year`, via the Linear Reduction Factor
+    trajectory anchored at the real published 2024 cap. Not valid before 2024.
+
+    The LRF is only actually legislated through 2030 (Phase 4 ends there); EU
+    law does not yet specify a Phase 5 trajectory. As an explicit
+    assumption, years beyond 2030 continue the same 2028-2030 rate (-86 Mt/yr)
+    indefinitely, floored at 0 once that would otherwise go negative (around
+    2039-2040) - not a real legislated figure, an extrapolation assumption.
+    """
+    if year < EU_ETS_CAP_BASE_YEAR:
+        raise ValueError(f"eu_ets_cap_mt only covers year >= {EU_ETS_CAP_BASE_YEAR}")
+    cap = EU_ETS_CAP_BASE_MT
+    for y in range(EU_ETS_CAP_BASE_YEAR + 1, year + 1):
+        cap -= _eu_ets_annual_reduction_mt(y)
+        cap -= EU_ETS_ONEOFF_REBASING_MT.get(y, 0.0)
+        cap = max(cap, 0.0)
+    return cap
+
+
+def intake_rate_for_year(year: int) -> float:
+    return (
+        INTAKE_RATE_BEFORE_CUTOVER
+        if year <= INTAKE_RATE_CUTOVER_YEAR
+        else INTAKE_RATE_AFTER_CUTOVER
+    )
+
+
+def min_intake_threshold_mt(year: int) -> float:
+    return (
+        MIN_INTAKE_THRESHOLD_BEFORE_CUTOVER_MT
+        if year <= INTAKE_RATE_CUTOVER_YEAR
+        else MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT
+    )
+
+
+def auction_share(year: int) -> float:
+    """Share of the cap that is auctioned (assumption, see constants)."""
+    frac = (year - AUCTION_SHARE_START_YEAR) / (
+        AUCTION_SHARE_FULL_YEAR - AUCTION_SHARE_START_YEAR
+    )
+    return min(
+        1.0,
+        max(
+            AUCTION_SHARE_START,
+            AUCTION_SHARE_START + (1.0 - AUCTION_SHARE_START) * frac,
+        ),
+    )
+
+
+def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
+    """
+    Intake volume decided in May of `year` from the TNAC at the end of year-1
+    (Decision 2015/1814 Art. 1(5) as amended), withheld from 1 Sept `year` to
+    31 Aug `year`+1:
+      TNAC > 1096 (or > 833 before the band existed): rate * TNAC, but zero if
+        that is below the minimum-intake threshold (200 Mt until 2030, 100 after)
+      833 < TNAC <= 1096: TNAC - 833
+      otherwise: 0
+    """
+    band = year >= SPECIAL_REGIME_START_YEAR and (
+        year <= INTAKE_RATE_CUTOVER_YEAR or SPECIAL_REGIME_AFTER_CUTOVER
+    )
+    if band and UPPER_THRESHOLD_MT < tnac_prev_mt <= SPECIAL_REGIME_UPPER_MT:
+        return tnac_prev_mt - UPPER_THRESHOLD_MT
+    if tnac_prev_mt > UPPER_THRESHOLD_MT:
+        volume = intake_rate_for_year(year) * tnac_prev_mt
+        return volume if volume >= min_intake_threshold_mt(year) else 0.0
+    return 0.0
+
+
+@dataclass(frozen=True)
+class MsrState:
+    """Annual MSR state, one instance per simulated year t2."""
+
+    year: int
+    tnac_mt: float
+    msr_stock_mt: float
+    prelim_auction_mt: (
+        float  # this year's prelim auction, needed for next year's cancellation check
+    )
+    # intake volume decided in May of this year (2/3 of it is withheld next year)
+    decision_mt: float = 0.0
+
+
+@dataclass(frozen=True)
+class MsrStepResult:
+    year: int
+    intake_mt: float
+    outtake_mt: float
+    cancellation_mt: float
+    auctioned_mt: float
+    free_allocated_mt: float
+    state: MsrState  # resulting state to feed into the next step
+
+
+def step(
+    prev_state: MsrState,
+    prev_prev_tnac_mt: float | None = None,
+    cap_mt: float | None = None,
+    emissions_mt: float | None = None,
+    free_allocation_share: float | None = None,
+) -> MsrStepResult:
+    """
+    Advance the MSR simulation by one calendar year.
+
+    Intake follows the Commission's annual decisions: the volume V_y decided in
+    May of year y from the TNAC at the end of y-1 (intake_decision_mt) is
+    withheld from 1 Sept y to 31 Aug y+1, so the calendar-year intake is
+    I_y = V_y / 3 + 2 V_{y-1} / 3, capped at the
+    year's preliminary auction volume (allowances are withheld from auctions).
+
+    Parameters
+    ----------
+    prev_state : MsrState
+        State at the end of year y-1 (TNAC, MSR stock, intake decided in y-1).
+    prev_prev_tnac_mt : float, optional
+        Ignored (kept so older callers still run); the previous decision is
+        carried in prev_state.decision_mt instead.
+    cap_mt : float
+        This year's EU ETS cap (MtCO2).
+    emissions_mt : float
+        This year's EU-ETS-covered (net) emissions (MtCO2).
+    free_allocation_share : float, optional
+        Share of the cap allocated for free; defaults to 1 - auction_share(y).
+
+    Returns
+    -------
+    MsrStepResult with this year's intake/outtake/cancellation/auctioned volumes
+    and the resulting MsrState for year y.
+    """
+    if cap_mt is None or emissions_mt is None:
+        raise TypeError("step() needs cap_mt and emissions_mt")
+    year = prev_state.year + 1
+    if free_allocation_share is None:
+        free_allocation_share = 1.0 - auction_share(year)
+    prelim_auction_mt = cap_mt * (1 - free_allocation_share)
+    free_allocated_mt = cap_mt * free_allocation_share
+
+    # --- Intake: 1/3 of this year's decision (Sept-Dec) + 2/3 of last year's
+    # (Jan-Aug), at most the volume up for auction ---
+    tnac_prev = prev_state.tnac_mt
+    decision_mt = intake_decision_mt(year, tnac_prev)
+    intake_mt = min(decision_mt / 3 + 2 * prev_state.decision_mt / 3, prelim_auction_mt)
+
+    # --- Outtake: also at TNAC = 0, as long as the reserve holds allowances ---
+    if tnac_prev < LOWER_THRESHOLD_MT:
+        outtake_mt = min(prev_state.msr_stock_mt, OUTTAKE_RATE_MT)
+    else:
+        outtake_mt = 0.0
+
+    # --- Invalidation / cancellation (see module docstring: starts 2023,
+    # threshold fixed at 400Mt from 2024 on) ---
+    if year == INVALIDATION_START_YEAR:
+        if AUCTIONED_MT_2022 is None:
+            raise ValueError(
+                "Simulating 2023 requires AUCTIONED_MT_2022 (real 2022 auctioned "
+                "volume) to be set - it has not been sourced yet. Not needed for "
+                "years >= 2024, which use the fixed 400Mt threshold instead."
+            )
+        cancellation_mt = max(prev_state.msr_stock_mt - AUCTIONED_MT_2022, 0.0)
+    elif year > INVALIDATION_START_YEAR:
+        cancellation_mt = max(
+            prev_state.msr_stock_mt - INVALIDATION_THRESHOLD_FROM_2024_MT, 0.0
+        )
+    else:
+        cancellation_mt = 0.0
+
+    # --- MSR stock (no extra intake term - not modeled here) ---
+    msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt
+
+    # --- Final auctioned volume ---
+    auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt
+
+    # --- TNAC evolution ---
+    # Floored at 0: TNAC counts allowances actually in circulation, which can't go
+    # negative (you can't surrender allowances that don't exist).
+    tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)
+
+    new_state = MsrState(
+        year=year,
+        tnac_mt=tnac_mt,
+        msr_stock_mt=msr_stock_mt,
+        prelim_auction_mt=prelim_auction_mt,
+        decision_mt=decision_mt,
+    )
+    return MsrStepResult(
+        year=year,
+        intake_mt=intake_mt,
+        outtake_mt=outtake_mt,
+        cancellation_mt=cancellation_mt,
+        auctioned_mt=auctioned_mt,
+        free_allocated_mt=free_allocated_mt,
+        state=new_state,
+    )
+
+
+def interpolate_period_emissions(
+    period_means: dict[int, float],
+    years_of: dict[int, list[int]],
+    start_value: float | None = None,
+) -> dict[int, float]:
+    """
+    Annual emissions from period means: within each period a straight line that starts from the
+    previous period's last annual value a and keeps the period mean b,
+    E_k = a + k * s for the period's years k = 1..n with s = 2 (b - a) / (n + 1)
+    (n = 5: s = (b - a) / 3). Negative values are set to zero and the rest
+    rescaled so the mean stays b. The first period is flat unless start_value
+    (the last annual value before it) is given.
+
+    Parameters
+    ----------
+    period_means : dict[int, float]
+        Mean annual emissions per period (Mt/yr), e.g. the model's net
+        emissions of each period.
+    years_of : dict[int, list[int]]
+        Calendar years each period stands for, in order.
+    start_value : float, optional
+        Annual emissions in the year before the first period.
+
+    Returns
+    -------
+    dict[int, float] of annual emissions by calendar year.
+    """
+    annual, previous = {}, start_value
+    for p in sorted(period_means):
+        years, b = years_of[p], period_means[p]
+        n = len(years)
+        if previous is None:
+            values = [b] * n
+        else:
+            slope = 2 * (b - previous) / (n + 1)
+            values = [previous + k * slope for k in range(1, n + 1)]
+            if min(values) < 0:
+                positive = [max(v, 0.0) for v in values]
+                total = sum(positive)
+                values = (
+                    [v * b * n / total for v in positive]
+                    if total > 0 and b > 0
+                    else [b] * n
+                )
+        annual.update(zip(years, values))
+        previous = values[-1]
+    return annual
+
+
+def simulate(
+    initial_state: MsrState,
+    initial_prev_tnac_mt: float | None,
+    annual_caps_mt: dict[int, float],
+    annual_emissions_mt: dict[int, float],
+    free_allocation_share: float | None = None,
+) -> list[MsrStepResult]:
+    """
+    Run the MSR simulation forward over a sorted sequence of years.
+
+    Parameters
+    ----------
+    initial_state : MsrState
+        State at the end of the year BEFORE the first simulated year.
+    initial_prev_tnac_mt : float, optional
+        Ignored (kept for older callers); the previous intake decision is
+        carried in initial_state.decision_mt.
+    annual_caps_mt, annual_emissions_mt : dict[int, float]
+        This pathway's assumed annual cap/emissions for each year to simulate,
+        keyed by calendar year. Must cover the same set of years.
+
+    Returns
+    -------
+    List of MsrStepResult, one per simulated year, in chronological order.
+    """
+    years = sorted(annual_caps_mt.keys())
+    assert years == sorted(annual_emissions_mt.keys()), (
+        "caps and emissions must cover the same years"
+    )
+
+    results = []
+    state = initial_state
+    for year in years:
+        result = step(
+            prev_state=state,
+            cap_mt=annual_caps_mt[year],
+            emissions_mt=annual_emissions_mt[year],
+            free_allocation_share=free_allocation_share,
+        )
+        results.append(result)
+        state = result.state
+    return results
+
+
+def seed_state_from_published_tnac(
+    year: int, msr_stock_mt: float = DEFAULT_INITIAL_MSR_STOCK_MT
+) -> MsrState:
+    """
+    Build an MsrState seeded with the real published TNAC at the end of
+    `year` and the published intake decision of `year` (2/3 of it is withheld
+    in the following year).
+    """
+    if year not in PUBLISHED_TNAC_MT or year not in PUBLISHED_INTAKE_DECISION_MT:
+        raise KeyError(
+            f"No published TNAC/intake decision for {year}; add it or seed manually with MsrState(...)."
+        )
+    return MsrState(
+        year=year,
+        tnac_mt=PUBLISHED_TNAC_MT[year],
+        msr_stock_mt=msr_stock_mt,
+        prelim_auction_mt=0.0,  # unknown for a bare seed year; only affects year+2's cancellation check
+        decision_mt=PUBLISHED_INTAKE_DECISION_MT[year],
+    )

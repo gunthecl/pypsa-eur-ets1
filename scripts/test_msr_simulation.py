@@ -1,0 +1,144 @@
+# SPDX-FileCopyrightText: : 2023- The PyPSA-Eur Authors
+#
+# SPDX-License-Identifier: MIT
+"""
+Tests of the MSR rules in msr_simulation.py against published Commission
+figures and the legal text (Decision 2015/1814 as amended).
+
+    pixi run python -m pytest scripts/test_msr_simulation.py -q
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import msr_simulation as msr  # noqa: E402
+
+ABS = 1e-4
+
+
+@pytest.mark.parametrize(
+    "year, tnac_prev, published",
+    [
+        (2024, 1111.736535, 266.8167684),  # 24 % of TNAC 2023 ("around 267 million")
+        (2025, 1148.049585, 275.5319004),  # 24 % of TNAC 2024 = 275 531 900
+        (2026, 1023.494202, 190.494202),  # TNAC 2025 - 833 (C/2026/2957)
+    ],
+)
+def test_decisions_reproduce_published_volumes(year, tnac_prev, published):
+    assert msr.intake_decision_mt(year, tnac_prev) == pytest.approx(published, abs=ABS)
+
+
+def test_decision_bands():
+    assert msr.intake_decision_mt(2027, 833.0) == 0.0  # not above 833
+    assert msr.intake_decision_mt(2027, 900.0) == pytest.approx(67.0)  # band
+    assert msr.intake_decision_mt(2027, 1096.0) == pytest.approx(263.0)  # band top
+    assert msr.intake_decision_mt(2027, 1200.0) == pytest.approx(288.0)  # 24 %
+    assert msr.intake_decision_mt(2031, 1200.0) == pytest.approx(
+        144.0
+    )  # 12 %, no 200 floor
+
+
+def test_minimum_is_a_threshold_not_a_floor(monkeypatch):
+    # without the band, 12 % of 840 = 100.8 >= 100 -> taken; 24 % of 840 = 201.6 >= 200
+    monkeypatch.setattr(msr, "SPECIAL_REGIME_AFTER_CUTOVER", False)
+    assert msr.intake_decision_mt(2031, 840.0) == pytest.approx(100.8)
+    monkeypatch.setattr(msr, "MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT", 110.0)
+    assert (
+        msr.intake_decision_mt(2031, 840.0) == 0.0
+    )  # below threshold -> none, not 110
+
+
+def test_calendar_intake_splits_decisions():
+    seed = msr.seed_state_from_published_tnac(2025)
+    assert seed.decision_mt == pytest.approx(275.5319004, abs=ABS)
+    res = msr.step(prev_state=seed, cap_mt=msr.eu_ets_cap_mt(2026), emissions_mt=1000.0)
+    # Jan-Aug 2026: 2/3 of the 2025 decision, Sept-Dec 2026: 1/3 of the 2026 one
+    expected = 2 * 275.5319004 / 3 + 190.494202 / 3
+    assert res.state.decision_mt == pytest.approx(190.494202, abs=ABS)
+    assert res.intake_mt == pytest.approx(expected, abs=ABS)
+
+
+def test_intake_capped_at_auction_volume():
+    state = msr.MsrState(
+        year=2038,
+        tnac_mt=1500.0,
+        msr_stock_mt=400.0,
+        prelim_auction_mt=0.0,
+        decision_mt=500.0,
+    )
+    res = msr.step(prev_state=state, cap_mt=50.0, emissions_mt=0.0)
+    assert res.intake_mt == pytest.approx(50.0 * msr.auction_share(2039))
+
+
+def test_auction_share_path():
+    assert msr.auction_share(2024) == pytest.approx(0.5)
+    assert msr.auction_share(2025) == pytest.approx(0.5)
+    assert msr.auction_share(2032) == pytest.approx(0.5 + 0.5 * 7 / 15)
+    assert msr.auction_share(2040) == pytest.approx(1.0)
+    assert msr.auction_share(2050) == pytest.approx(1.0)
+
+
+def test_supply_equals_cap_minus_intake_plus_outtake():
+    seed = msr.seed_state_from_published_tnac(2025)
+    cap = msr.eu_ets_cap_mt(2026)
+    res = msr.step(prev_state=seed, cap_mt=cap, emissions_mt=1000.0)
+    supply = res.auctioned_mt + res.free_allocated_mt
+    assert supply == pytest.approx(cap - res.intake_mt + res.outtake_mt)
+    assert res.state.tnac_mt == pytest.approx(seed.tnac_mt + supply - 1000.0)
+
+
+def test_outtake_also_at_zero_tnac():
+    state = msr.MsrState(
+        year=2041, tnac_mt=0.0, msr_stock_mt=250.0, prelim_auction_mt=0.0
+    )
+    res = msr.step(prev_state=state, cap_mt=0.0, emissions_mt=0.0)
+    assert res.outtake_mt == pytest.approx(100.0)
+    assert res.state.msr_stock_mt == pytest.approx(150.0)
+
+
+def test_cancellation_above_400():
+    state = msr.MsrState(
+        year=2027, tnac_mt=500.0, msr_stock_mt=550.0, prelim_auction_mt=0.0
+    )
+    res = msr.step(prev_state=state, cap_mt=msr.eu_ets_cap_mt(2028), emissions_mt=900.0)
+    assert res.cancellation_mt == pytest.approx(150.0)
+
+
+def test_interpolation_linear_example():
+    # from 100 at 2017 to a 2018-2022 mean of 70 -> 90 ... 50
+    annual = msr.interpolate_period_emissions(
+        {2020: 70.0}, {2020: list(range(2018, 2023))}, start_value=100.0
+    )
+    assert [round(annual[y], 6) for y in range(2018, 2023)] == [
+        90.0,
+        80.0,
+        70.0,
+        60.0,
+        50.0,
+    ]
+
+
+def test_interpolation_keeps_period_means_and_first_period_flat():
+    years = {
+        2025: [2026, 2027],
+        2030: list(range(2028, 2033)),
+        2035: list(range(2033, 2038)),
+    }
+    means = {2025: 1300.0, 2030: 800.0, 2035: 400.0}
+    annual = msr.interpolate_period_emissions(means, years)
+    assert annual[2026] == annual[2027] == 1300.0
+    for p, ys in years.items():
+        assert abs(sum(annual[y] for y in ys) / len(ys) - means[p]) < 1e-9
+    assert annual[2028] > annual[2032]  # a ramp, not a step
+
+
+def test_interpolation_never_negative_and_keeps_mean():
+    annual = msr.interpolate_period_emissions(
+        {2050: 5.0}, {2050: list(range(2048, 2053))}, start_value=100.0
+    )
+    assert min(annual.values()) >= 0
+    assert abs(sum(annual.values()) / 5 - 5.0) < 1e-9
