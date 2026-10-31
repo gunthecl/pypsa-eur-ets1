@@ -8,7 +8,7 @@ the model's grid expansion, enforced by GridPath constraints in
 data/custom_extra_functionality.py via env GRID_PATH_FILE).
 
 - Existing grid: the OSM grid of networks/base.nc (AC lines, thermal s_nom)
-  and the existing DC links of networks/base_s_<clusters>.nc, aggregated to
+  and the existing DC links of networks/clustered.nc, aggregated to
   corridors (sorted pair of cluster buses) with the busmaps.
 - Projects: transmission_projects/new_lines.csv (s_nom) and new_links.csv
   (p_nom from data/transmission_projects/<source>/new_links.csv, since the
@@ -23,6 +23,8 @@ regardless of its commissioning year; scale_lines_to_existing() scales the
 lines of each corridor back to the existing capacity.
 
     pixi run python scripts/build_grid_path.py <resources dir> <out.csv>
+
+(resources dir: the run's shared resources, e.g. resources/ets_eur28)
 """
 
 import sys
@@ -41,12 +43,14 @@ def corridor(bus0: pd.Series, bus1: pd.Series) -> pd.Series:
     return pd.Series([" | ".join(sorted(p)) for p in zip(bus0, bus1)], index=bus0.index)
 
 
-def cluster_map(resources: Path, clusters: int):
+def cluster_map(resources: Path):
     bm1 = (
-        pd.read_csv(resources / "busmap_base_s.csv", index_col=0).squeeze().astype(str)
+        pd.read_csv(resources / "busmap_simplify_network.csv", index_col=0)
+        .squeeze()
+        .astype(str)
     )
     bm2 = (
-        pd.read_csv(resources / f"busmap_base_s_{clusters}.csv", index_col=0)
+        pd.read_csv(resources / "busmap_cluster_network.csv", index_col=0)
         .squeeze()
         .astype(str)
     )
@@ -62,10 +66,18 @@ def cross_cluster(df: pd.DataFrame, to_cluster, cap: pd.Series) -> pd.DataFrame:
     return out
 
 
-def build(resources: Path, clusters: int = 29) -> pd.DataFrame:
-    to_cluster = cluster_map(resources, clusters)
+def read_projects(path: Path) -> pd.DataFrame:
+    """Project list of build_transmission_projects (may be empty)."""
+    df = pd.read_csv(path, index_col=0, dtype={"bus0": str, "bus1": str})
+    if df.empty:
+        return pd.DataFrame(columns=["bus0", "bus1", "build_year", "s_nom"])
+    return df
+
+
+def build(resources: Path) -> pd.DataFrame:
+    to_cluster = cluster_map(resources)
     base = pypsa.Network(resources / "networks" / "base.nc")
-    clustered = pypsa.Network(resources / "networks" / f"base_s_{clusters}.nc")
+    clustered = pypsa.Network(resources / "networks" / "clustered.nc")
 
     ac_existing = (
         cross_cluster(base.lines, to_cluster, base.lines.s_nom)
@@ -77,12 +89,8 @@ def build(resources: Path, clusters: int = 29) -> pd.DataFrame:
     dc_existing = dc.groupby("corridor").p_nom.sum()
 
     tp = resources / "transmission_projects"
-    new_lines = pd.read_csv(
-        tp / "new_lines.csv", index_col=0, dtype={"bus0": str, "bus1": str}
-    )
-    new_links = pd.read_csv(
-        tp / "new_links.csv", index_col=0, dtype={"bus0": str, "bus1": str}
-    )
+    new_lines = read_projects(tp / "new_lines.csv")
+    new_links = read_projects(tp / "new_links.csv")
     raw = pd.concat(
         [
             pd.read_csv(
@@ -94,14 +102,15 @@ def build(resources: Path, clusters: int = 29) -> pd.DataFrame:
     )
     raw = raw[~raw.index.duplicated()]
     new_links["p_nom"] = raw.p_nom.reindex(new_links.index).fillna(0)
+    def cross_cluster_projects(df, cap, kind):
+        out = cross_cluster(df, to_cluster, cap)
+        # reindexed: assign() on an empty frame would take the rows of df
+        return out.assign(build_year=df.build_year.reindex(out.index), kind=kind)
+
     projects = pd.concat(
         [
-            cross_cluster(new_lines, to_cluster, new_lines.s_nom).assign(
-                build_year=new_lines.build_year, kind="AC"
-            ),
-            cross_cluster(new_links, to_cluster, new_links.p_nom).assign(
-                build_year=new_links.build_year, kind="DC"
-            ),
+            cross_cluster_projects(new_lines, new_lines.s_nom, "AC"),
+            cross_cluster_projects(new_links, new_links.p_nom, "DC"),
         ]
     )
     projects["year"] = projects.build_year.clip(lower=FIRST_PERIOD + 1)

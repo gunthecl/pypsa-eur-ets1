@@ -81,6 +81,23 @@ class EtsWindowConfig(BaseModel):
         "window; the first planning horizon starts from it (brownfield) instead "
         "of the existing capacities of the base year.",
     )
+    fixed_first_horizon: str | None = Field(
+        None,
+        description="Solved single-horizon network of the first planning "
+        "horizon; the horizon's investments and grid are fixed at its optimum "
+        "(no new investment in that horizon).",
+    )
+    fixed_first_horizon_margin: float = Field(
+        0.0,
+        description="Relative margin on the fixed capacities of "
+        "fixed_first_horizon (e.g. 0.01 = +1 %).",
+    )
+    grid_path_file: str | None = Field(
+        None,
+        description="Transmission path per corridor (scripts/build_grid_path.py): "
+        "lines are scaled back to the existing grid of each corridor; expansion "
+        "is then bounded by the path (GridPath constraints, env GRID_PATH_FILE).",
+    )
 
 
 class EtsIndustryConfigUpdater(ConfigUpdater):

@@ -194,7 +194,7 @@ def get_run_path(fn, dir, rdir, shared_resources, exclude_from_shared):
         - If random string other than "base", this folder is used instead of the `rdir` keyword.
         - If boolean, directly specifies if the resource is shared.
     exclude_from_shared: list
-        List of filenames to exclude from shared resources. Only relevant if shared_resources is "base".
+        List of filenames to exclude from shared resources. Only relevant if shared_resources is "base" or a folder name.
 
     Returns
     -------
@@ -237,7 +237,10 @@ def get_run_path(fn, dir, rdir, shared_resources, exclude_from_shared):
             is_shared = True
         rdir = "" if is_shared else rdir
     elif isinstance(shared_resources, str):
-        rdir = shared_resources + "/"
+        # ETS/MSR drivers: files in exclude_from_shared (e.g. the composed
+        # networks) stay in the run's own folder
+        if not any(fn.startswith(ex) for ex in exclude_from_shared):
+            rdir = shared_resources + "/"
     elif isinstance(shared_resources, bool):
         rdir = "" if shared_resources else rdir
     else:
@@ -1125,6 +1128,8 @@ def convert_lines_to_transport_links(n: pypsa.Network) -> None:
         n.links.loc[reversed_i, "length_original"] = lines.length.values
 
     n.remove("Line", lines.index)
+
+
 def _simplify_polys(
     polys, minarea=100 * 1e6, maxdistance=None, tolerance=None, filterremote=True
 ):  # 100*1e6 = 100 km² if CRS is DISTANCE_CRS

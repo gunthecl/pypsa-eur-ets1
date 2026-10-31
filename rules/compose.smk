@@ -191,6 +191,12 @@ def get_compose_inputs(w):
     window_brownfield = cfg["ets_window"]["brownfield_network"]
     if window_brownfield and horizon == horizons[0]:
         inputs["window_brownfield"] = window_brownfield
+    fixed_first_horizon = cfg["ets_window"]["fixed_first_horizon"]
+    if fixed_first_horizon and horizon == horizons[0]:
+        inputs["fixed_first_horizon"] = fixed_first_horizon
+    grid_path_file = cfg["ets_window"]["grid_path_file"]
+    if grid_path_file:
+        inputs["grid_path_file"] = grid_path_file
 
     # imported by compose_network.py; listed so code changes trigger reruns
     inputs["code_dependencies"] = [
@@ -200,6 +206,8 @@ def get_compose_inputs(w):
         "scripts/prepare_network.py",
         "scripts/prepare_perfect_foresight.py",
         "scripts/prepare_sector_network.py",
+        "scripts/build_grid_path.py",
+        "scripts/ets_workflow.py",
         "scripts/_helpers.py",
     ]
 
@@ -226,6 +234,7 @@ rule compose_network:
         clustering=config_provider("clustering"),
         clustering_temporal=config_provider("clustering", "temporal"),
         existing_capacities=config_provider("existing_capacities"),
+        perfect_foresight=config_provider("perfect_foresight"),
         pypsa_eur=config_provider("pypsa_eur"),
         renewable=config_provider("renewable"),
         conventional=config_provider("conventional"),

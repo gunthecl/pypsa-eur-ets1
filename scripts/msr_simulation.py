@@ -41,7 +41,7 @@ Data:
     +78.4 Mt maritime-transport addition). See eu_ets_cap_mt() below. The cap is
     a different quantity from the allowance SUPPLY fed into the PyPSA solve
     (the cap minus MSR intake plus releases) - see
-    scripts/run_rolling_msr_fixed25.py's module docstring for how the two relate.
+    scripts/run_rolling_msr.py's module docstring for how the two relate.
 """
 
 from dataclasses import dataclass

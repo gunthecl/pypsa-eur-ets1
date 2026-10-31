@@ -8,6 +8,7 @@ Compose network by combining all electricity and sector components.
 
 import logging
 
+import pandas as pd
 import pypsa
 
 from scripts._helpers import (
@@ -24,6 +25,8 @@ from scripts.add_electricity import (
     sanitize_locations,
 )
 from scripts.add_existing_baseyear import main as add_existing_capacities
+from scripts.build_grid_path import scale_lines_to_existing
+from scripts.ets_workflow import fix_horizon_at_solution
 from scripts.prepare_network import (
     apply_co2_budget_constraints,
     apply_temporal_aggregation,
@@ -103,6 +106,20 @@ if __name__ == "__main__":
             )
 
     prepare_network_for_solving(n, inputs, params, costs, nyears)
+
+    # ETS/MSR drivers (ets_window): lines scaled back to the existing grid of
+    # each corridor (expansion follows the grid path), and the first horizon's
+    # investments fixed at a solved optimum
+    if inputs.get("grid_path_file"):
+        removed = scale_lines_to_existing(n, pd.read_csv(inputs.grid_path_file))
+        logger.info(f"Lines scaled to the existing grid (-{removed / 1e3:.1f} GW)")
+    if inputs.get("fixed_first_horizon"):
+        fix_horizon_at_solution(
+            n,
+            pypsa.Network(inputs.fixed_first_horizon),
+            current_horizon,
+            config["ets_window"]["fixed_first_horizon_margin"],
+        )
 
     if foresight == "myopic" and not is_first_horizon:
         apply_brownfield(

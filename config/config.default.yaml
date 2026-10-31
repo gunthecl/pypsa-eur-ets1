@@ -1380,7 +1380,7 @@ solving:
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#data_cf
 data:
   version_files:
-  - data/versions.csv
+  - data\versions.csv
   hotmaps_industrial_sites:
     source: archive
     version: latest
@@ -1585,3 +1585,6 @@ perfect_foresight:
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#ets_window_cf
 ets_window:
   brownfield_network:
+  fixed_first_horizon:
+  fixed_first_horizon_margin: 0.0
+  grid_path_file:

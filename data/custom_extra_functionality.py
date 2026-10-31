@@ -11,7 +11,7 @@ ETS_COUNTRIES; EU-level links (no country) count with the ETS countries' share
 of the demand they serve (ETS_EU_LEVEL_SHARE).
 
 Each block is switched on by an environment variable set by the drivers
-(scripts/run_rolling_msr_fixed25.py, cluster/run_perfect_msr_2060.py, ...):
+(scripts/run_rolling_msr.py, cluster/run_perfect_msr_2060.py, ...):
 
     ETS_CAP_MT          EtsCap: annual ETS cap of a single-year solve, with
                         NonEtsCap for the rest of the economy
