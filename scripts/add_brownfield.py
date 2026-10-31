@@ -55,7 +55,12 @@ def add_brownfield(
     logger.info(f"Preparing brownfield for the year {year}")
 
     # electric transmission grid set optimised capacities of previous as minimum
-    n.lines.s_nom_min = n_p.lines.s_nom_opt
+    if n_p.lines.empty and not n.lines.empty:
+        # previous horizon was solved as a transport model (lines as links,
+        # electricity.transmission_model: transport)
+        n.lines.s_nom_min = n_p.links.p_nom_opt.reindex(n.lines.index)
+    else:
+        n.lines.s_nom_min = n_p.lines.s_nom_opt
     # Clamp s_nom_max to be at least s_nom_min to prevent solver infeasibility
     # from floating-point differences between s_nom_opt and s_nom_max
     n.lines.s_nom_max = n.lines.s_nom_max.clip(lower=n.lines.s_nom_min)
