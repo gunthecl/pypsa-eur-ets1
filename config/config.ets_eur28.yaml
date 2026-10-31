@@ -39,6 +39,10 @@ data:
   costs:
     source: primary
     version: v0.13.3
+  # the primary BFE download now serves a newer table layout under the same
+  # version label (KeyError 'Total Endenergieverbrauch'); archived copy
+  swiss_energy_balances:
+    source: archive
 
 costs:
   # TYNDP 2026 National Trends commodity prices (scripts/build_price_variant.py)
