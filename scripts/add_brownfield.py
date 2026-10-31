@@ -13,13 +13,9 @@ import pypsa
 import xarray as xr
 
 from scripts._helpers import (
-    configure_logging,
     get_snapshots,
-    sanitize_custom_columns,
-    set_scenario_config,
-    update_config_from_wildcards,
 )
-from scripts.add_electricity import flatten, sanitize_carriers
+from scripts.add_electricity import flatten
 from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
 logger = logging.getLogger(__name__)
@@ -33,6 +29,7 @@ def add_brownfield(
     h2_retrofit=False,
     h2_retrofit_capacity_per_ch4=None,
     capacity_threshold=None,
+    capacity_threshold_industry=None,
 ):
     """
     Add brownfield capacity from previous network.
@@ -51,104 +48,114 @@ def add_brownfield(
         Ratio of hydrogen to methane capacity for pipeline retrofitting
     capacity_threshold : float
         Threshold for removing assets with low capacity
+    capacity_threshold_industry : float
+        Threshold for removing endogenous industry plants (steel, cement,
+        steam crackers) with low capacity
     """
     logger.info(f"Preparing brownfield for the year {year}")
 
     # electric transmission grid set optimised capacities of previous as minimum
-    if n_p.lines.empty and not n.lines.empty:
-        # previous horizon was solved as a transport model (lines as links)
-        n.lines.s_nom_min = n_p.links.p_nom_opt.reindex(n.lines.index)
-    else:
-        n.lines.s_nom_min = n_p.lines.s_nom_opt
+    n.lines.s_nom_min = n_p.lines.s_nom_opt
+    # Clamp s_nom_max to be at least s_nom_min to prevent solver infeasibility
+    # from floating-point differences between s_nom_opt and s_nom_max
+    n.lines.s_nom_max = n.lines.s_nom_max.clip(lower=n.lines.s_nom_min)
     dc_i = n.links[n.links.carrier == "DC"].index
     n.links.loc[dc_i, "p_nom_min"] = n_p.links.loc[dc_i, "p_nom_opt"]
+    n.links.loc[dc_i, "p_nom_max"] = n.links.loc[dc_i, "p_nom_max"].clip(
+        lower=n.links.loc[dc_i, "p_nom_min"]
+    )
 
-    for c in n_p.iterate_components(["Link", "Generator", "Store"]):
+    for c in n_p.components[["Link", "Generator", "Store"]]:
+        if c.static.empty:
+            continue
         attr = "e" if c.name == "Store" else "p"
 
         # first, remove generators, links and stores that track
         # CO2 or global EU values since these are already in n
-
-        n_p.remove(c.name, c.df.index[c.df.lifetime == np.inf])
+        n_p.remove(c.name, c.static.index[c.static.lifetime == np.inf])
 
         # remove assets whose build_year + lifetime <= year
-        n_p.remove(c.name, c.df.index[c.df.build_year + c.df.lifetime <= year])
+        n_p.remove(
+            c.name, c.static.index[c.static.build_year + c.static.lifetime <= year]
+        )
 
         # remove assets if their optimized nominal capacity is lower than a threshold
         # since CHP heat Link is proportional to CHP electric Link, make sure threshold is compatible
-        chp_heat = c.df.index[
-            (c.df[f"{attr}_nom_extendable"] & c.df.index.str.contains("urban central"))
-            & c.df.index.str.contains("CHP")
-            & c.df.index.str.contains("heat")
+        chp_heat = c.static.index[
+            (
+                c.static[f"{attr}_nom_extendable"]
+                & c.static.index.str.contains("urban central")
+            )
+            & c.static.index.str.contains("CHP")
+            & c.static.index.str.contains("heat")
         ]
 
-        steel_processes = c.df.index[
-            c.df[f"{attr}_nom_extendable"]
+        steel_processes = c.static.index[
+            c.static[f"{attr}_nom_extendable"]
             & (
-                c.df.index.str.contains("BOF")
-                | c.df.index.str.contains("DRI")
-                | c.df.index.str.contains("Blast Furnaces")
-                | c.df.index.str.contains("EAF")
+                c.static.index.str.contains("BOF")
+                | c.static.index.str.contains("DRI")
+                | c.static.index.str.contains("Blast Furnaces")
+                | c.static.index.str.contains("EAF")
             )
         ]
 
-        industry_processes = c.df.index[
-            c.df[f"{attr}_nom_extendable"]
+        industry_processes = c.static.index[
+            c.static[f"{attr}_nom_extendable"]
             & (
-                c.df.index.str.contains("BOF")
-                | c.df.index.str.contains("DRI")
-                | c.df.index.str.contains("Blast Furnaces")
-                | c.df.index.str.contains("EAF")
-                | c.df.index.str.contains("Cement Plant")
-                | c.df.index.str.contains("Cement TGR")
-                | c.df.index.str.contains("naphtha steam cracker")
+                c.static.index.str.contains("BOF")
+                | c.static.index.str.contains("DRI")
+                | c.static.index.str.contains("Blast Furnaces")
+                | c.static.index.str.contains("EAF")
+                | c.static.index.str.contains("Cement Plant")
+                | c.static.index.str.contains("Cement TGR")
+                | c.static.index.str.contains("naphtha steam cracker")
             )
         ]
-
-        threshold = snakemake.params.threshold_capacity
-        threshold_industry = snakemake.params.threshold_capacity_industry
 
         if not chp_heat.empty:
             threshold_chp_heat = (
                 capacity_threshold
-                * c.df.efficiency[chp_heat.str.replace("heat", "electric")].values
-                * c.df.p_nom_ratio[chp_heat.str.replace("heat", "electric")].values
-                / c.df.efficiency[chp_heat].values
+                * c.static.efficiency[chp_heat.str.replace("heat", "electric")].values
+                * c.static.p_nom_ratio[chp_heat.str.replace("heat", "electric")].values
+                / c.static.efficiency[chp_heat].values
             )
             n_p.remove(
                 c.name,
-                chp_heat[c.df.loc[chp_heat, f"{attr}_nom_opt"] < threshold_chp_heat],
+                chp_heat[
+                    c.static.loc[chp_heat, f"{attr}_nom_opt"] < threshold_chp_heat
+                ],
             )
 
         n_p.remove(
             c.name,
-            c.df.index[
+            c.static.index[
                 (
-                    c.df[f"{attr}_nom_extendable"]
-                    & ~c.df.index.isin(chp_heat)
-                    & ~c.df.index.isin(steel_processes)
+                    c.static[f"{attr}_nom_extendable"]
+                    & ~c.static.index.isin(chp_heat)
+                    & ~c.static.index.isin(steel_processes)
                 )
-                & (c.df[f"{attr}_nom_opt"] < threshold)
+                & (c.static[f"{attr}_nom_opt"] < capacity_threshold)
             ],
         )
 
         if c.name == "Link":
             n_p.remove(
                 c.name,
-                c.df.index[
+                c.static.index[
                     (
-                        c.df[f"{attr}_nom_extendable"]
-                        & c.df.index.isin(industry_processes)
+                        c.static[f"{attr}_nom_extendable"]
+                        & c.static.index.isin(industry_processes)
                     )
-                    & (c.df[f"{attr}_nom_opt"] < threshold_industry)
+                    & (c.static[f"{attr}_nom_opt"] < capacity_threshold_industry)
                 ],
             )
 
         # copy over assets but fix their capacity
-        c.df[f"{attr}_nom"] = c.df[f"{attr}_nom_opt"]
-        c.df[f"{attr}_nom_extendable"] = False
+        c.static[f"{attr}_nom"] = c.static[f"{attr}_nom_opt"]
+        c.static[f"{attr}_nom_extendable"] = False
 
-        n.add(c.name, c.df.index, **c.df)
+        n.add(c.name, c.static.index, **c.static)
 
         # copy time-dependent
         selection = n.component_attrs[c.name].type.str.contains(
@@ -156,7 +163,7 @@ def add_brownfield(
         ) & n.component_attrs[c.name].status.str.contains("Input")
         for tattr in n.component_attrs[c.name].index[selection]:
             # TODO: Needs to be rewritten to
-            n._import_series_from_df(c.pnl[tattr], c.name, tattr)
+            n._import_series_from_df(c.dynamic[tattr], c.name, tattr)
 
     # deal with gas network
     if h2_retrofit:
@@ -180,9 +187,10 @@ def add_brownfield(
             .groupby(level=0)
             .sum()
         )
-        remaining_capacity = pipe_capacity - already_retrofitted.reindex(
-            index=pipe_capacity.index
-        ).fillna(0)
+        remaining_capacity = (
+            pipe_capacity
+            - already_retrofitted.reindex(index=pipe_capacity.index).fillna(0)
+        ).clip(lower=0)
         n.links.loc[h2_retrofitted, "p_nom_max"] = remaining_capacity
 
         # reduce gas network capacity
@@ -198,7 +206,7 @@ def add_brownfield(
                 pipe_capacity
                 - CH4_per_H2
                 * already_retrofitted.reindex(index=pipe_capacity.index).fillna(0)
-            )
+            ).clip(lower=0)
             n.links.loc[gas_pipes_i, "p_nom"] = remaining_capacity
             n.links.loc[gas_pipes_i, "p_nom_max"] = remaining_capacity
 
@@ -266,7 +274,7 @@ def adjust_renewable_profiles(n, input_profiles, params, year):
         pd.Series(dr, index=dr).where(lambda x: x.isin(n.snapshots), pd.NA).ffill()
     )
 
-    for carrier in params["carriers"]:
+    for carrier in params["renewable_carriers"]:
         if carrier == "hydro":
             continue
 
@@ -329,15 +337,17 @@ def update_heat_pump_efficiency(n: pypsa.Network, n_p: pypsa.Network, year: int)
     )
 
     # Change efficiency2 for heat pumps that use an explicitly modelled heat source
-    previous_iteration_columns = heat_pump_idx_previous_iteration.intersection(
-        n_p.links_t["efficiency2"].columns
-    )
-    current_iteration_columns = corresponding_idx_this_iteration.intersection(
-        n.links_t["efficiency2"].columns
-    )
-    n_p.links_t["efficiency2"].loc[:, previous_iteration_columns] = (
-        n.links_t["efficiency2"].loc[:, current_iteration_columns].values
-    )
+    # Only update if efficiency2 exists (sector-coupled networks only)
+    if "efficiency2" in n_p.links_t and "efficiency2" in n.links_t:
+        previous_iteration_columns = heat_pump_idx_previous_iteration.intersection(
+            n_p.links_t["efficiency2"].columns
+        )
+        current_iteration_columns = corresponding_idx_this_iteration.intersection(
+            n.links_t["efficiency2"].columns
+        )
+        n_p.links_t["efficiency2"].loc[:, previous_iteration_columns] = (
+            n.links_t["efficiency2"].loc[:, current_iteration_columns].values
+        )
 
 
 def update_dynamic_ptes_capacity(
@@ -360,6 +370,13 @@ def update_dynamic_ptes_capacity(
     None
         Updates capacity in-place.
     """
+    # Check if e_max_pu exists in current network
+    if n.stores_t.e_max_pu.empty:
+        logger.debug(
+            "No dynamic PTES e_max_pu profiles in current network, skipping update"
+        )
+        return
+
     # pit storages in previous iteration
     dynamic_ptes_idx_previous_iteration = n_p.stores.index[
         n_p.stores.index.str.contains("water pits")
@@ -428,57 +445,93 @@ def reduce_capacities(n, year):
             n.links.loc[plant, "p_nom"] = 0.0
 
 
-if __name__ == "__main__":
-    if "snakemake" not in globals():
-        from scripts._helpers import mock_snakemake
+def adjust_renewable_capacity_limits(
+    n: pypsa.Network, horizon: str, renewable_carriers: list[str]
+) -> None:
+    """
+    Adjust renewable capacity limits by subtracting existing capacities from previous horizons.
 
-        snakemake = mock_snakemake(
-            "add_brownfield",
-            configfiles="config/industry_config.yaml",
-            clusters="39",
-            opts="",
-            sector_opts="",
-            planning_horizons=2040,
-            run="base_eu_deindustrial",
+    For each renewable carrier, this function sums the capacity of non-extendable
+    generators (representing existing capacities from previous planning horizons)
+    and subtracts that value from the p_nom_max of extendable generators in the
+    current horizon. This ensures that the technical potential is properly adjusted
+    for brownfield scenarios.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        Network containing renewable generators
+    horizon : str
+        The current planning horizon year as string
+    renewable_carriers : list[str]
+        Renewable carriers of the composed network (electricity-layer carriers
+        plus sector-layer carriers such as rooftop PV)
+
+    Notes
+    -----
+    Modifies n.generators["p_nom_max"] in-place.
+    Issues a warning if existing capacities exceed technical potential.
+    Clips p_nom_max to non-negative values.
+    """
+    for carrier in renewable_carriers:
+        ext_i = (n.generators.carrier == carrier) & ~n.generators.p_nom_extendable
+        grouper = n.generators.loc[ext_i].index.str.replace(
+            f" {carrier}.*$", "", regex=True
         )
+        existing = n.generators.loc[ext_i, "p_nom"].groupby(grouper).sum()
+        existing.index += f" {carrier}-{horizon}"
+        n.generators.loc[existing.index, "p_nom_max"] -= existing
 
-    configure_logging(snakemake)  # pylint: disable=E0606
-    set_scenario_config(snakemake)
+    # Check if existing capacities are larger than technical potential
+    existing_large = n.generators[
+        n.generators["p_nom_min"] > n.generators["p_nom_max"]
+    ].index
+    if len(existing_large):
+        logger.warning(
+            f"Existing capacities larger than technical potential for {existing_large}, "
+            "adjust technical potential to existing capacities"
+        )
+        n.generators.loc[existing_large, "p_nom_max"] = n.generators.loc[
+            existing_large, "p_nom_min"
+        ]
 
-    update_config_from_wildcards(snakemake.config, snakemake.wildcards)
+    n.generators["p_nom_max"] = n.generators["p_nom_max"].clip(lower=0)
 
-    logger.info(f"Preparing brownfield from the file {snakemake.input.network_p}")
 
-    year = int(snakemake.wildcards.planning_horizons)
+def main(
+    n: pypsa.Network,
+    n_previous: pypsa.Network,
+    inputs,
+    params,
+    current_horizon: int,
+    renewable_carriers: list[str],
+) -> None:
+    horizons = params.horizons
 
-    n = pypsa.Network(snakemake.input.network)
+    adjust_renewable_profiles(n, inputs, params, current_horizon)
 
-    adjust_renewable_profiles(n, snakemake.input, snakemake.params, year)
+    add_build_year_to_new_assets(n, current_horizon)
 
-    add_build_year_to_new_assets(n, year)
+    update_heat_pump_efficiency(n, n_previous, current_horizon)
 
-    n_p = pypsa.Network(snakemake.input.network_p)
+    if params.tes and params.dynamic_ptes_capacity:
+        update_dynamic_ptes_capacity(n, n_previous, current_horizon)
 
-    update_heat_pump_efficiency(n, n_p, year)
-
-    if snakemake.params.tes and snakemake.params.dynamic_ptes_capacity:
-        update_dynamic_ptes_capacity(n, n_p, year)
+    logger.info(
+        f"Applying brownfield constraints from horizon {horizons[horizons.index(current_horizon) - 1]}"
+    )
 
     add_brownfield(
         n,
-        n_p,
-        year,
-        h2_retrofit=snakemake.params.H2_retrofit,
-        h2_retrofit_capacity_per_ch4=snakemake.params.H2_retrofit_capacity_per_CH4,
-        capacity_threshold=snakemake.params.threshold_capacity,
+        n_previous,
+        current_horizon,
+        h2_retrofit=params["h2_retrofit"],
+        h2_retrofit_capacity_per_ch4=params["h2_retrofit_capacity_per_ch4"],
+        capacity_threshold=params["capacity_threshold"],
+        capacity_threshold_industry=params["capacity_threshold_industry"],
     )
-
     disable_grid_expansion_if_limit_hit(n)
 
-    reduce_capacities(n, year)
+    reduce_capacities(n, current_horizon)
 
-    n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
-
-    sanitize_custom_columns(n)
-    sanitize_carriers(n, snakemake.config)
-    n.export_to_netcdf(snakemake.output[0])
+    adjust_renewable_capacity_limits(n, str(current_horizon), renewable_carriers)

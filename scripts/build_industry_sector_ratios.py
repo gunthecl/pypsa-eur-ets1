@@ -8,7 +8,7 @@ Description
 -------
 
 This script uses the `JRC-IDEES <https://joint-research-centre.ec.europa.eu/potencia-policy-oriented-tool-energy-and-climate-change-impact-assessment/jrc-idees_en>` data to calculate an EU28 average specific energy consumption by carrier and industries.
-The industries are according to the rule `industrial_production_per_country <https://pypsa-eur.readthedocs.io/en/latest/sector.html#module-build_industrial_production_per_country>`.
+The industries are according to the rule `industrial_production_per_country <https://pypsa-eur.readthedocs.io/en/latest/sector/#rule-build_industrial_production_per_country>`.
 
 The following carriers are considered:
 - elec
@@ -23,12 +23,13 @@ The following carriers are considered:
 - process emission from feedstock
 - (ammonia)
 
-If the `config["industry"]["ammonia"] <https://pypsa-eur.readthedocs.io/en/latest/configuration.html#industry>` is set to true the ammonia demand is not converted to hydrogen and electricity but is considered as a separate carrier.
+If the `config["industry"]["ammonia"] <https://pypsa-eur.readthedocs.io/en/latest/configuration/#industry_cf>` is set to true the ammonia demand is not converted to hydrogen and electricity but is considered as a separate carrier.
 
 The unit of the specific energy consumption is MWh/t material and tCO2/t material for process emissions.
 """
 
 import logging
+from pathlib import Path
 
 import country_converter as coco
 import pandas as pd
@@ -82,9 +83,16 @@ def load_idees_data(sector, country="EU27"):
     def usecols(x):
         return isinstance(x, str) or x == year
 
+    root = Path(snakemake.input.idees, country)
+    fn = next(
+        p
+        for y in ("2023", "2021")
+        if (p := root / f"JRC-IDEES-{y}_Industry_{country}.xlsx").exists()
+    )
+
     with mute_print():
         idees = pd.read_excel(
-            f"{snakemake.input.idees}/{country}/JRC-IDEES-2021_Industry_{country}.xlsx",
+            fn,
             sheet_name=list(sheets.values()),
             index_col=0,
             header=0,

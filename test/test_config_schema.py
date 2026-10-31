@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: MIT
+
+"""Tests for config schema synchronization."""
+
+import difflib
+import tempfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts.lib.validation.config import (
+    find_invalid_entries,
+    generate_config_defaults,
+    generate_config_schema,
+    normalize_config,
+    validate_config,
+    validate_scenarios,
+)
+
+
+@pytest.fixture(scope="module")
+def config_file():
+    config = validate_config({})
+    config_filename = Path(f"config/config.{config._name}.yaml")
+    return config_filename
+
+
+@pytest.fixture(scope="module")
+def schema_file():
+    config = validate_config({})
+    schema_filename = Path(f"config/schema.{config._name}.json")
+    return schema_filename
+
+
+def _check_file_in_sync(existing_path: Path, generate_func, file_type: str):
+    """Check if a file is in sync with the generated content."""
+    assert existing_path.exists(), f"{existing_path} does not exist"
+
+    existing_content = existing_path.read_text()
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=f".{file_type}", delete=False
+    ) as f:
+        temp_path = f.name
+
+    try:
+        generate_func(temp_path)
+        generated_content = Path(temp_path).read_text()
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
+
+    if existing_content != generated_content:
+        diff = difflib.unified_diff(
+            existing_content.splitlines(keepends=True),
+            generated_content.splitlines(keepends=True),
+            fromfile=f"{existing_path} (existing)",
+            tofile=f"{existing_path} (generated)",
+        )
+        diff_str = "".join(diff)
+        print(f"\n{'=' * 80}")
+        print(f"DIFF: {existing_path}")
+        print("=" * 80)
+        print(diff_str)
+        print("=" * 80)
+        pytest.fail(
+            f"{existing_path} is out of sync with the Pydantic schema. "
+            "Run `pixi run generate-config` to update. See diff above."
+        )
+
+
+def test_config_default_yaml_in_sync(config_file, pytestconfig):
+    """Test that config/config.default.yaml is in sync with Pydantic schema."""
+    fix = pytestconfig.getoption("fix")
+    if fix:
+        generate_config_defaults(config_file.as_posix())
+    _check_file_in_sync(
+        config_file,
+        generate_config_defaults,
+        "yaml",
+    )
+
+
+def test_config_schema_json_in_sync(schema_file, pytestconfig):
+    """Test that config/schema.default.json is in sync with Pydantic schema."""
+    fix = pytestconfig.getoption("fix")
+    if fix:
+        generate_config_schema(schema_file.as_posix())
+    _check_file_in_sync(
+        schema_file,
+        generate_config_schema,
+        "json",
+    )
+
+
+class TestPlanningHorizonsNormalization:
+    """Tests for planning_horizons validation and normalization."""
+
+    def test_validate_accepts_single_int(self):
+        cfg = {"planning_horizons": 2050}
+        validated = validate_config(cfg)
+        assert validated.planning_horizons == [2050]
+
+    def test_validate_accepts_single_str(self):
+        cfg = {"planning_horizons": "2030"}
+        validated = validate_config(cfg)
+        assert validated.planning_horizons == [2030]
+
+    def test_validate_accepts_list(self):
+        cfg = {"planning_horizons": [2030, 2040, 2050]}
+        validated = validate_config(cfg)
+        assert validated.planning_horizons == [2030, 2040, 2050]
+
+    def test_validate_does_not_modify_config(self):
+        cfg = {"planning_horizons": 2050}
+        validate_config(cfg)
+        assert cfg["planning_horizons"] == 2050
+
+    def test_normalize_updates_config_in_place(self):
+        cfg = {"planning_horizons": 2050}
+        validated = validate_config(cfg)
+        normalize_config(cfg, validated)
+        assert cfg["planning_horizons"] == [2050]
+
+    def test_normalize_with_list_unchanged(self):
+        cfg = {"planning_horizons": [2030, 2050]}
+        validated = validate_config(cfg)
+        normalize_config(cfg, validated)
+        assert cfg["planning_horizons"] == [2030, 2050]
+
+
+class TestValidateScenarios:
+    base = {"foresight": "overnight", "planning_horizons": [2050]}
+
+    def test_accepts_compatible_override(self):
+        validate_scenarios(self.base, {"s1": {"countries": ["DE"]}})
+
+    @pytest.mark.parametrize(
+        ("override", "match"),
+        [
+            ({"data": {}}, "overrides the 'data' block"),
+            ({"foresight": "perfect"}, "changes 'foresight'"),
+            ({"planning_horizons": [2030]}, "changes 'planning_horizons'"),
+            ({"countries": "not-a-list"}, "failed config validation"),
+        ],
+    )
+    def test_rejects_incompatible_override(self, override, match):
+        with pytest.raises(ValueError, match=match):
+            validate_scenarios(self.base, {"s1": override})
+
+
+def _load_config(path: str) -> dict:
+    return yaml.safe_load(Path(path).read_text()) or {}
+
+
+class TestFindInvalidEntries:
+    def test_reports_invalid_config(self):
+        invalid = find_invalid_entries(
+            _load_config("test/test_data/config.invalid.yaml")
+        )
+        assert set(invalid) == {
+            "country",
+            "clustering.cluster_network.nclusters",
+            "snapshots.inclusive",
+            "clustering.temporal.averaging",
+            "conventional.fuel_price_rolling_window",
+        }
+
+    def test_passes_valid_config(self):
+        assert not find_invalid_entries(
+            _load_config("config/test/config.overnight.yaml")
+        )
+
+
+def pytest_generate_tests(metafunc):
+    if "configfile" in metafunc.fixturenames:
+        metafunc.parametrize("configfile", metafunc.config.getoption("validate_config"))
+
+
+def test_config_file_is_valid(configfile):
+    """Check config files given with `--validate-config` for unknown keys and invalid values."""
+    invalid = find_invalid_entries(_load_config(configfile))
+    assert not invalid, f"Invalid config entries in {configfile}:\n" + "\n".join(
+        f"  - {path}: {'; '.join(msgs)}" for path, msgs in invalid.items()
+    )

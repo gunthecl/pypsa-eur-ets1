@@ -16,7 +16,6 @@ import itertools
 import json
 import logging
 import os
-import re
 
 import geopandas as gpd
 import numpy as np
@@ -77,6 +76,14 @@ def _create_polygon(row):
     return polygon
 
 
+def _to_str(column):
+    """
+    Convert a raw OSM tag column to strings, with missing values as empty
+    strings.
+    """
+    return column.fillna("").astype(str)
+
+
 def _clean_voltage(column):
     """
     Function to clean the raw voltage column: manual fixing and drop nan values
@@ -88,10 +95,9 @@ def _clean_voltage(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning voltages.")
-    column = column.copy()
 
     column = (
-        column.astype(str)
+        _to_str(column)
         .str.lower()
         .str.replace("400/220/110 kV'", "400000;220000;110000")
         .str.replace("400/220/110/20_kv", "400000;220000;110000;20000")
@@ -102,8 +108,7 @@ def _clean_voltage(column):
     )
 
     column = (
-        column.astype(str)
-        .str.lower()
+        column.str.lower()
         .str.replace("(temp 150000)", "")
         .str.replace("low", "1000")
         .str.replace("minor", "1000")
@@ -119,14 +124,11 @@ def _clean_voltage(column):
         .str.replace("kv", "000")
         .str.replace("kva", "000")
         .str.replace("/", ";")
-        .str.replace("nan", "")
-        .str.replace("<na>", "")
     )
 
     # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;]", "", str(x)))
+    column = column.str.replace(r"[^0-9;]", "", regex=True)
 
-    column.dropna(inplace=True)
     return column
 
 
@@ -142,23 +144,19 @@ def _clean_circuits(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning circuits.")
-    column = column.copy()
     column = (
-        column.astype(str)
+        _to_str(column)
         .str.replace("partial", "")
         .str.replace("1operator=RTE operator:wikidata=Q2178795", "")
         .str.lower()
         .str.replace("1,5", "3")
         .str.replace("1/3", "1")
-        .str.replace("<na>", "")
-        .str.replace("nan", "")
     )
 
     # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;]", "", x))
+    column = column.str.replace(r"[^0-9;]", "", regex=True)
 
-    column.dropna(inplace=True)
-    return column.astype(str)
+    return column
 
 
 def _clean_cables(column):
@@ -172,21 +170,14 @@ def _clean_cables(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning cables.")
-    column = column.copy()
     column = (
-        column.astype(str)
-        .str.lower()
-        .str.replace("1/3", "1")
-        .str.replace("3x2;2", "3")
-        .str.replace("<na>", "")
-        .str.replace("nan", "")
+        _to_str(column).str.lower().str.replace("1/3", "1").str.replace("3x2;2", "3")
     )
 
     # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;]", "", x))
+    column = column.str.replace(r"[^0-9;]", "", regex=True)
 
-    column.dropna(inplace=True)
-    return column.astype(str)
+    return column
 
 
 def _clean_wires(column):
@@ -200,9 +191,8 @@ def _clean_wires(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning wires.")
-    column = column.copy()
     column = (
-        column.astype(str)
+        _to_str(column)
         .str.lower()
         .str.replace("?", "")
         .str.replace("trzyprzewodowe", "3")
@@ -216,15 +206,12 @@ def _clean_wires(column):
         .str.replace("1/3", "1")
         .str.replace("3x2;2", "3")
         .str.replace("_", "")
-        .str.replace("<na>", "")
-        .str.replace("nan", "")
     )
 
     # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;]", "", x))
+    column = column.str.replace(r"[^0-9;]", "", regex=True)
 
-    column.dropna(inplace=True)
-    return column.astype(str)
+    return column
 
 
 def _check_voltage(voltage, list_voltages):
@@ -260,24 +247,20 @@ def _clean_frequency(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning frequencies.")
-    column = column.copy()
     column = (
-        column.astype(str)
+        _to_str(column)
         .str.lower()
         .str.replace("16.67", "16.7")
         .str.replace("16,7", "16.7")
         .str.replace("?", "")
         .str.replace("hz", "")
         .str.replace(" ", "")
-        .str.replace("<NA>", "")
-        .str.replace("nan", "")
     )
 
-    # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;.]", "", x))
+    # Remove all remaining non-numeric characters except for semicolons and dots
+    column = column.str.replace(r"[^0-9;.]", "", regex=True)
 
-    column.dropna(inplace=True)
-    return column.astype(str)
+    return column
 
 
 def _clean_rating(column):
@@ -291,17 +274,51 @@ def _clean_rating(column):
     - column: pandas Series, the cleaned column
     """
     logger.info("Cleaning ratings.")
-    column = column.copy()
-    column = column.astype(str).str.replace("MW", "")
+    column = _to_str(column).str.replace("MW", "")
 
     # Remove all remaining non-numeric characters except for semicolons
-    column = column.apply(lambda x: re.sub(r"[^0-9;]", "", x))
+    column = column.str.replace(r"[^0-9;]", "", regex=True)
 
-    # Sum up all ratings if there are multiple entries
-    column = column.str.split(";").apply(lambda x: sum([int(i) for i in x]))
+    # Sum up all ratings if there are multiple entries, skipping empty ones
+    column = column.str.split(";").apply(lambda x: sum(int(i) for i in x if i))
 
-    column.dropna(inplace=True)
     return column.astype(str)
+
+
+def _clean_date(column):
+    """
+    Function to clean the raw date column: manual fixing and drop nan values
+    Args:
+    - column: pandas Series, the column to be cleaned
+    Returns:
+    - column: pandas Series of datetime64, the cleaned column (with NaT for invalid dates)
+    """
+    logger.info("Cleaning dates.")
+    # Clean text indicators of uncertainty
+    column = (
+        _to_str(column)
+        .str.lower()
+        .str.replace("unknown", "", regex=False)
+        .str.replace("approx", "", regex=False)
+        .str.replace("c.", "", regex=False)
+        .str.replace("circa", "", regex=False)
+        .str.replace("about", "", regex=False)
+        .str.replace("?", "", regex=False)
+        .str.strip()  # Remove leading/trailing whitespace
+    )
+
+    # Remove all remaining non-numeric characters except for dashes
+    # Note: removed semicolons unless you have multi-date entries
+    column = column.str.replace(r"[^0-9-]", "", regex=True)
+
+    # Replace empty strings with NaN before datetime conversion
+    column = column.replace("", np.nan)
+
+    # Convert to datetime (keeps NaT for invalid/missing dates)
+    column = pd.to_datetime(column, errors="coerce", format="mixed")
+
+    # Return as datetime64, NOT string
+    return column
 
 
 def _split_cells(df, cols=["voltage"]):
@@ -413,6 +430,9 @@ def _import_lines_and_cables(path_lines):
         "frequency",
         "voltage",
         "wires",
+        "construction",
+        "construction:power",
+        "start_date",
     ]
     df_lines = pd.DataFrame(columns=columns)
 
@@ -442,6 +462,9 @@ def _import_lines_and_cables(path_lines):
                     "frequency",
                     "voltage",
                     "wires",
+                    "construction",
+                    "construction:power",
+                    "start_date",
                 ]
 
                 tags = pd.json_normalize(df["tags"]).map(
@@ -479,10 +502,14 @@ def _import_routes_relation(path_relation):
         "nodes",
         "geometry",
         "country",
+        "power",
         "circuits",
         "cables",
         "frequency",
         "voltage",
+        "construction",
+        "construction:power",
+        "start_date",
     ]
     df_relation = pd.DataFrame(columns=columns)
 
@@ -503,15 +530,19 @@ def _import_routes_relation(path_relation):
 
                 df = pd.DataFrame(data["elements"])
                 df["id"] = df["id"].astype(str)
-                df["id"] = df["id"].apply(lambda x: (f"relation/{x}"))
+                df["id"] = df["id"].apply(lambda x: f"relation/{x}")
                 df["country"] = country
 
                 col_tags = [
+                    "power",
                     "circuits",
                     "cables",
                     "frequency",
                     "voltage",
                     "rating",
+                    "construction",
+                    "construction:power",
+                    "start_date",
                 ]
 
                 tags = pd.json_normalize(df["tags"]).map(
@@ -559,8 +590,8 @@ def _create_single_link(row):
     valid_roles = ["line", "cable", "section"]
     df = pd.json_normalize(row["members"])
     df = df[df["role"].isin(valid_roles)]
-    df.loc[:, "geometry"] = df.apply(_create_linestring, axis=1)
-    df.loc[:, "length"] = df["geometry"].apply(lambda x: x.length)
+    df["geometry"] = df.apply(_create_linestring, axis=1)
+    df["length"] = df["geometry"].apply(lambda x: x.length)
 
     list_endpoints = []
     for idx, row in df.iterrows():
@@ -574,7 +605,7 @@ def _create_single_link(row):
         )
         list_endpoints.append(tuple)
 
-    df.loc[:, "endpoints"] = list_endpoints
+    df["endpoints"] = list_endpoints
     df_longest = df.loc[df.groupby("endpoints")["length"].idxmin()]
 
     single_link = linemerge(df_longest["geometry"].values.tolist())
@@ -616,7 +647,7 @@ def _create_line(row):
     df["ways"] = "way/" + df["ref"]
     # Drop NAs
     df = df.dropna(subset=["geometry"])
-    df.loc[:, "geometry"] = df.apply(_create_linestring, axis=1)
+    df["geometry"] = df.apply(_create_linestring, axis=1)
     # Drop closed geometries (substations)
     closed_geom = df["geometry"].apply(lambda x: x.is_closed)
 
@@ -744,10 +775,10 @@ def _clean_substations(df_substations, list_voltages):
         _check_voltage, list_voltages=list_voltages
     )
     df_substations = df_substations[bool_voltages]
-    df_substations.loc[:, "split_count"] = df_substations["id"].apply(
+    df_substations["split_count"] = df_substations["id"].apply(
         lambda x: x.split("-")[1] if "-" in x else "0"
     )
-    df_substations.loc[:, "split_count"] = df_substations["split_count"].astype(int)
+    df_substations["split_count"] = df_substations["split_count"].astype(int)
 
     bool_split = df_substations["split_elements"] > 1
     bool_frequency_len = (
@@ -977,7 +1008,7 @@ def _create_substations_geometry(df_substations):
     df_substations = df_substations.copy()
 
     # Create PoI from geometries and keep the original polygons
-    df_substations.loc[:, "polygon"] = df_substations["geometry"]
+    df_substations["polygon"] = df_substations["geometry"]
 
     return df_substations
 
@@ -999,12 +1030,53 @@ def _create_substations_poi(df_substations, tol=BUS_TOL / 2):
     logger.info("Creating substations geometry.")
     df_substations = df_substations.copy()
 
-    df_substations.loc[:, "geometry"] = df_substations["polygon"].apply(
+    df_substations["geometry"] = df_substations["polygon"].apply(
         lambda polygon: polylabel(polygon, tol)
     )
 
-    df_substations.loc[:, "lon"] = df_substations["geometry"].apply(lambda x: x.x)
-    df_substations.loc[:, "lat"] = df_substations["geometry"].apply(lambda x: x.y)
+    df_substations["lon"] = df_substations["geometry"].apply(lambda x: x.x)
+    df_substations["lat"] = df_substations["geometry"].apply(lambda x: x.y)
+
+    return df_substations
+
+
+def _aggregate_substations(df_substations: pd.DataFrame) -> pd.DataFrame:
+    """
+    Aggregate substations by id, voltage, and country.
+
+    Parameters
+    ----------
+    - df_substations (pd.DataFrame): The input DataFrame containing substations
+      data.
+
+    Returns
+    -------
+    - df_substations (pd.DataFrame): The aggregated DataFrame with substations
+        grouped by 'bus_id', 'voltage', and 'country'.
+
+    """
+    logger.info("Aggregating substations by id, voltage, and country.")
+    df_substations = df_substations.copy()
+
+    # Strip -suffix from 'id' to group by original bus_id before splitting
+    df_substations["id"] = df_substations["id"].apply(
+        lambda x: x.split("-")[0] if "-" in x else x
+    )
+
+    # Group by 'bus_id', 'voltage', and 'country' and aggregate the 'geometry' column
+    df_substations = (
+        df_substations.groupby(["id", "voltage", "country"])
+        .agg(
+            {
+                **{
+                    col: "first"
+                    for col in df_substations.columns
+                    if col not in ["id", "voltage", "country"]
+                },
+            }
+        )
+        .reset_index()
+    )
 
     return df_substations
 
@@ -1031,7 +1103,7 @@ def _create_lines_geometry(df_lines):
     """
     logger.info("Creating lines geometry.")
     df_lines = df_lines.copy()
-    df_lines.loc[:, "geometry"] = df_lines.apply(_create_linestring, axis=1)
+    df_lines["geometry"] = df_lines.apply(_create_linestring, axis=1)
 
     bool_circle = df_lines["geometry"].apply(lambda x: x.coords[0] == x.coords[-1])
     df_lines = df_lines[~bool_circle]
@@ -1078,12 +1150,14 @@ def _finalise_substations(df_substations):
         containing substations data.
 
     Returns:
-        df_substations (pandas.DataFrame(): The DataFrame with finalised column
+        df_substations (pandas.DataFrame): The DataFrame with finalised column
         types and transformed data.
     """
     logger.info("Finalising substations column types.")
+
     df_substations = df_substations.copy()
-    # rename columns
+
+    # Rename columns
     df_substations.rename(
         columns={
             "id": "bus_id",
@@ -1093,31 +1167,97 @@ def _finalise_substations(df_substations):
         inplace=True,
     )
 
-    # Initiate new columns for subsequent build_osm_network step
-    df_substations.loc[:, "contains"] = df_substations["bus_id"].apply(
-        lambda x: x.split("-")[0]
-    )
+    # Handle empty DataFrame early - after rename so column names are correct
+    if df_substations.empty:
+        logger.warning("Empty substations DataFrame provided.")
+        # Add the new columns that would be created below
+        df_substations["contains"] = pd.Series(dtype=object)
+        df_substations["x_node"] = pd.Series(dtype=bool)
+    else:
+        # Initiate new columns for subsequent build_osm_network step
+        df_substations["contains"] = df_substations["bus_id"].apply(
+            lambda x: x.split("-")[0]
+        )
+        # Initialise x_node column to False
+        df_substations["x_node"] = False
 
-    # Initialise x_node column (if the bus is part of an interconnector) to False, will be set later
-    df_substations.loc[:, "x_node"] = False
-
-    # Only included needed columns
+    # Only include needed columns (works for both empty and non-empty)
     df_substations = df_substations[
         [
             "bus_id",
             "voltage",
             "country",
             "x_node",
+            "under_construction",
+            "start_date",
             "geometry",
             "polygon",
             "contains",
         ]
     ]
 
-    # Substation data types
-    df_substations["voltage"] = df_substations["voltage"].astype(int)
+    # Substation data types (skip for empty to avoid errors)
+    if not df_substations.empty:
+        df_substations["voltage"] = df_substations["voltage"].astype(int)
 
     return df_substations
+
+
+def _aggregate_lines(df_lines: pd.DataFrame) -> pd.DataFrame:
+    """
+    Aggregate lines by id and voltage.
+
+    Parameters
+    ----------
+    - df_lines (pd.DataFrame): The input DataFrame containing lines data.
+
+    Returns
+    -------
+    - df_lines (pd.DataFrame): The aggregated DataFrame with lines grouped by
+        'line_id' and 'voltage'.
+
+    """
+    logger.info("Aggregating lines by id and voltage.")
+    df_lines = df_lines.copy()
+
+    # Strip -suffix from 'id' to group by original line_id before splitting
+    df_lines["line_id"] = df_lines["line_id"].apply(
+        lambda x: x.split("-")[0] if "-" in x else x
+    )
+
+    # Group by 'line_id' and 'voltage', sum the circuits and take the first value of all else
+    df_lines = (
+        df_lines.groupby(["line_id", "voltage"])
+        .agg(
+            {
+                **{
+                    col: "first"
+                    for col in df_lines.columns
+                    if col not in ["line_id", "voltage", "circuits"]
+                },
+                "circuits": "sum",
+            }
+        )
+        .reset_index()
+    )
+
+    # Move circuits column to after line_id
+    df_lines = df_lines[
+        [
+            "line_id",
+            "circuits",
+            "voltage",
+            "bus0",
+            "bus1",
+            "length",
+            "underground",
+            "under_construction",
+            "start_date",
+            "geometry",
+        ]
+    ]
+
+    return df_lines
 
 
 def _finalise_lines(df_lines):
@@ -1144,10 +1284,10 @@ def _finalise_lines(df_lines):
     )
 
     # Initiate new columns for subsequent build_osm_network step
-    df_lines.loc[:, "bus0"] = None
-    df_lines.loc[:, "bus1"] = None
-    df_lines.loc[:, "length"] = None
-    df_lines.loc[:, "underground"] = False
+    df_lines["bus0"] = None
+    df_lines["bus1"] = None
+    df_lines["length"] = None
+    df_lines["underground"] = False
     df_lines.loc[df_lines["tag_type"] == "line", "underground"] = False
     df_lines.loc[df_lines["tag_type"] == "cable", "underground"] = True
 
@@ -1161,6 +1301,8 @@ def _finalise_lines(df_lines):
             "bus1",
             "length",
             "underground",
+            "under_construction",
+            "start_date",
             "geometry",
         ]
     ]
@@ -1209,6 +1351,8 @@ def _finalise_links(df_links):
             "bus1",
             "length",
             "underground",
+            "under_construction",
+            "start_date",
             "geometry",
         ]
     ]
@@ -1242,6 +1386,9 @@ def _import_substations(path_substations):
         "substation",
         "voltage",
         "frequency",
+        "construction",
+        "construction:power",
+        "start_date",
     ]
     cols_substations_relation = [
         "id",
@@ -1250,6 +1397,9 @@ def _import_substations(path_substations):
         "substation",
         "voltage",
         "frequency",
+        "construction",
+        "construction:power",
+        "start_date",
     ]
     df_substations_way = pd.DataFrame(columns=cols_substations_way)
     df_substations_relation = pd.DataFrame(columns=cols_substations_relation)
@@ -1278,7 +1428,15 @@ def _import_substations(path_substations):
                 )
                 df["country"] = country
 
-                col_tags = ["power", "substation", "voltage", "frequency"]
+                col_tags = [
+                    "power",
+                    "substation",
+                    "voltage",
+                    "frequency",
+                    "construction",
+                    "construction:power",
+                    "start_date",
+                ]
 
                 tags = pd.json_normalize(df["tags"]).map(
                     lambda x: str(x) if pd.notnull(x) else x
@@ -1537,22 +1695,25 @@ def _extend_lines_to_substations(gdf_lines, gdf_substations_polygon, tol=BUS_TOL
 
     # Group by 'line_id' and create a dictionary mapping 'bus_id' to 'geometry_bus', excluding the grouping columns
     gdf = (
-        gdf.groupby("line_id")
+        gdf.groupby(["line_id", "voltage_line"])
         .apply(
-            lambda x: x[["bus_id", "geometry_bus"]]
-            .dropna()
-            .set_index("bus_id")["geometry_bus"]
-            .to_dict(),
+            lambda x: (
+                x[["bus_id", "geometry_bus"]]
+                .dropna()
+                .set_index("bus_id")["geometry_bus"]
+                .to_dict()
+            ),
             include_groups=False,
         )
         .reset_index()
     )
-    gdf.columns = ["line_id", "bus_dict"]
+    gdf.columns = ["line_id", "voltage", "bus_dict"]
 
     gdf["intersects_bus"] = gdf.apply(lambda row: len(row["bus_dict"]) > 0, axis=1)
+    gdf.set_index(["line_id", "voltage"], inplace=True)
 
-    gdf.loc[:, "line_geometry"] = gdf.join(
-        gdf_lines.set_index("line_id")["geometry"], on="line_id"
+    gdf["line_geometry"] = gdf.join(
+        gdf_lines.set_index(["line_id", "voltage"])["geometry"],
     )["geometry"]
 
     # Polygons at the endpoints of the linestring
@@ -1561,19 +1722,17 @@ def _extend_lines_to_substations(gdf_lines, gdf_substations_polygon, tol=BUS_TOL
         axis=1,
     )
 
-    gdf.loc[:, "line_geometry_new"] = gdf.apply(
+    gdf["line_geometry_new"] = gdf.apply(
         lambda row: _add_endpoints_to_line(
             row["line_geometry"], row["bus_endpoints"], tol
         ),
         axis=1,
     )
 
-    gdf.set_index("line_id", inplace=True)
-    gdf_lines.set_index("line_id", inplace=True)
+    gdf_lines.set_index(["line_id", "voltage"], inplace=True)
+    gdf_lines["geometry"] = gdf["line_geometry_new"]
 
-    gdf_lines.loc[:, "geometry"] = gdf["line_geometry_new"]
-
-    return gdf_lines
+    return gdf_lines.reset_index()
 
 
 def _check_if_ways_in_multi(list, longer_list):
@@ -1592,7 +1751,11 @@ if __name__ == "__main__":
 
     # Parameters
     crs = "EPSG:4326"  # Correct crs for OSM data
-    min_voltage_ac = 60000  # [unit: V] Minimum voltage value to filter AC lines.
+    voltages = snakemake.params.voltages
+
+    min_voltage_ac = (
+        min(voltages) * 1e3
+    )  # [unit: V] Minimum voltage value to filter AC lines.
     min_voltage_dc = 150000  #  [unit: V] Minimum voltage value to filter DC links.
 
     logger.info("---")
@@ -1605,7 +1768,15 @@ if __name__ == "__main__":
 
     # Cleaning process
     df_substations = _import_substations(path_substations)
+
     df_substations["voltage"] = _clean_voltage(df_substations["voltage"])
+    # Clean dates and construction status
+    df_substations["under_construction"] = (
+        (df_substations["construction"] == "substation")
+        | (df_substations["construction:power"] == "substation")
+        | (df_substations["power"] == "construction")
+    )
+    df_substations["start_date"] = _clean_date(df_substations["start_date"])
 
     # Extract converter subset
     df_substations.reset_index(drop=True, inplace=True)
@@ -1625,7 +1796,17 @@ if __name__ == "__main__":
     # Merge touching polygons
     df_substations = _merge_touching_polygons(df_substations)
     df_substations = _create_substations_poi(df_substations)
+
+    # Aggregate substations if needed
+    df_substations = _aggregate_substations(df_substations)
+
+    # Store DC switching stations
+    df_dc_switching = df_substations.query(
+        "frequency=='0' & substation=='switching'"
+    ).copy()
+
     df_substations = _finalise_substations(df_substations)
+    df_dc_switching = _finalise_substations(df_dc_switching)
 
     # Create polygon GeoDataFrame to remove lines within substations
     gdf_substations_polygon = gpd.GeoDataFrame(
@@ -1633,8 +1814,19 @@ if __name__ == "__main__":
         geometry="polygon",
         crs=crs,
     )
-
     gdf_substations_polygon["geometry"] = gdf_substations_polygon.polygon.copy()
+
+    gdf_dc_switching = gpd.GeoDataFrame(
+        df_dc_switching.drop(columns=["polygon"]),
+        geometry="geometry",
+        crs=crs,
+    )
+    gdf_dc_switching_polygon = gpd.GeoDataFrame(
+        df_dc_switching[["bus_id", "polygon", "voltage"]],
+        geometry="polygon",
+        crs=crs,
+    )
+    gdf_dc_switching_polygon["geometry"] = gdf_dc_switching_polygon.polygon.copy()
 
     # Continue cleaning of converters
     logger.info("---")
@@ -1645,7 +1837,9 @@ if __name__ == "__main__":
     )
     df_converters.reset_index(drop=True, inplace=True)
     gdf_converters = gpd.GeoDataFrame(
-        df_converters[["id", "geometry"]], geometry="geometry", crs=crs
+        df_converters[["id", "under_construction", "start_date", "geometry"]],
+        geometry="geometry",
+        crs=crs,
     )
 
     ### Lines/Cables relations
@@ -1659,23 +1853,32 @@ if __name__ == "__main__":
 
     df_lines_cables_relation = df_routes_relation.copy()
     df_lines_cables_relation = _drop_duplicate_lines(df_lines_cables_relation)
-    df_lines_cables_relation.loc[:, "voltage"] = _clean_voltage(
+    df_lines_cables_relation["under_construction"] = (
+        (df_lines_cables_relation["construction"].isin(["line", "cable"]))
+        | (df_lines_cables_relation["construction:power"].isin(["line", "cable"]))
+        | (df_lines_cables_relation["power"] == "construction")
+    )
+    df_lines_cables_relation["start_date"] = _clean_date(
+        df_lines_cables_relation["start_date"]
+    )
+
+    df_lines_cables_relation["voltage"] = _clean_voltage(
         df_lines_cables_relation["voltage"]
     )
     df_lines_cables_relation, list_voltages = _filter_by_voltage(
         df_lines_cables_relation, min_voltage=min_voltage_ac
     )
-    df_lines_cables_relation.loc[:, "frequency"] = _clean_frequency(
+    df_lines_cables_relation["frequency"] = _clean_frequency(
         df_lines_cables_relation["frequency"]
     )
     df_lines_cables_relation = df_lines_cables_relation[
         df_lines_cables_relation["frequency"] != "0"
     ]
     df_lines_cables_relation["frequency"] = "50"
-    df_lines_cables_relation.loc[:, "circuits"] = _clean_circuits(
+    df_lines_cables_relation["circuits"] = _clean_circuits(
         df_lines_cables_relation["circuits"]
     )
-    df_lines_cables_relation.loc[:, "cables"] = _clean_cables(
+    df_lines_cables_relation["cables"] = _clean_cables(
         df_lines_cables_relation["cables"]
     )
     df_lines_cables_relation = _clean_lines(df_lines_cables_relation, list_voltages)
@@ -1728,7 +1931,15 @@ if __name__ == "__main__":
 
     df_lines_cables_relation.rename(columns={"id": "line_id"}, inplace=True)
     df_lines_cables_relation = df_lines_cables_relation[
-        ["line_id", "circuits", "voltage", "geometry", "contains"]
+        [
+            "line_id",
+            "circuits",
+            "voltage",
+            "under_construction",
+            "start_date",
+            "geometry",
+            "contains",
+        ]
     ]
     df_lines_cables_relation["circuits"] = df_lines_cables_relation["circuits"].astype(
         int
@@ -1761,12 +1972,19 @@ if __name__ == "__main__":
     )
 
     # Cleaning process
-    df_lines.loc[:, "voltage"] = _clean_voltage(df_lines["voltage"])
+    df_lines["voltage"] = _clean_voltage(df_lines["voltage"])
+    # Clean dates and construction status
+    df_lines["under_construction"] = (
+        (df_lines["construction"].isin(["line", "cable"]))
+        | (df_lines["construction:power"].isin(["line", "cable"]))
+        | (df_lines["power"] == "construction")
+    )
+    df_lines["start_date"] = _clean_date(df_lines["start_date"])
     df_lines, list_voltages = _filter_by_voltage(df_lines, min_voltage=min_voltage_ac)
-    df_lines.loc[:, "circuits"] = _clean_circuits(df_lines["circuits"])
-    df_lines.loc[:, "cables"] = _clean_cables(df_lines["cables"])
-    df_lines.loc[:, "frequency"] = _clean_frequency(df_lines["frequency"])
-    df_lines.loc[:, "wires"] = _clean_wires(df_lines["wires"])
+    df_lines["circuits"] = _clean_circuits(df_lines["circuits"])
+    df_lines["cables"] = _clean_cables(df_lines["cables"])
+    df_lines["frequency"] = _clean_frequency(df_lines["frequency"])
+    df_lines["wires"] = _clean_wires(df_lines["wires"])
 
     df_lines = _clean_lines(df_lines, list_voltages)
 
@@ -1797,6 +2015,8 @@ if __name__ == "__main__":
         [df_lines, df_lines_cables_relation], axis=0, ignore_index=True
     )
 
+    df_lines = _aggregate_lines(df_lines)
+
     # Create GeoDataFrame
     gdf_lines = gpd.GeoDataFrame(df_lines, geometry="geometry", crs=crs)
     gdf_lines = _remove_lines_within_substations(gdf_lines, gdf_substations_polygon)
@@ -1820,16 +2040,25 @@ if __name__ == "__main__":
     )
 
     df_links = _drop_duplicate_lines(df_links)
-    df_links.loc[:, "voltage"] = _clean_voltage(df_links["voltage"])
+
+    # Clean dates and construction status
+    df_links["under_construction"] = (
+        (df_links["construction"].isin(["line", "cable"]))
+        | (df_links["construction:power"].isin(["line", "cable"]))
+        | (df_links["power"] == "construction")
+    )
+    df_links["start_date"] = _clean_date(df_links["start_date"])
+
+    df_links["voltage"] = _clean_voltage(df_links["voltage"])
     df_links, list_voltages = _filter_by_voltage(df_links, min_voltage=min_voltage_dc)
     # Keep only highest voltage of split string
-    df_links.loc[:, "voltage"] = df_links["voltage"].apply(
+    df_links["voltage"] = df_links["voltage"].apply(
         lambda x: str(max(map(int, x.split(";"))))
     )
-    df_links.loc[:, "frequency"] = _clean_frequency(df_links["frequency"])
-    df_links.loc[:, "rating"] = _clean_rating(df_links["rating"])
+    df_links["frequency"] = _clean_frequency(df_links["frequency"])
+    df_links["rating"] = _clean_rating(df_links["rating"])
 
-    df_links.loc[:, "geometry"] = df_links.apply(_create_single_link, axis=1)
+    df_links["geometry"] = df_links.apply(_create_single_link, axis=1)
 
     # TEMPORARY:
     # Drop links with empty geometry
@@ -1863,6 +2092,12 @@ if __name__ == "__main__":
     )
     logger.info(f"Exporting clean substations to {output_substations}")
     gdf_substations.to_file(output_substations, driver="GeoJSON")
+    logger.info("Exporting clean DC switching stations with polygon shapes.")
+    gdf_dc_switching_polygon.drop(columns=["geometry"]).to_file(
+        snakemake.output["dc_switching_polygon"], driver="GeoJSON"
+    )
+    logger.info("Exporting clean DC switching stations as subset of substations.")
+    gdf_dc_switching.to_file(snakemake.output["dc_switching"], driver="GeoJSON")
     logger.info(f"Exporting converter polygons to {output_converters_polygon}")
     gdf_converters.to_file(output_converters_polygon, driver="GeoJSON")
     logger.info(f"Exporting clean lines to {output_lines}")
