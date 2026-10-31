@@ -19,6 +19,11 @@ from scripts.add_electricity import flatten
 from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
 logger = logging.getLogger(__name__)
+
+# fixed steel capacity scaled down to demand (reduce_capacities); "DRI-EAF"
+# matches no carrier (the plants are "EAF"), so only BF-BOF is scaled, as in
+# the earlier runs (open item)
+STEEL_CARRIERS = ["BF-BOF", "DRI-EAF"]
 idx = pd.IndexSlice
 
 
@@ -422,7 +427,7 @@ def reduce_capacities(n, year):
     # special case steel — EU-wide scale-down if total fixed capacity exceeds total demand
     steel_load = n.loads[n.loads.carrier == "steel"].p_set.sum()
     plants = n.links[
-        (n.links.carrier.isin(["BF-BOF", "DRI-EAF"])) & ~(n.links.p_nom_extendable)
+        (n.links.carrier.isin(STEEL_CARRIERS)) & ~(n.links.p_nom_extendable)
     ].index
     installed_cap = n.links.loc[plants].p_nom.mul(n.links.loc[plants].efficiency).sum()
     if installed_cap > steel_load:

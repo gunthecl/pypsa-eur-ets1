@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 
+from scripts.add_brownfield import STEEL_CARRIERS
 from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
 logger = logging.getLogger(__name__)
@@ -416,6 +417,185 @@ def add_H2_boilers(n: pypsa.Network) -> None:
     n.add("Link", df.index, **df)
 
 
+def extend_expired_assets_to_first_period(n: pypsa.Network, years: list[int]) -> None:
+    """
+    Make existing assets active in the first period, as in the myopic pathway.
+
+    add_existing_baseyear dates some existing fleets (e.g. steel and cement
+    plants) by their start year, so a few have build_year + lifetime before the
+    base year, and some steel plants a build_year after it. The myopic pathway
+    runs all of them in its first horizon - a single-period solve ignores build
+    years - then add_brownfield drops the expired ones. In a multi-period
+    network they would instead be inactive in the first period (and the
+    expired ones in every period). Expired assets are kept for the first
+    period only; future-dated ones are moved to the first period, keeping
+    their end of life.
+    """
+    for c, nom in [
+        ("Generator", "p_nom"),
+        ("Link", "p_nom"),
+        ("Store", "e_nom"),
+        ("StorageUnit", "p_nom"),
+    ]:
+        df = n.static(c)
+        future = df.index[
+            (df.build_year > years[0]) & (df[nom] > 0) & ~df[f"{nom}_extendable"]
+        ]
+        if future.empty:
+            continue
+        end = df.loc[future, "build_year"] + df.loc[future, "lifetime"]
+        df.loc[future, "build_year"] = years[0]
+        df.loc[future, "lifetime"] = end - years[0]
+        logger.info(
+            f"Moving {len(future)} future-dated existing {c}s to {years[0]}: "
+            f"{sorted(df.loc[future, 'carrier'].unique())}"
+        )
+
+    for c, nom in [
+        ("Generator", "p_nom"),
+        ("Link", "p_nom"),
+        ("Store", "e_nom"),
+        ("StorageUnit", "p_nom"),
+    ]:
+        df = n.static(c)
+        # build year 0 means "no build year": add_build_year_to_new_assets dates
+        # these to the period afterwards (e.g. BEV chargers, lifetime 1), so they
+        # are not expired - extending them gave lifetime = years[0] + 1 and kept
+        # them active in every later period
+        expired = df.index[
+            (df.build_year > 0)
+            & (df.build_year + df.lifetime <= years[0])
+            & (df[nom] > 0)
+            & ~df[f"{nom}_extendable"]
+        ]
+        if expired.empty:
+            continue
+        df.loc[expired, "lifetime"] = years[0] + 1 - df.loc[expired, "build_year"]
+        logger.info(
+            f"Keeping {len(expired)} expired existing {c}s active in {years[0]} only: "
+            f"{sorted(df.loc[expired, 'carrier'].unique())}"
+        )
+
+
+def reduce_capacities_perfect(n: pypsa.Network) -> None:
+    """
+    Perfect-foresight-aware equivalent of add_brownfield.reduce_capacities().
+
+    The myopic pathway re-derives a fresh brownfield network at every horizon
+    and re-applies add_brownfield.reduce_capacities() each time, so an old
+    vintage's fixed (non-extendable) industrial capacity gets continuously
+    re-validated against whatever that horizon's own demand turns out to be.
+    Perfect foresight instead concatenates every period's network once, so a
+    fixed vintage's capacity must stay reasonable simultaneously across every
+    period it survives in - concat_networks() never re-checks this (a gap
+    flagged but never resolved: the commit that first made perfect foresight
+    work for this fork, upstream/perfect_foresight@d814ea19, carried a
+    "TONI TODO: adjust the existing industry plants because of decreasing
+    demand!" comment right after the update_heat_pump_efficiency() call,
+    which was silently dropped in later refactoring without being addressed).
+
+    Confirmed via a real solved network (base_s_39___brownfield_all_years.nc,
+    2025+2030): ~34/39 cement-plant buses carry pre-2025 fixed capacity that
+    exceeds even the larger of the two periods' own regional demand by up to
+    ~15%, and the resulting model shows Gurobi bounds/rhs spanning 9e-02 to
+    2e+11 - the same "large rhs"/"large bounds" numerical-conditioning
+    warning add_brownfield.reduce_capacities()'s own docstring says it exists
+    to avoid. Uses the MINIMUM demand across the investment periods after the
+    first (rather than a single year's demand, as the myopic version does) so
+    the one fixed capacity value stays valid for every later period it
+    operates in. The first period is left out, as in the myopic pathway:
+    add_existing_baseyear already scales the existing fleet to first-period
+    demand, and fixed first-period capacity has no new build to fall back on
+    if it were scaled below that demand.
+    """
+    later_periods = n.investment_periods[1:]
+    if later_periods.empty:
+        return
+
+    load_dict = {
+        "Haber-Bosch": ["NH3"],
+        "methanolisation": ["shipping methanol", "industry methanol"],
+        "naphtha steam cracker": ["HVC"],
+        "cement plant": ["cement"],
+    }
+
+    # static or time-dependent p_set (period-independent loads stay static)
+    p_set_all = n.get_switchable_as_dense("Load", "p_set")
+
+    def min_period_load(load_carriers):
+        loads_i = n.loads.index[n.loads.carrier.isin(load_carriers)]
+        if loads_i.empty:
+            return 0.0
+        p_set = p_set_all[loads_i]
+        per_period = p_set.groupby(level="period").mean().sum(axis=1)
+        return float(per_period.loc[later_periods].min())
+
+    def min_period_load_by_bus(carrier):
+        loads = n.loads[n.loads.carrier == carrier]
+        if loads.empty:
+            return pd.Series(dtype=float)
+        p_set = p_set_all[loads.index]
+        per_period_by_load = p_set.groupby(level="period").mean()
+        by_bus = per_period_by_load.T.groupby(loads.bus).sum().T
+        return by_bus.loc[later_periods].min(axis=0)
+
+    # only plants still running in a later period count against its demand
+    fixed = ~n.links.p_nom_extendable & (
+        n.links.build_year + n.links.lifetime > later_periods.min()
+    )
+
+    for carrier, load_carriers in load_dict.items():
+        plants = n.links.index[(n.links.carrier == carrier) & fixed]
+        if plants.empty:
+            continue
+        installed_cap = (
+            n.links.loc[plants, "p_nom"].mul(n.links.loc[plants, "efficiency"]).sum()
+        )
+        min_load = min_period_load(load_carriers)
+        if min_load > 0 and installed_cap > min_load:
+            cap_decrease = installed_cap / min_load * 1.1
+            logger.info(
+                f"[perfect foresight] Scaling down {carrier} capacity by factor "
+                f"{cap_decrease:.3f} to avoid numerical issues - installed "
+                f"{installed_cap:.1f} MW exceeds the tightest period's demand "
+                f"({min_load:.1f} MW)."
+            )
+            n.links.loc[plants, "p_nom"] /= cap_decrease
+
+    # special case steel - same EU-wide + per-region logic as the myopic
+    # version, but using the minimum across periods rather than one year.
+    steel_plants = n.links.index[n.links.carrier.isin(STEEL_CARRIERS) & fixed]
+    if not steel_plants.empty:
+        installed_cap = (
+            n.links.loc[steel_plants, "p_nom"]
+            .mul(n.links.loc[steel_plants, "efficiency"])
+            .sum()
+        )
+        min_steel_load = min_period_load(["steel"])
+        if min_steel_load > 0 and installed_cap > min_steel_load:
+            cap_decrease = installed_cap / min_steel_load * 1.1
+            logger.info(
+                f"[perfect foresight] Scaling down BOF and EAF capacity by "
+                f"factor {cap_decrease:.3f} - installed {installed_cap:.1f} MW "
+                f"exceeds the tightest period's steel demand "
+                f"({min_steel_load:.1f} MW)."
+            )
+            n.links.loc[steel_plants, "p_nom"] /= cap_decrease
+
+        steel_min_by_bus = min_period_load_by_bus("steel")
+        for plant in steel_plants:
+            steel_bus = n.links.loc[plant, "bus1"]
+            regional_min = steel_min_by_bus.get(steel_bus, 0.0)
+            if regional_min <= 0.0:
+                logger.info(
+                    f"[perfect foresight] Zeroing fixed steel capacity "
+                    f"'{plant}' at {steel_bus}: regional demand is zero in "
+                    f"at least one period, min-part-load would make that "
+                    f"period's bus balance infeasible."
+                )
+                n.links.loc[plant, "p_nom"] = 0.0
+
+
 def make_budgets_period_specific(
     n: pypsa.Network, current_horizon: int, horizons: list[int]
 ) -> None:
@@ -468,11 +648,18 @@ def main(
 ) -> pypsa.Network:
     is_first_horizon = current_horizon == params.horizons[0]
 
+    if is_first_horizon:
+        # existing fleets run in the first period, as in the myopic pathway
+        extend_expired_assets_to_first_period(n, list(params.horizons))
+
     add_build_year_to_new_assets(n, current_horizon)
 
     make_budgets_period_specific(n, current_horizon, list(params.horizons))
 
-    add_H2_boilers(n)
+    # retrofit option of the existing gas boilers, tied to the gas boiler fleet
+    # by solve_network.add_retrofit_gas_boiler_constraint (same switch)
+    if params.perfect_foresight["retrofit_gas_boilers"]:
+        add_H2_boilers(n)
 
     adjust_stores_for_perfect_foresight(n)
 
@@ -491,6 +678,9 @@ def main(
 
         social_discountrate = params.costs["social_discountrate"]
         apply_investment_period_weightings(n, social_discountrate)
+
+        if current_horizon == params.horizons[-1]:
+            reduce_capacities_perfect(n)
         logger.info(
             f"Investment period weightings applied for {len(n.investment_periods)} periods"
         )
