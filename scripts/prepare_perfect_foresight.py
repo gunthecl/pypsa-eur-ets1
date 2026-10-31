@@ -452,9 +452,11 @@ def make_budgets_period_specific(
             continue
         df.loc[names, "build_year"] = current_horizon
         df.loc[names, "lifetime"] = length
-        n.rename_component_names(
-            c, **{name: f"{name}-{current_horizon}" for name in names}
-        )
+        # renamed as in add_build_year_to_new_assets (static and time-dependent)
+        rename = {name: f"{name}-{current_horizon}" for name in names}
+        n.static(c).rename(index=rename, inplace=True)
+        for attr in n.dynamic(c):
+            n.dynamic(c)[attr] = n.dynamic(c)[attr].rename(columns=rename)
         logger.info(f"{c} budgets made specific to {current_horizon}: {names.tolist()}")
 
 
