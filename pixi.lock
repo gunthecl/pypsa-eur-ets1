@@ -589,7 +589,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/zarr-3.3.0-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zict-3.0.0-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
-      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-12.0.3-py313_0.tar.bz2
       osx-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.7.1-pyhdfd78af_1.conda
@@ -1090,7 +1090,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zlib-ng-2.3.3-h646e873_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstandard-0.25.0-py313h4b81b55_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstd-1.5.7-hbc1a06c_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-12.0.3-py313_0.tar.bz2
       osx-arm64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.8.0-pyhdfd78af_0.conda
@@ -1645,7 +1645,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-h31dac16_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstandard-0.25.0-py313h2f871a8_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-12.0.3-py313_0.tar.bz2
       win-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-interface-common-1.23.1-pyhdfd78af_0.conda
@@ -2143,7 +2143,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zlib-ng-2.3.3-h0261ad2_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstandard-0.25.0-py313h5fd188c_4.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
-      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-12.0.3-py313_0.tar.bz2
   dev:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -2785,7 +2785,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/zarr-3.3.0-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zict-3.0.0-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
-      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-13.0.3-py312_0.conda
+      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-12.0.3-py312_0.tar.bz2
       osx-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.7.1-pyhdfd78af_1.conda
@@ -3362,7 +3362,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zlib-ng-2.3.3-h646e873_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstandard-0.25.0-py313h4b81b55_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstd-1.5.7-hbc1a06c_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-12.0.3-py313_0.tar.bz2
       osx-arm64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.8.0-pyhdfd78af_0.conda
@@ -3942,7 +3942,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-h31dac16_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstandard-0.25.0-py313h2f871a8_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-12.0.3-py313_0.tar.bz2
       win-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-interface-common-1.23.1-pyhdfd78af_0.conda
@@ -4516,7 +4516,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zlib-ng-2.3.3-h0261ad2_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstandard-0.25.0-py313h5fd188c_4.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
-      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-12.0.3-py313_0.tar.bz2
   doc:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -6889,7 +6889,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/zarr-3.3.0-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zict-3.0.0-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
-      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-12.0.3-py313_0.tar.bz2
       osx-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.7.1-pyhdfd78af_1.conda
@@ -7466,7 +7466,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zlib-ng-2.3.3-h646e873_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstandard-0.25.0-py313h4b81b55_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstd-1.5.7-hbc1a06c_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-12.0.3-py313_0.tar.bz2
       osx-arm64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-slurm-2.7.1-pyhdfd78af_1.conda
@@ -8043,7 +8043,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-h31dac16_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstandard-0.25.0-py313h2f871a8_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-12.0.3-py313_0.tar.bz2
       win-64:
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
       - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-interface-common-1.23.1-pyhdfd78af_0.conda
@@ -8615,7 +8615,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zlib-ng-2.3.3-h0261ad2_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstandard-0.25.0-py313h5fd188c_4.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
-      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-13.0.3-py313_0.conda
+      - conda: https://conda.anaconda.org/gurobi/win-64/gurobi-12.0.3-py313_0.tar.bz2
 packages:
 - conda: https://conda.anaconda.org/bioconda/noarch/snakemake-executor-plugin-cluster-generic-1.0.9-pyhdfd78af_0.tar.bz2
   sha256: 38a9a779f242843e94fed34b0fbc0f9be0001f6bd322681c83146186fdd48da6
@@ -37129,48 +37129,48 @@ packages:
     - zstd >=1.5.7,<1.6.0a0
   size: 387535
   timestamp: 1786599623274
-- conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-13.0.3-py312_0.conda
-  sha256: 1b1315771d3432110f7a4f47b48ca3b8733e7def6065e0de8467768e8c7e07f8
-  md5: d2b9436d6537ebc4d1148c01488eb84e
+- conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-12.0.3-py312_0.tar.bz2
+  sha256: 146eee511824905c1b84edc89a44863c15b746d1a6c9f42506a3e4e2a1da4af1
+  md5: cbb19dae82b3ee4a860da9bb41fc09ee
   depends:
   - python >=3.12,<3.13.0a0
   - python_abi 3.12.* *_cp312
-  license: LicenseRef-Gurobi-Proprietary
-  size: 48124770
-  timestamp: 1787116862746
-- conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-13.0.3-py313_0.conda
-  sha256: 1d43e825f2779245baac89138ca1594c7112b125cf0e2f423f12bb933afab53a
-  md5: 7988aca38eb3d41c2d13b2e63bc0781d
+  license: PROPRIETARY
+  size: 41692443
+  timestamp: 1752065952087
+- conda: https://conda.anaconda.org/gurobi/linux-64/gurobi-12.0.3-py313_0.tar.bz2
+  sha256: 8ef268ed09865275b1d70814920229fa2cc470855f98dec9666a5aee1a6447d5
+  md5: c54d434554d48149c9d300d736337d9f
   depends:
   - python >=3.13,<3.14.0a0
   - python_abi 3.13.* *_cp313
-  license: LicenseRef-Gurobi-Proprietary
-  size: 48123026
-  timestamp: 1787116906607
-- conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-13.0.3-py313_0.conda
-  sha256: 5007cffb637a68d76190b8441711b87e5fb4c19402e43983167751280fae8733
-  md5: df69dd443bbfb2872ddb199f3e6a9a9f
+  license: PROPRIETARY
+  size: 41667436
+  timestamp: 1752066464409
+- conda: https://conda.anaconda.org/gurobi/osx-64/gurobi-12.0.3-py313_0.tar.bz2
+  sha256: b6fbff2c8f374fed80e958dc9466463e15354229dc4ac66bebcfb6d0e1a31f32
+  md5: 1a6397982b841331e954c21dbfbbb797
   depends:
   - python >=3.13,<3.14.0a0
   - python_abi 3.13.* *_cp313
-  license: LicenseRef-Gurobi-Proprietary
-  size: 49312564
-  timestamp: 1787117080199
-- conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-13.0.3-py313_0.conda
-  sha256: 4666589badd43f737f9b1df969bd10f94813e67e5c0c1e71c02d96dbfabc6306
-  md5: b5fe45601547aa211c365d0bf0b64095
+  license: PROPRIETARY
+  size: 37869850
+  timestamp: 1752070076386
+- conda: https://conda.anaconda.org/gurobi/osx-arm64/gurobi-12.0.3-py313_0.tar.bz2
+  sha256: f40b214fdddf6bb602524521f879853164766f41699c6b8bfd4d42894be74ee6
+  md5: 66f43be1ffe85d5eab929ec6db6d217f
   depends:
   - python >=3.13,<3.14.0a0
   - python_abi 3.13.* *_cp313
-  license: LicenseRef-Gurobi-Proprietary
-  size: 44203788
-  timestamp: 1787117660429
-- conda: https://conda.anaconda.org/gurobi/win-64/gurobi-13.0.3-py313_0.conda
-  sha256: 84706962a5f69a68fee886cdf7d6793878db12ce75d2ff8653142b18dead09c2
-  md5: 5b8d390cdc018acd862ef527980a8f84
+  license: PROPRIETARY
+  size: 34876077
+  timestamp: 1752071657297
+- conda: https://conda.anaconda.org/gurobi/win-64/gurobi-12.0.3-py313_0.tar.bz2
+  sha256: ed4151b0343205d3bd9b7d96afa5a9ec1a9bf1cda799922bd372ed274ebc7d29
+  md5: 1eee36def80f8168f60834c39b37e04a
   depends:
   - python >=3.13,<3.14.0a0
   - python_abi 3.13.* *_cp313
-  license: LicenseRef-Gurobi-Proprietary
-  size: 43787891
-  timestamp: 1787117079958
+  license: PROPRIETARY
+  size: 38891707
+  timestamp: 1752066902178

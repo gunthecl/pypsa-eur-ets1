@@ -1,0 +1,175 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: MIT
+"""
+Config schema extension for the endogenous industry model and the EU ETS /
+MSR implementation (registered in scripts/lib/validation/config_updates.py).
+
+The defaults leave PyPSA-Eur unchanged: endogenous industry is disabled, lines
+are solved with the linearised power flow and no capacity is fixed.
+"""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from scripts.lib.validation.config._base import ConfigUpdater
+from scripts.lib.validation.config._schema import ConfigSchema
+
+
+class EndoIndustryConfig(BaseModel):
+    """Endogenous industry: steel, cement and basic chemicals as process routes."""
+
+    enable: bool = Field(
+        False, description="Model steel and cement production endogenously."
+    )
+    policy_scenario: str = Field(
+        "regain",
+        description="Industry production scenario (column of the production "
+        "scenarios), e.g. 'regain', 'maintain', 'deindustrial'.",
+    )
+    regional_steel_demand: bool = Field(
+        True, description="Steel demand per node instead of one EU bus."
+    )
+    regional_cement_demand: bool = Field(
+        True, description="Cement demand per node instead of one EU bus."
+    )
+    regional_hvc: bool = Field(
+        True, description="HVC demand per node instead of one EU bus."
+    )
+    dri_import: bool = Field(
+        False, description="Allow hot briquetted iron imports from 2040."
+    )
+    empirical_demand_growth: bool = Field(
+        False, description="Use empirical instead of scenario demand growth."
+    )
+    endo_chemicals: bool = Field(
+        True, description="Add existing chemical plants (ammonia, methanol, HVC)."
+    )
+    endo_ammonia: bool = Field(True, description="Endogenous ammonia demand.")
+    endo_methanol: bool = Field(True, description="Endogenous methanol demand.")
+    endo_hvc: bool = Field(True, description="Endogenous HVC demand.")
+
+
+class WeatherYearsConfig(BaseModel):
+    """Synthetic weather years from regional climate model time series."""
+
+    enable: bool = Field(False, description="Use climate model time series.")
+    rcp: str = Field("4-5", description="Representative concentration pathway.")
+    global_regional_models: str = Field(
+        "CNRM-CERFACS-CM5--CNRM-ALADIN63",
+        description="Global and regional climate model combination.",
+    )
+
+
+class PerfectForesightConfig(BaseModel):
+    """Switches of the perfect-foresight network preparation."""
+
+    retrofit_gas_boilers: bool = Field(
+        True,
+        description="Add retrofittable H2 boilers and force the fixed gas boiler "
+        "fleet to follow heat demand.",
+    )
+
+
+class EtsIndustryConfigUpdater(ConfigUpdater):
+    name: str = ""
+    docs_url: str | None = None
+
+    def update(self) -> type[ConfigSchema]:
+        base = self.base_config()
+
+        sector_config = base.sector.__class__
+        sector_schema = self._apply_updates(
+            __base__=sector_config,
+            endo_industry=(
+                EndoIndustryConfig,
+                Field(default_factory=EndoIndustryConfig),
+            ),
+            industrial_flexibility=(
+                bool,
+                Field(
+                    False,
+                    description="Industrial flexibility: steel store and no "
+                    "minimum part loads of industry processes.",
+                ),
+            ),
+            min_part_load_steel=(
+                float,
+                Field(0.3, description="Minimum part load of BF-BOF plants."),
+            ),
+            min_part_load_cement=(
+                float,
+                Field(0.5, description="Minimum part load of cement plants."),
+            ),
+            min_part_load_hvc=(
+                float,
+                Field(0.3, description="Minimum part load of steam crackers."),
+            ),
+            min_part_load_hb=(
+                float,
+                Field(0.3, description="Minimum part load of Haber-Bosch plants."),
+            ),
+        )
+
+        existing_config = base.existing_capacities.__class__
+        existing_schema = self._apply_updates(
+            __base__=existing_config,
+            threshold_capacity_industry=(
+                float,
+                Field(
+                    0.001,
+                    description="Industry plants with a smaller optimised "
+                    "capacity are dropped from the brownfield network.",
+                ),
+            ),
+        )
+
+        electricity_config = base.electricity.__class__
+        electricity_schema = self._apply_updates(
+            __base__=electricity_config,
+            transmission_model=(
+                Literal["ac", "transport"],
+                Field(
+                    "ac",
+                    description="'ac': linearised power flow on lines; "
+                    "'transport': lines solved as lossy link pairs.",
+                ),
+            ),
+        )
+
+        solving_config = base.solving.__class__
+        options_config = base.solving.options.__class__
+        options_schema = self._apply_updates(
+            __base__=options_config,
+            fix_zero_cost_capacities=(
+                float | None,
+                Field(
+                    None,
+                    description="Fix the capacity of extendable components "
+                    "without capital cost to this value.",
+                ),
+            ),
+        )
+        solving_schema = self._apply_updates(
+            __base__=solving_config,
+            options=(options_schema, Field(default_factory=options_schema)),
+        )
+
+        return self._apply_updates(
+            sector=(sector_schema, Field(default_factory=sector_schema)),
+            existing_capacities=(
+                existing_schema,
+                Field(default_factory=existing_schema),
+            ),
+            electricity=(electricity_schema, Field(default_factory=electricity_schema)),
+            solving=(solving_schema, Field(default_factory=solving_schema)),
+            weather_years=(
+                WeatherYearsConfig,
+                Field(default_factory=WeatherYearsConfig),
+            ),
+            perfect_foresight=(
+                PerfectForesightConfig,
+                Field(default_factory=PerfectForesightConfig),
+            ),
+        )

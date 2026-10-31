@@ -148,6 +148,23 @@ def get_compose_inputs(w):
         )
         inputs.update(sector_inputs)
 
+        # endogenous industry (sector.endo_industry): production scenarios,
+        # existing plant capacities and start dates, plant distribution key
+        if cfg["sector"]["endo_industry"]["enable"]:
+            inputs.update(
+                industry_production_scenarios=resources(
+                    "endo_industry/eu_industry_prod_scenarios.csv"
+                ),
+                endoindustry_capacities=resources("endo_industry/capacities.csv"),
+                endoindustry_start_dates=resources("endo_industry/start_dates.csv"),
+                industrial_distribution_key=resources(
+                    "industrial_distribution_key.csv"
+                ),
+            )
+        # synthetic weather years (weather_years.enable)
+        if cfg.get("weather_years", {}).get("enable", False):
+            inputs["zenodo_timeseries"] = "data/zenodo_timeseries"
+
     # Add brownfield inputs for non-first horizons
     if foresight == "overnight" and len(horizons) > 1:
         raise ValueError(
@@ -230,6 +247,10 @@ rule compose_network:
             "sector", "H2_retrofit_capacity_per_CH4"
         ),
         capacity_threshold=config_provider("existing_capacities", "threshold_capacity"),
+        capacity_threshold_industry=config_provider(
+            "existing_capacities", "threshold_capacity_industry", default=0
+        ),
+        weather_years=config_provider("weather_years", "enable", default=False),
         temperature_limited_stores=config_provider(
             "sector", "district_heating", "temperature_limited_stores"
         ),
