@@ -30,6 +30,16 @@ run:
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#foresight
 foresight: overnight
 
+perfect_foresight:
+  # apply the hard-coded national coal/lignite/nuclear phase-out dates in
+  # prepare_perfect_foresight.set_all_phase_outs (no myopic equivalent)
+  phase_outs: true
+  # add retrofittable H2 boilers for existing gas boilers and force the fixed
+  # gas-boiler fleet to follow heat demand (add_H2_boilers in
+  # prepare_perfect_foresight, add_retrofit_gas_boiler_constraint in
+  # solve_network; no myopic equivalent)
+  retrofit_gas_boilers: true
+
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#scenario
 # Wildcard docs in https://pypsa-eur.readthedocs.io/en/latest/wildcards.html
 scenario:
@@ -101,6 +111,9 @@ co2_budget:
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#electricity
 electricity:
+  # "ac": linearised power flow on lines; "transport": lines solved as lossy
+  # link pairs (the grid representation perfect foresight always uses)
+  transmission_model: ac
   voltages: [220., 300., 330., 380., 400., 500., 750.]
   base_network: osm
   gaslimit_enable: false
@@ -1222,6 +1235,9 @@ solving:
       method: 2 # barrier
       crossover: 0
       BarConvTol: 1.e-5
+      BarHomogeneous: 1     # handles near-infeasible/ill-conditioned problems where standard barrier diverges
+      ScaleFlag: 3          # most aggressive matrix scaling, critical for mixed-unit energy models
+      ObjScale: -0.5        # auto-scale objective by 1/sqrt(max_coeff), reduces EUR vs tCO2 unit mismatch
       Seed: 123
       AggFill: 0
       PreDual: 0

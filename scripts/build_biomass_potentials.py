@@ -12,7 +12,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from scripts._helpers import configure_logging, set_scenario_config
+from scripts._helpers import configure_logging, get, set_scenario_config
 from scripts.build_energy_totals import build_eurostat
 
 logger = logging.getLogger(__name__)
@@ -304,7 +304,7 @@ def add_unsustainable_potentials(df):
     df_unsustainable = df_unsustainable[bio_carriers]
 
     # Phase out unsustainable biomass potentials linearly from 2020 to 2035 while phasing in sustainable potentials
-    share_unsus = params.get("share_unsustainable_use_retained").get(investment_year)
+    share_unsus = get(params.get("share_unsustainable_use_retained"), investment_year)
 
     df_wo_ch = df.drop(df.filter(regex=r"CH\d*", axis=0).index)
 
@@ -326,7 +326,9 @@ def add_unsustainable_potentials(df):
         resource_type="gasoline|diesel|kerosene|liquid",
     )
 
-    share_sus = params.get("share_sustainable_potential_available").get(investment_year)
+    share_sus = get(
+        params.get("share_sustainable_potential_available"), investment_year
+    )
     df.loc[df_wo_ch.index] *= share_sus
 
     df = df.join(df_wo_ch.filter(like="unsustainable")).fillna(0)

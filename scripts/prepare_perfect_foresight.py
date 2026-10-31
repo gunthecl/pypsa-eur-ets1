@@ -6,6 +6,7 @@ Concats pypsa networks of single investment periods to one network.
 """
 
 import logging
+import os
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,7 @@ from six import iterkeys
 from scripts._helpers import (
     PYPSA_V1,
     configure_logging,
+    convert_lines_to_transport_links,
     sanitize_custom_columns,
     set_scenario_config,
     update_config_from_wildcards,
@@ -35,9 +37,19 @@ logger.warning(
     "Use at your own risk!"
 )
 
-if PYPSA_V1:
+if PYPSA_V1 and not os.environ.get("ETS_MSR_ALLOW_PYPSA1_PERFECT"):
     msg = "PyPSA versions >=1.0 are not supported for perfect foresight."
     raise UserWarning(msg)
+elif PYPSA_V1:
+    logger.warning(
+        "PyPSA versions >=1.0 are not officially supported for perfect foresight "
+        "(upstream PyPSA-Eur disabled this - commit 39d924d1, PR #1853, 'not stable', "
+        "no documented fix). Proceeding anyway because ETS_MSR_ALLOW_PYPSA1_PERFECT is "
+        "set - this is a deliberate, explicit opt-in for investigation, not a claim "
+        "that this is officially supported. See the real, confirmed gap "
+        "found and fixed below (adjust_stores()'s non_cyclic_store list was missing "
+        "the 'co2 sequestered' carrier) before trusting results from this path."
+    )
 
 
 # helper functions ---------------------------------------------------
@@ -130,36 +142,12 @@ def hvdc_transport_model(n: pypsa.Network) -> None:
     Convert AC lines to DC links for multi-decade optimisation with line
     expansion.
 
-    Losses of DC links are assumed to be 3% per 1000km
+    Uses the same transport model as myopic runs with
+    ``electricity: transmission_model: transport``, so both foresight modes
+    share one grid representation. Existing DC links keep their efficiencies.
     """
-
     logger.info("Convert AC lines to DC links to perform multi-decade optimisation.")
-
-    n.add(
-        "Link",
-        n.lines.index,
-        bus0=n.lines.bus0,
-        bus1=n.lines.bus1,
-        p_nom_extendable=True,
-        p_nom=n.lines.s_nom,
-        p_nom_min=n.lines.s_nom,
-        p_min_pu=-1,
-        efficiency=1 - 0.03 * n.lines.length / 1000,
-        marginal_cost=0,
-        carrier="DC",
-        length=n.lines.length,
-        capital_cost=n.lines.capital_cost,
-    )
-
-    # Remove AC lines
-    logger.info("Removing AC lines")
-    lines_rm = n.lines.index
-    n.remove("Line", lines_rm)
-
-    # Set efficiency of all DC links to include losses depending on length
-    n.links.loc[n.links.carrier == "DC", "efficiency"] = (
-        1 - 0.03 * n.links.loc[n.links.carrier == "DC", "length"] / 1000
-    )
+    convert_lines_to_transport_links(n)
 
 
 def adjust_electricity_grid(n: pypsa.Network, year: int, years: list[int]) -> None:
@@ -182,13 +170,174 @@ def adjust_electricity_grid(n: pypsa.Network, year: int, years: list[int]) -> No
     """
     n.lines["carrier"] = "AC"
     links_i = n.links[n.links.carrier == "DC"].index
-    if n.lines.s_nom_extendable.any() or n.links.loc[links_i, "p_nom_extendable"].any():
+    # convert whenever lines exist, so every period gets the same grid model even
+    # if one period's lines are fixed (e.g. a frozen first period)
+    if not n.lines.empty or n.links.loc[links_i, "p_nom_extendable"].any():
         hvdc_transport_model(n)
         links_i = n.links[n.links.carrier == "DC"].index
         n.links.loc[links_i, "lifetime"] = 100
         if year != years[0]:
             n.links.loc[links_i, "p_nom_min"] = 0
             n.links.loc[links_i, "p_nom"] = 0
+
+
+# static attributes that may differ by period on one shared asset; they are
+# written as time series with each period's value (e.g. fuel prices of the
+# EU gas/coal/oil supply generators, which change by planning horizon)
+PER_PERIOD_TIME_SERIES = ["marginal_cost"]
+
+
+def get_period_marginal_costs(
+    networks: list[pypsa.Network], years: list[int]
+) -> dict[str, pd.DataFrame]:
+    """
+    Static marginal costs of assets shared by all periods that differ between
+    periods, as {list_name: DataFrame(index=years, columns=assets)}. Assets
+    with a time-varying marginal cost in any period are left alone.
+    """
+    out = {}
+    for list_name in ["generators", "links", "stores", "storage_units"]:
+        frames = [getattr(nw, list_name) for nw in networks]
+        if any("marginal_cost" not in f for f in frames):
+            continue
+        shared = frames[0].index
+        for f in frames[1:]:
+            shared = shared.intersection(f.index)
+        for nw in networks:
+            pnl = getattr(nw, f"{list_name}_t")
+            if "marginal_cost" in pnl and not pnl["marginal_cost"].empty:
+                shared = shared.difference(pnl["marginal_cost"].columns)
+        values = pd.DataFrame(
+            {
+                y: f.loc[shared, "marginal_cost"].astype(float)
+                for y, f in zip(years, frames)
+            }
+        ).T
+        varying = values.columns[~np.isclose(values, values.iloc[0]).all(axis=0)]
+        if len(varying):
+            out[list_name] = values[varying]
+    return out
+
+
+def set_period_marginal_costs(n: pypsa.Network, costs: dict[str, pd.DataFrame]) -> None:
+    """Write per-period marginal costs as time series on the concatenated network."""
+    periods = n.snapshots.get_level_values("period")
+    for list_name, values in costs.items():
+        values = values[values.columns.intersection(getattr(n, list_name).index)]
+        if values.empty:
+            continue
+        pnl = getattr(n, f"{list_name}_t")
+        ts = pd.DataFrame(
+            values.loc[periods].values, index=n.snapshots, columns=values.columns
+        )
+        if "marginal_cost" in pnl and not pnl["marginal_cost"].empty:
+            pnl["marginal_cost"] = pd.concat(
+                [pnl["marginal_cost"].drop(columns=ts.columns, errors="ignore"), ts],
+                axis=1,
+            )
+        else:
+            pnl["marginal_cost"] = ts
+        logger.info(
+            f"Per-period marginal costs for {list_name}: {values.round(2).to_dict()}"
+        )
+
+
+def get_period_specific_assets(
+    networks: list[pypsa.Network],
+) -> dict[str, pd.Index]:
+    """
+    Find assets shared across periods whose static values differ by period.
+
+    concat_networks adds an asset that exists under the same name in several
+    periods only once, with the first period's values. That is right for
+    physical assets that persist, but wrong for annual quantities such as
+    e_sum_max/e_sum_min budgets or a store's yearly e_initial stock: these
+    would become one horizon-wide quantity sized for the first period. The
+    returned non-extendable assets are instead added once per period (see
+    make_assets_period_specific), matching the myopic pathway year by year.
+
+    Raises if an asset differs by period but cannot be split this way
+    (extendable, or with a finite lifetime), so such a mismatch never passes
+    silently. Marginal costs are excluded here: they can differ by period on a
+    single asset via time series (see get_period_marginal_costs).
+    """
+    period_specific = {}
+    unsupported = []
+    for list_name in ["generators", "links", "stores"]:
+        first = getattr(networks[0], list_name)
+        ext_col = "e_nom_extendable" if list_name == "stores" else "p_nom_extendable"
+        numeric = first.select_dtypes("number").columns.drop(
+            PER_PERIOD_TIME_SERIES, errors="ignore"
+        )
+        differs = pd.Index([])
+        shared_all = pd.Index([])
+        for network in networks[1:]:
+            other = getattr(network, list_name)
+            shared = first.index.intersection(other.index)
+            shared_all = shared_all.union(shared)
+            cols = numeric.intersection(other.columns)
+            x = first.loc[shared, cols].astype(float).values
+            y = other.loc[shared, cols].astype(float).values
+            row_differs = ~np.isclose(x, y, rtol=1e-6, equal_nan=True).all(axis=1)
+            differs = differs.union(shared[row_differs])
+
+        # Annual budgets are period-specific even when their values happen to
+        # be equal in every period (e.g. data held constant after 2050):
+        # shared, they would be one budget for the whole horizon. Only the
+        # splittable ones are added; others keep their previous treatment.
+        budgets = first.loc[shared_all]
+        is_budget = pd.Series(False, index=budgets.index)
+        if "e_sum_max" in budgets:
+            is_budget |= np.isfinite(budgets["e_sum_max"].astype(float))
+        if "e_sum_min" in budgets:
+            e_sum_min = budgets["e_sum_min"].astype(float)
+            is_budget |= np.isfinite(e_sum_min) & (e_sum_min != 0)
+        if list_name == "stores":
+            is_budget |= (budgets["e_initial"] != 0) & ~budgets["e_cyclic"].astype(bool)
+        budgets = budgets[is_budget]
+        budgets = budgets[
+            (budgets.lifetime == np.inf) & (budgets.build_year == 0) & ~budgets[ext_col]
+        ]
+        differs = differs.union(budgets.index)
+
+        static = first.loc[differs]
+        # assets with a finite lifetime and no build year are suffixed per period
+        # by add_build_year_to_new_assets anyway; DC links are handled separately
+        suffixed = (static.lifetime != np.inf) & (static.build_year == 0)
+        static = static[~suffixed & (static.carrier != "DC")]
+        splittable = (
+            (static.lifetime == np.inf) & (static.build_year == 0) & ~static[ext_col]
+        )
+        period_specific[list_name] = static.index[splittable]
+        unsupported += static.index[~splittable].tolist()
+
+    if unsupported:
+        raise ValueError(
+            "Assets differ between investment periods but cannot be made "
+            f"period-specific (extendable or finite lifetime): {unsupported}"
+        )
+    for list_name, names in period_specific.items():
+        if not names.empty:
+            logger.info(f"Adding {list_name} once per period: {names.tolist()}")
+    return period_specific
+
+
+def make_assets_period_specific(
+    n: pypsa.Network,
+    period_specific: dict[str, pd.Index],
+    year: int,
+    years: list[int],
+) -> None:
+    """
+    Give the period-specific assets a lifetime of one investment period, so
+    add_build_year_to_new_assets suffixes them with the year and each copy is
+    only active in its own period.
+    """
+    i = years.index(year)
+    length = years[i + 1] - year if i + 1 < len(years) else year - years[i - 1]
+    for list_name, names in period_specific.items():
+        df = getattr(n, list_name)
+        df.loc[names.intersection(df.index), "lifetime"] = length
 
 
 # --------------------------------------------------------------------
@@ -212,11 +361,18 @@ def concat_networks(
     """
     n = pypsa.Network()
 
-    # Loop over each input network file and its corresponding investment year
-    for i, network_path in enumerate(network_paths):
+    networks = [pypsa.Network(network_path) for network_path in network_paths]
+    period_specific = get_period_specific_assets(networks)
+    period_marginal_costs = get_period_marginal_costs(networks, years)
+
+    # Loop over each input network and its corresponding investment year
+    for i, network in enumerate(networks):
         year = years[i]
-        network = pypsa.Network(network_path)
+        if i == 0:
+            # existing fleets run in the first period, as in the myopic pathway
+            extend_expired_assets_to_first_period(network, years)
         adjust_electricity_grid(network, year, years)
+        make_assets_period_specific(network, period_specific, year, years)
         add_build_year_to_new_assets(network, year)
 
         # static ----------------------------------
@@ -281,6 +437,8 @@ def concat_networks(
             add_year_to_constraints(network, year)
             n.add(component.name, component.df.index, **component.df)
 
+    set_period_marginal_costs(n, period_marginal_costs)
+
     # set investment periods
     n.investment_periods = n.snapshots.levels[0]
     # weighting of the investment period -> assuming last period same weighting as the period before
@@ -319,8 +477,34 @@ def adjust_stores(n: pypsa.Network) -> None:
     cyclic_i = n.stores[n.stores.e_cyclic].index
     n.stores.loc[cyclic_i, "e_cyclic_per_period"] = True
     n.stores.loc[cyclic_i, "e_cyclic"] = False
+    # same for storage units (hydro reservoirs, PHS): otherwise their state of
+    # charge carries over between periods and water is shifted across them
+    su = n.storage_units
+    cyclic_i = su.index[su.cyclic_state_of_charge]
+    su.loc[cyclic_i, "cyclic_state_of_charge_per_period"] = True
+    su.loc[cyclic_i, "cyclic_state_of_charge"] = False
     # non cyclic store assumptions
-    non_cyclic_store = ["co2", "co2 stored", "solid biomass", "biogas", "EV battery"]
+    # "co2 sequestered" and "non-sequestered HVC" added: real gaps
+    # found by auditing every store carrier this fork's network actually uses
+    # (n.stores.carrier.unique()) against this list and each carrier's e_cyclic
+    # flag. Both have e_cyclic=False (like "co2 atmosphere") and were covered by
+    # NEITHER this list nor the generic e_cyclic-based rule above - i.e. under
+    # PyPSA <1.0 they'd have silently defaulted to e_cyclic_per_period=True
+    # (wrong, resets each period), and under PyPSA >=1.0 they now default to
+    # False (right, by luck of the new default rather than by explicit design).
+    # Listed here explicitly so behavior doesn't depend on which PyPSA version's
+    # default happens to be in effect. Every other unlisted carrier checked
+    # (H2 Store, battery, fuel stores, ...) already has e_cyclic=True for 100%
+    # of its instances, so the generic rule above already handles them.
+    non_cyclic_store = [
+        "co2",
+        "co2 stored",
+        "co2 sequestered",
+        "non-sequestered HVC",
+        "solid biomass",
+        "biogas",
+        "EV battery",
+    ]
     co2_i = n.stores[n.stores.carrier.isin(non_cyclic_store)].index
     n.stores.loc[co2_i, "e_cyclic_per_period"] = False
     n.stores.loc[co2_i, "e_cyclic"] = False
@@ -330,7 +514,15 @@ def adjust_stores(n: pypsa.Network) -> None:
     n.stores.loc[co2_i, "e_initial_per_period"] = True
     # n.stores.loc[co2_i, "e_initial"] *= 10
     # n.stores.loc[co2_i, "e_nom"] *= 10
-    e_initial_store = ["co2 stored"]
+    # "co2 sequestered" added: real solve confirmed this was the
+    # actual missing piece (not just e_cyclic_per_period) - PyPSA's own
+    # define_operational_limit raised NotImplementedError for the
+    # co2_sequestration_limit constraint ("Found non-cyclic stores with
+    # continuous depletion over multiple investment periods combined with
+    # investment period year weightings != 1... Please consider setting
+    # e_initial_per_period to True") until this was added alongside the
+    # already-present "co2 stored".
+    e_initial_store = ["co2 stored", "co2 sequestered"]
     co2_i = n.stores[n.stores.carrier.isin(e_initial_store)].index
     n.stores.loc[co2_i, "e_initial_per_period"] = True
 
@@ -618,6 +810,182 @@ def update_heat_pump_efficiency(n: pypsa.Network, years: list[int]) -> None:
         )
 
 
+def extend_expired_assets_to_first_period(n: pypsa.Network, years: list[int]) -> None:
+    """
+    Make existing assets active in the first period, as in the myopic pathway.
+
+    add_existing_baseyear dates some existing fleets (e.g. steel and cement
+    plants) by their start year, so a few have build_year + lifetime before the
+    base year, and some steel plants a build_year after it. The myopic pathway
+    runs all of them in its first horizon - a single-period solve ignores build
+    years - then add_brownfield drops the expired ones. In a multi-period
+    network they would instead be inactive in the first period (and the
+    expired ones in every period). Expired assets are kept for the first
+    period only; future-dated ones are moved to the first period, keeping
+    their end of life.
+    """
+    for c, nom in [
+        ("Generator", "p_nom"),
+        ("Link", "p_nom"),
+        ("Store", "e_nom"),
+        ("StorageUnit", "p_nom"),
+    ]:
+        df = n.static(c)
+        future = df.index[
+            (df.build_year > years[0]) & (df[nom] > 0) & ~df[f"{nom}_extendable"]
+        ]
+        if future.empty:
+            continue
+        end = df.loc[future, "build_year"] + df.loc[future, "lifetime"]
+        df.loc[future, "build_year"] = years[0]
+        df.loc[future, "lifetime"] = end - years[0]
+        logger.info(
+            f"Moving {len(future)} future-dated existing {c}s to {years[0]}: "
+            f"{sorted(df.loc[future, 'carrier'].unique())}"
+        )
+
+    for c, nom in [
+        ("Generator", "p_nom"),
+        ("Link", "p_nom"),
+        ("Store", "e_nom"),
+        ("StorageUnit", "p_nom"),
+    ]:
+        df = n.static(c)
+        # build year 0 means "no build year": add_build_year_to_new_assets dates
+        # these to the period afterwards (e.g. BEV chargers, lifetime 1), so they
+        # are not expired - extending them gave lifetime = years[0] + 1 and kept
+        # them active in every later period
+        expired = df.index[
+            (df.build_year > 0)
+            & (df.build_year + df.lifetime <= years[0])
+            & (df[nom] > 0)
+            & ~df[f"{nom}_extendable"]
+        ]
+        if expired.empty:
+            continue
+        df.loc[expired, "lifetime"] = years[0] + 1 - df.loc[expired, "build_year"]
+        logger.info(
+            f"Keeping {len(expired)} expired existing {c}s active in {years[0]} only: "
+            f"{sorted(df.loc[expired, 'carrier'].unique())}"
+        )
+
+
+def reduce_capacities_perfect(n: pypsa.Network) -> None:
+    """
+    Perfect-foresight-aware equivalent of add_brownfield.reduce_capacities().
+
+    The myopic pathway re-derives a fresh brownfield network at every horizon
+    and re-applies add_brownfield.reduce_capacities() each time, so an old
+    vintage's fixed (non-extendable) industrial capacity gets continuously
+    re-validated against whatever that horizon's own demand turns out to be.
+    Perfect foresight instead concatenates every period's network once, so a
+    fixed vintage's capacity must stay reasonable simultaneously across every
+    period it survives in - concat_networks() never re-checks this (a gap
+    flagged but never resolved: the commit that first made perfect foresight
+    work for this fork, upstream/perfect_foresight@d814ea19, carried a
+    "TONI TODO: adjust the existing industry plants because of decreasing
+    demand!" comment right after the update_heat_pump_efficiency() call,
+    which was silently dropped in later refactoring without being addressed).
+
+    Confirmed via a real solved network (base_s_39___brownfield_all_years.nc,
+    2025+2030): ~34/39 cement-plant buses carry pre-2025 fixed capacity that
+    exceeds even the larger of the two periods' own regional demand by up to
+    ~15%, and the resulting model shows Gurobi bounds/rhs spanning 9e-02 to
+    2e+11 - the same "large rhs"/"large bounds" numerical-conditioning
+    warning add_brownfield.reduce_capacities()'s own docstring says it exists
+    to avoid. Uses the MINIMUM demand across the investment periods after the
+    first (rather than a single year's demand, as the myopic version does) so
+    the one fixed capacity value stays valid for every later period it
+    operates in. The first period is left out, as in the myopic pathway:
+    add_existing_baseyear already scales the existing fleet to first-period
+    demand, and fixed first-period capacity has no new build to fall back on
+    if it were scaled below that demand.
+    """
+    later_periods = n.investment_periods[1:]
+    if later_periods.empty:
+        return
+
+    load_dict = {
+        "Haber-Bosch": ["NH3"],
+        "methanolisation": ["shipping methanol", "industry methanol"],
+        "naphtha steam cracker": ["HVC"],
+        "cement plant": ["cement"],
+    }
+
+    def min_period_load(load_carriers):
+        loads_i = n.loads.index[n.loads.carrier.isin(load_carriers)]
+        if loads_i.empty:
+            return 0.0
+        p_set = n.loads_t.p_set.reindex(columns=loads_i)
+        per_period = p_set.groupby(level="period").mean().sum(axis=1)
+        return float(per_period.loc[later_periods].min())
+
+    def min_period_load_by_bus(carrier):
+        loads = n.loads[n.loads.carrier == carrier]
+        if loads.empty:
+            return pd.Series(dtype=float)
+        p_set = n.loads_t.p_set.reindex(columns=loads.index)
+        per_period_by_load = p_set.groupby(level="period").mean()
+        by_bus = per_period_by_load.T.groupby(loads.bus).sum().T
+        return by_bus.loc[later_periods].min(axis=0)
+
+    # only plants still running in a later period count against its demand
+    fixed = ~n.links.p_nom_extendable & (
+        n.links.build_year + n.links.lifetime > later_periods.min()
+    )
+
+    for carrier, load_carriers in load_dict.items():
+        plants = n.links.index[(n.links.carrier == carrier) & fixed]
+        if plants.empty:
+            continue
+        installed_cap = (
+            n.links.loc[plants, "p_nom"].mul(n.links.loc[plants, "efficiency"]).sum()
+        )
+        min_load = min_period_load(load_carriers)
+        if min_load > 0 and installed_cap > min_load:
+            cap_decrease = installed_cap / min_load * 1.1
+            logger.info(
+                f"[perfect foresight] Scaling down {carrier} capacity by factor "
+                f"{cap_decrease:.3f} to avoid numerical issues - installed "
+                f"{installed_cap:.1f} MW exceeds the tightest period's demand "
+                f"({min_load:.1f} MW)."
+            )
+            n.links.loc[plants, "p_nom"] /= cap_decrease
+
+    # special case steel - same EU-wide + per-region logic as the myopic
+    # version, but using the minimum across periods rather than one year.
+    steel_plants = n.links.index[n.links.carrier.isin(["BF-BOF", "DRI-EAF"]) & fixed]
+    if not steel_plants.empty:
+        installed_cap = (
+            n.links.loc[steel_plants, "p_nom"]
+            .mul(n.links.loc[steel_plants, "efficiency"])
+            .sum()
+        )
+        min_steel_load = min_period_load(["steel"])
+        if min_steel_load > 0 and installed_cap > min_steel_load:
+            cap_decrease = installed_cap / min_steel_load * 1.1
+            logger.info(
+                f"[perfect foresight] Scaling down BOF and EAF capacity by "
+                f"factor {cap_decrease:.3f} - installed {installed_cap:.1f} MW "
+                f"exceeds the tightest period's steel demand "
+                f"({min_steel_load:.1f} MW)."
+            )
+            n.links.loc[steel_plants, "p_nom"] /= cap_decrease
+
+        steel_min_by_bus = min_period_load_by_bus("steel")
+        for plant in steel_plants:
+            steel_bus = n.links.loc[plant, "bus1"]
+            regional_min = steel_min_by_bus.get(steel_bus, 0.0)
+            if regional_min <= 0.0:
+                logger.info(
+                    f"[perfect foresight] Zeroing fixed steel capacity "
+                    f"'{plant}' at {steel_bus}: regional demand is zero in "
+                    f"at least one period, min-part-load would make that "
+                    f"period's bus balance infeasible."
+                )
+                n.links.loc[plant, "p_nom"] = 0.0
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from scripts._helpers import mock_snakemake
@@ -660,10 +1028,12 @@ if __name__ == "__main__":
     adjust_stores(n)
 
     # set phase outs
-    set_all_phase_outs(n, years)
+    if snakemake.config.get("perfect_foresight", {}).get("phase_outs", True):
+        set_all_phase_outs(n, years)
 
     # add H2 boiler
-    add_H2_boilers(n)
+    if snakemake.config.get("perfect_foresight", {}).get("retrofit_gas_boilers", True):
+        add_H2_boilers(n)
 
     # set carbon constraints
     set_carbon_constraints(
@@ -677,6 +1047,11 @@ if __name__ == "__main__":
 
     # update heat pump efficiency
     update_heat_pump_efficiency(n=n, years=years)
+
+    # scale down fixed industrial capacity that's oversized relative to
+    # demand in any period it spans (see reduce_capacities_perfect's
+    # docstring for why this has no myopic-pathway equivalent to reuse as-is)
+    reduce_capacities_perfect(n)
 
     # export network
     sanitize_custom_columns(n)

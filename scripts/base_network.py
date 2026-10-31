@@ -820,6 +820,17 @@ def voronoi(points, outline, crs=4326):
     """
     Create Voronoi polygons from a set of points within an outline.
     """
+    if points.empty:
+        # sjoin_nearest(..., how="right") on an empty left frame drops the
+        # "name" index entirely (nothing to bring over from an empty left
+        # side), so dissolve(by="name") below would raise KeyError. This
+        # happens whenever a run's country/region selection leaves some
+        # administrative area with zero offshore (or onshore) points -
+        # observed for several country subsets during perfect-foresight
+        # isolation testing, independent of point count for the "normal"
+        # case. Return an appropriately-shaped empty result instead.
+        return gpd.GeoSeries(index=points.index, crs=crs)
+
     pts = gpd.GeoSeries(
         gpd.points_from_xy(points.x, points.y),
         index=points.index,
@@ -1495,7 +1506,8 @@ def build_admin_shapes(
             )
 
         # If GB is in the countries, set the level, aggregate London area to level 1 due to converging issues
-        if "GB" in countries and level != "bz":
+        # (not at level 0: one node per country keeps London in GB instead of a separate GBI node)
+        if "GB" in countries and level not in ("bz", 0):
             nuts3_regions.loc[nuts3_regions.level1 == "GBI", "column"] = "level1"
 
         nuts3_regions["admin"] = nuts3_regions.apply(

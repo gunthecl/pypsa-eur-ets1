@@ -290,7 +290,6 @@ def define_spatial(nodes, options):
         spatial.co2.cement_cc = nodes + " cement process emissions CC"
         spatial.co2.cement_cc_locations = nodes
 
-
     return spatial
 
 
@@ -1553,9 +1552,9 @@ def add_ammonia(
 
     min_part_load_hb = options["min_part_load_hb"]
 
-    if (options["endo_industry"]["policy_scenario"] == "deindustrial"):
+    if options["endo_industry"]["policy_scenario"] == "deindustrial":
         min_part_load_hb = 0.1
-    elif options["min_part_load_steel"] == 0: # proxy for flex scenarios
+    elif options["min_part_load_steel"] == 0:  # proxy for flex scenarios
         min_part_load_hb = 0.0
 
     n.add(
@@ -2308,10 +2307,10 @@ def add_storage_and_grids(
             lifetime=costs.at["coal", "lifetime"],
         )
 
-    min_part_load_smr = 0.5 #ADB
-    if ((options["endo_industry"]["policy_scenario"] == "deindustrial")):
+    min_part_load_smr = 0.5  # ADB
+    if options["endo_industry"]["policy_scenario"] == "deindustrial":
         min_part_load_smr = 0.1
-    elif options["min_part_load_steel"] == 0: # proxy for flex scenarios
+    elif options["min_part_load_steel"] == 0:  # proxy for flex scenarios
         min_part_load_smr = 0.0
 
     if options["SMR_cc"]:
@@ -2324,7 +2323,7 @@ def add_storage_and_grids(
             bus2="co2 atmosphere",
             bus3=spatial.co2.nodes,
             p_nom_extendable=True,
-            p_min_pu = min_part_load_smr, 
+            p_min_pu=min_part_load_smr,
             carrier="SMR CC",
             efficiency=costs.at["SMR CC", "efficiency"],
             efficiency2=costs.at["gas", "CO2 intensity"] * (1 - options["cc_fraction"]),
@@ -2341,7 +2340,7 @@ def add_storage_and_grids(
             bus1=nodes + " H2",
             bus2="co2 atmosphere",
             p_nom_extendable=True,
-            p_min_pu = min_part_load_smr,
+            p_min_pu=min_part_load_smr,
             carrier="SMR",
             efficiency=costs.at["SMR", "efficiency"],
             efficiency2=costs.at["gas", "CO2 intensity"],
@@ -3149,9 +3148,9 @@ def add_heat(
                 .multiply(factor)
             )
 
-            heat_dsm_restriction_value = options["residential_heat"]["dsm"][
-                "restriction_value"
-            ].get(investment_year)
+            heat_dsm_restriction_value = get(
+                options["residential_heat"]["dsm"]["restriction_value"], investment_year
+            )
             heat_dsm_profile = heat_dsm_profile * heat_dsm_restriction_value
             e_nom = e_nom.max()
 
@@ -5417,8 +5416,11 @@ def calculate_steel_parameters(options, nyears=1):
     return bof, eaf_ng, eaf_h2, tgr, min_part_load_steel
 
 
-def clean_industry_df(df, sector):
+def clean_industry_df(df, sector, investment_year=None):
     df = df[df["sector"] == sector].drop(columns=["sector"]).set_index("year")
+    # years beyond the scenario data hold the last available year's values
+    if investment_year is not None and investment_year not in df.index:
+        df = df.reindex(df.index.union([investment_year])).sort_index().ffill()
 
     return df
 
@@ -5535,17 +5537,21 @@ def add_steel_industry(n, investment_year, steel_data, options):
         carrier="BF-BOF",
         p_nom_extendable=True,
         p_min_pu=min_part_load_steel,
-        #capital_cost=bof["capital cost"],  # Raillard-Cazanove custom values
-        #capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"] / bof["iron input"],
+        # capital_cost=bof["capital cost"],  # Raillard-Cazanove custom values
+        # capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"] / bof["iron input"],
         capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
         / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
-        #efficiency=1 / bof["iron input"],
+        # efficiency=1 / bof["iron input"],
         efficiency=1 / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
-        #efficiency2=-bof["coal input"] / bof["iron input"],
+        # efficiency2=-bof["coal input"] / bof["iron input"],
         efficiency2=-costs.at["blast furnace-basic oxygen furnace", "coal-input"]
-        / costs.at["blast furnace-basic oxygen furnace", "ore-input"],  # MWhth coal per t ore
+        / costs.at[
+            "blast furnace-basic oxygen furnace", "ore-input"
+        ],  # MWhth coal per t ore
         efficiency3=-bof["elec input"]
-        / costs.at["blast furnace-basic oxygen furnace", "ore-input"],  # MWh electricity per t ore
+        / costs.at[
+            "blast furnace-basic oxygen furnace", "ore-input"
+        ],  # MWh electricity per t ore
         efficiency4=bof["emission factor"]
         / costs.at["blast furnace-basic oxygen furnace", "ore-input"],  # tCO2 per t ore
         lifetime=costs.at["blast furnace-basic oxygen furnace", "economic_lifetime"],
@@ -5560,9 +5566,14 @@ def add_steel_industry(n, investment_year, steel_data, options):
         bus2=spatial.co2.dri,
         carrier="DRI",
         p_nom_extendable=True,
-        #efficiency=1 / eaf_ng["gas input"],
-        efficiency=1 / costs.at["natural gas direct iron reduction furnace", "gas-input"],  # MWh gas per unit of dri gas
-        efficiency2=costs.at["gas", "CO2 intensity"],  # tCO2/MWh_gas (direct gas combustion intensity)
+        # efficiency=1 / eaf_ng["gas input"],
+        efficiency=1
+        / costs.at[
+            "natural gas direct iron reduction furnace", "gas-input"
+        ],  # MWh gas per unit of dri gas
+        efficiency2=costs.at[
+            "gas", "CO2 intensity"
+        ],  # tCO2/MWh_gas (direct gas combustion intensity)
     )
 
     n.add(
@@ -5573,8 +5584,11 @@ def add_steel_industry(n, investment_year, steel_data, options):
         bus1=spatial.syngas_dri.nodes,
         carrier="DRI",
         p_nom_extendable=True,
-        #efficiency=1 / eaf_h2["h2 input"],
-        efficiency=1 / costs.at["hydrogen direct iron reduction furnace", "hydrogen-input"],  # MWh H2 per unit of dri gas
+        # efficiency=1 / eaf_h2["h2 input"],
+        efficiency=1
+        / costs.at[
+            "hydrogen direct iron reduction furnace", "hydrogen-input"
+        ],  # MWh H2 per unit of dri gas
     )
 
     n.add(
@@ -5595,20 +5609,22 @@ def add_steel_industry(n, investment_year, steel_data, options):
     )
 
     if options["endo_industry"]["dri_import"]:
-        mc_dri = 395 if investment_year >= 2040 else 1e7
         # €/t HBI https://www.sciencedirect.com/science/article/pii/S0360544223006308
-
+        # Before 2040 imports are not available: set p_nom=0 so the variable is
+        # excluded from the LP (previously used mc=1e7 as a penalty, which still
+        # added a large-bound variable to every timestep).
         n.add(
             "Generator",
             "EU HBI import",
             bus="EU HBI",
             carrier="import HBI",
-            p_nom=1e7,
-            marginal_cost=mc_dri,
+            p_nom=0 if investment_year < 2040 else 1e7,
+            p_nom_extendable=False,
+            marginal_cost=395,  # €/t HBI, only relevant when p_nom > 0 (>=2040)
         )
 
     electricity_input = costs.at[
-        #"natural gas direct iron reduction furnace", "electricity-input"
+        # "natural gas direct iron reduction furnace", "electricity-input"
         "hydrogen direct iron reduction furnace", "electricity-input"
     ]  # MWh/t
 
@@ -5617,22 +5633,25 @@ def add_steel_industry(n, investment_year, steel_data, options):
         nodes,
         suffix=" DRI",
         carrier="DRI",
-        #capital_cost=costs.at["natural gas direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
-        #capital_cost=costs.at["hydrogen direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
+        # capital_cost=costs.at["natural gas direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
+        # capital_cost=costs.at["hydrogen direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
         capital_cost=costs.at["hydrogen direct iron reduction furnace", "capital_cost"]
         / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
         p_nom_extendable=True,
-        #p_min_pu=0.1,
+        # p_min_pu=0.1,
         bus0=spatial.iron.nodes,
         bus1="EU HBI",
         bus2=spatial.syngas_dri.nodes,
         bus3=nodes,
-        #efficiency=1 / eaf_ng["iron input"],
+        # efficiency=1 / eaf_ng["iron input"],
         efficiency=1 / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
         efficiency2=-1,  # one unit of dri gas per t ore
-        #efficiency3=-electricity_input / eaf_ng["iron input"],
-        efficiency3=-electricity_input / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
-        lifetime=costs.at["hydrogen direct iron reduction furnace", "economic_lifetime"],
+        # efficiency3=-electricity_input / eaf_ng["iron input"],
+        efficiency3=-electricity_input
+        / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
+        lifetime=costs.at[
+            "hydrogen direct iron reduction furnace", "economic_lifetime"
+        ],
     )
 
     # Tentative scrap modelling
@@ -5642,10 +5661,12 @@ def add_steel_industry(n, investment_year, steel_data, options):
     max_scrap_df = pd.read_csv(max_scrap_file, index_col=0)
 
     # Value in Mt (convert to t)
-    max_scrap_mt = max_scrap_df.loc[scenario, str(investment_year)]  # [Mt]
+    # years beyond the scrap data hold the last available year's value
+    scrap_years = [int(c) for c in max_scrap_df.columns]
+    scrap_year = max(y for y in scrap_years if y <= investment_year)
+    max_scrap_mt = max_scrap_df.loc[scenario, str(scrap_year)]  # [Mt]
     max_scrap_t = max_scrap_mt * 1e6  # [t]
     max_scrap_pertimestep = (max_scrap_t / 8760) * n.snapshot_weightings.iloc[0, 0]
-
 
     n.add(
         "Bus",
@@ -5655,14 +5676,14 @@ def add_steel_industry(n, investment_year, steel_data, options):
         unit="t/yr",
     )
 
-    #n.add(
+    # n.add(
     #    "Store",
     #    "EU steel scrap",
     #    bus="EU steel scrap",
     #    carrier="steel scrap",
     #    e_nom_extendable=True,
     #    e_cyclic=True,
-    #)
+    # )
     scrap_price = 300 if investment_year >= 2040 else 150
     n.add(
         "Generator",
@@ -5690,8 +5711,8 @@ def add_steel_industry(n, investment_year, steel_data, options):
         bus1="EU HBI",
         carrier="steel scrap to HBI",
         p_nom_extendable=True,
-        #p_nom=max_scrap_pertimestep,
-        #p_max_pu=1,
+        # p_nom=max_scrap_pertimestep,
+        # p_max_pu=1,
         capital_cost=0,
         efficiency=1,
     )
@@ -5705,7 +5726,8 @@ def add_steel_industry(n, investment_year, steel_data, options):
         nodes,
         suffix=" EAF",
         carrier="EAF",
-        capital_cost=2*costs.at["electric arc furnace", "capital_cost"]
+        capital_cost=2
+        * costs.at["electric arc furnace", "capital_cost"]
         / electricity_input,
         p_nom_extendable=True,
         p_min_pu=min_part_load_steel,
@@ -5743,19 +5765,22 @@ def add_steel_industry(n, investment_year, steel_data, options):
 
     # Top Gas Recycling in BF-BOF
     # Costs for 2030 and 2050
-    if investment_year == 2030:
+    if investment_year <= 2030:
+        # No cost data point before 2030 (the earliest available); 2025 (real
+        # baseyear) holds flat at the 2030 value rather than extrapolating
+        # backward past the only two known data points.
         capital_cost_tgr = tgr["capital cost 2030"]
     elif investment_year == 2040:
         capital_cost_tgr = (
             tgr["capital cost 2030"]
             + (tgr["capital cost 2050"] - tgr["capital cost 2030"]) / 10
         )
-    elif investment_year == 2050:
+    elif investment_year >= 2050:
         capital_cost_tgr = tgr["capital cost 2050"]
     else:
-        raise ValueError(
-            f"Invalid investment year: {investment_year}. Supported years are 2030, 2040, and 2050."
-        )
+        capital_cost_tgr = tgr["capital cost 2030"] + (
+            tgr["capital cost 2050"] - tgr["capital cost 2030"]
+        ) * (investment_year - 2030) / (2050 - 2030)
 
     electricity_input = (
         costs.at["cement capture", "electricity-input"]
@@ -5776,9 +5801,9 @@ def add_steel_industry(n, investment_year, steel_data, options):
         bus3=nodes,
         carrier="steel process emissions CC",
         p_nom_extendable=True,
-        capital_cost=costs.at[
-            "cement capture", "investment"
-        ],  # 80, #/ costs.at["cement capture", "capture_rate"], #€/tCO2 stored I hope, otherwise 8280 / 500 /nhours, # CAPEX €/kt clinker / 500 tCO2/kt clinker ,
+        # annualised cost per tCO2/h of process CO2 (the overnight "investment"
+        # was used here before, 8.6x too high)
+        capital_cost=costs.at["cement capture", "capital_cost"],
         efficiency=1 - costs.at["cement capture", "capture_rate"],
         efficiency2=costs.at["cement capture", "capture_rate"],
         efficiency3=-electricity_input
@@ -5928,10 +5953,18 @@ def add_cement_industry(n, investment_year, cement_data, options):
     electricity_input = (
         costs.at["cement carbon capture retrofit", "electricity-input"]
         + costs.at["cement carbon capture retrofit", "compression-electricity-input"]
-    )
+    )  # MWh_el/tCO2 captured
+    gas_input = costs.at["cement carbon capture retrofit", "gas-input"]  # MWh/tCO2
+    if pd.isna(electricity_input) or pd.isna(gas_input):
+        raise ValueError(
+            "Cost data for 'cement carbon capture retrofit' lacks an electricity or "
+            "gas input - a NaN efficiency would silently default to +1."
+        )
 
     n.add("Carrier", "cement process emissions CC")
 
+    # The capture unit's regeneration heat comes from burning gas; that gas's
+    # CO2 is vented (not captured) and counted with the plant's emissions.
     n.add(
         "Link",
         nodes,
@@ -5940,12 +5973,16 @@ def add_cement_industry(n, investment_year, cement_data, options):
         bus1="co2 atmosphere",
         bus2=spatial.co2.nodes,
         bus3=nodes,
+        bus4=spatial.gas.df.loc[nodes, "nodes"].values,
         carrier="cement process emissions CC",
         p_nom_extendable=True,
         capital_cost=costs.at["cement carbon capture retrofit", "capital_cost"],
-        efficiency=1 - capture_rate,
+        efficiency=1
+        - capture_rate
+        + gas_input * capture_rate * costs.at["gas", "CO2 intensity"],
         efficiency2=capture_rate,
         efficiency3=-electricity_input * capture_rate,
+        efficiency4=-gas_input * capture_rate,
         lifetime=costs.at["cement carbon capture retrofit", "lifetime"],
     )
 
@@ -5998,7 +6035,7 @@ def add_ammonia_load(n, investment_year, ammonia_data, options):
         location=spatial.ammonia.locations,
         carrier="NH3",
         unit="MWh_th",
-        overwrite=True
+        overwrite=True,
     )
 
     # Add the new ammonia load to the network
@@ -6075,6 +6112,7 @@ def add_methanol_load(n, investment_year, methanol_data, options):
             e_cyclic=True,
         )
 
+
 def add_hvc(n, investment_year, hvc_data, options):
     """
     Adds HVC load to the network based on industrial production data.
@@ -6133,7 +6171,61 @@ def add_hvc(n, investment_year, hvc_data, options):
     naphtha_to_hvc = 2.31 * 12.47  # t oil / t HVC * MWh/t oil = MWh oil / t HVC
     # we need to account for CO2 emissions from HVC decay
     decay_emis = costs.at["oil", "CO2 intensity"]  # tCO2/MWh_th oil
+    # furnace (process) share of that CO2, 0.819 tCO2/t HVC: routed via a
+    # process-emissions bus, where it is vented or captured (retrofit capture
+    # on the furnace flue gas, also for existing crackers)
+    process_emis = 0.819 / naphtha_to_hvc  # tCO2 / MWh oil
     min_part_load_hvc = options["min_part_load_hvc"]
+
+    n.add("Carrier", "HVC process emissions")
+    n.add("Carrier", "HVC process emissions CC")
+    n.add(
+        "Bus",
+        nodes + " HVC process emissions",
+        location=nodes,
+        carrier="HVC process emissions",
+        unit="t_co2",
+    )
+    n.add(
+        "Link",
+        nodes,
+        suffix=" HVC process emis to atmosphere",
+        bus0=nodes + " HVC process emissions",
+        bus1="co2 atmosphere",
+        carrier="HVC process emissions",
+        p_nom_extendable=True,
+        capital_cost=0,
+        efficiency=1,
+    )
+    # post-combustion capture with the generic industrial capture data (as for
+    # the other industry CC links); regeneration heat from a gas boiler whose
+    # CO2 is vented with the uncaptured share
+    capture_rate = costs.at["cement capture", "capture_rate"]
+    electricity_input = (
+        costs.at["cement capture", "electricity-input"]
+        + costs.at["cement capture", "compression-electricity-input"]
+    )  # MWh_el / tCO2 captured
+    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 captured
+    n.add(
+        "Link",
+        nodes,
+        suffix=" HVC process emissions CC",
+        bus0=nodes + " HVC process emissions",
+        bus1="co2 atmosphere",
+        bus2=spatial.co2.nodes,
+        bus3=nodes,
+        bus4=spatial.gas.df.loc[nodes, "nodes"].values,
+        carrier="HVC process emissions CC",
+        p_nom_extendable=True,
+        capital_cost=costs.at["cement capture", "capital_cost"],
+        efficiency=1
+        - capture_rate
+        + heat_input * capture_rate * costs.at["gas", "CO2 intensity"],
+        efficiency2=capture_rate,
+        efficiency3=-electricity_input * capture_rate,
+        efficiency4=-heat_input * capture_rate,
+        lifetime=costs.at["cement capture", "lifetime"],
+    )
 
     n.add(
         "Link",
@@ -6144,6 +6236,7 @@ def add_hvc(n, investment_year, hvc_data, options):
         bus2=nodes + " H2",
         bus3="co2 atmosphere",
         bus4=nodes,
+        bus5=nodes + " HVC process emissions",
         carrier="naphtha steam cracker",
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
@@ -6152,10 +6245,11 @@ def add_hvc(n, investment_year, hvc_data, options):
         # Raillard Cazanove says 725 but prices were too low
         efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
         efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
-        efficiency3=decay_emis,  # tCO2 / MWh oil # should remove the first process emissions term
-        # To be sure I include all C embedded in the plastics it's better to directly put the emission factor of oil
-        # efficiency3= (819 / 1e3 / naphtha_to_hvc) + decay_emis, # tCO2/t HVC → tCO2/MWh oil
+        # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
+        # as CO2: the furnace share via bus5, the rest directly
+        efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
         efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
+        efficiency5=process_emis,  # tCO2 / MWh oil
         lifetime=30,
     )
 
@@ -6203,7 +6297,7 @@ def add_hvc(n, investment_year, hvc_data, options):
         e_sum_max = max_recycled_kt,
     )
 
-    
+
     n.add(
         "Link",
         nodes,
@@ -6216,9 +6310,9 @@ def add_hvc(n, investment_year, hvc_data, options):
         capital_cost=0,
         efficiency=1,
         efficiency2=decay_emis,
-    )    
+    )
 
-    
+
     # Availability profile: available all year, then exhausted
     e_max_pu = pd.DataFrame(1, index=n.snapshots, columns=["EU recycled HVC availability"])
     e_max_pu.iloc[-1, :] = 0
@@ -6238,7 +6332,7 @@ def add_hvc(n, investment_year, hvc_data, options):
         e_max_pu=e_max_pu,          # availability profile
     )
 
-    
+
     n.add(
         "GlobalConstraint",
         "recycled HVC limit",
@@ -7546,11 +7640,12 @@ def add_import_options(
 
     if "methanol_adb" in import_options:
         co2_intensity = costs.at["methanolisation", "carbondioxide-input"]
+        # Before 2040 imports are not available: set p_nom=0 to exclude from the LP.
+        # Previously mc=1e7 was used as a penalty but still added large-bound variables.
+        p_nom_methanol = 0 if investment_year < 2040 else 1e7
         mc_methanol = (
             import_options["methanol_adb"] / co2_intensity
-            if investment_year >= 2040
-            else 1e7
-        )
+        )  # only active when p_nom > 0
 
         n.add(
             "Link",
@@ -7561,7 +7656,8 @@ def add_import_options(
             bus1=spatial.methanol.industry,
             efficiency=1 / co2_intensity,
             marginal_cost=mc_methanol,
-            p_nom=1e7,
+            p_nom=p_nom_methanol,
+            p_nom_extendable=False,
         )
 
         n.add(
@@ -7573,11 +7669,15 @@ def add_import_options(
             bus1=spatial.methanol.shipping,
             efficiency=1 / co2_intensity,
             marginal_cost=mc_methanol,
-            p_nom=1e7,
+            p_nom=p_nom_methanol,
+            p_nom_extendable=False,
         )
 
     if "ammonia_adb" in import_options:
-        mc_ammonia = import_options["ammonia_adb"] if investment_year >= 2040 else 1e7
+        # Before 2040 imports are not available: set p_nom=0 to exclude from the LP.
+        # Previously mc=1e7 was used as a penalty but still added large-bound variables.
+        p_nom_ammonia = 0 if investment_year < 2040 else 1e7
+        mc_ammonia = import_options["ammonia_adb"]  # only active when p_nom > 0
 
         n.add(
             "Generator",
@@ -7585,10 +7685,10 @@ def add_import_options(
             suffix=" import",
             bus=spatial.ammonia.nodes,
             carrier="import NH3",
-            p_nom=1e7,
+            p_nom=p_nom_ammonia,
+            p_nom_extendable=False,
             marginal_cost=mc_ammonia,
         )
-
 
 
 def correct_co2_carriers(n):
@@ -7832,30 +7932,45 @@ if __name__ == "__main__":
 
     if options["ammonia"]:
         add_ammonia(
-            n, costs, pop_layout, spatial, cf_industry, options["endo_industry"]["endo_ammonia"]
+            n,
+            costs,
+            pop_layout,
+            spatial,
+            cf_industry,
+            options["endo_industry"]["endo_ammonia"],
         )
 
     if options["endo_industry"]["enable"]:
         industry_production_scenarios = pd.read_csv(
             snakemake.input.industry_production_scenarios, index_col=0
         )
-        steel_data = clean_industry_df(industry_production_scenarios, "steel")
-        cement_data = clean_industry_df(industry_production_scenarios, "cement")
+        steel_data = clean_industry_df(
+            industry_production_scenarios, "steel", investment_year
+        )
+        cement_data = clean_industry_df(
+            industry_production_scenarios, "cement", investment_year
+        )
         # chlorine_data = clean_industry_df(industry_production_scenarios, 'chlorine')
 
         add_steel_industry(n, investment_year, steel_data, options)
         add_cement_industry(n, investment_year, cement_data, options)
 
         if options["endo_industry"]["endo_ammonia"]:
-            ammonia_data = clean_industry_df(industry_production_scenarios, "ammonia")
+            ammonia_data = clean_industry_df(
+                industry_production_scenarios, "ammonia", investment_year
+            )
             add_ammonia_load(n, investment_year, ammonia_data, options)
 
         if options["endo_industry"]["endo_methanol"]:
-            methanol_data = clean_industry_df(industry_production_scenarios, "methanol")
+            methanol_data = clean_industry_df(
+                industry_production_scenarios, "methanol", investment_year
+            )
             add_methanol_load(n, investment_year, methanol_data, options)
 
         if options["endo_industry"]["endo_hvc"]:
-            hvc_data = clean_industry_df(industry_production_scenarios, "hvc")
+            hvc_data = clean_industry_df(
+                industry_production_scenarios, "hvc", investment_year
+            )
             add_hvc(n, investment_year, hvc_data, options)
             # add_methanol_to_hvc(n, costs)
 
