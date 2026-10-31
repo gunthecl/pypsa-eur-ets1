@@ -1,0 +1,26 @@
+# Gurobi licence access from offline PIK compute nodes via an SSH SOCKS tunnel
+# to a login node (setup from pik-piam/pypsa-eur-iam, solving: gurobi_hpc_tunnel).
+#
+# Own licence: an academic WLS licence (not tied to a machine; needs internet,
+# which the tunnel provides). Put its gurobi.lic on the cluster, e.g. in $HOME,
+# and keep it private: chmod 600 ~/gurobi.lic
+use_tunnel: true
+tunnel_port: 26998
+login_host: login02
+timeout_s: 15
+grb_license_file: ~/gurobi.lic
+
+# Passphrase-free SSH key used only inside the cluster for the tunnel (a batch
+# job cannot type a passphrase). Create once on the cluster:
+#   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_cluster -N ""
+#   cat ~/.ssh/id_ed25519_cluster.pub >> ~/.ssh/authorized_keys
+ssh_identity_file: ~/.ssh/id_ed25519_cluster
+
+# Optional. Only needed if HTTPS through the tunnel fails with certificate
+# errors; the rd3mod CA bundle is the one pypsa-eur-iam uses at PIK.
+# ssl_cert_file: /p/projects/rd3mod/ssl/ca-bundle.pem_2022-02-08
+# grb_cafile: /p/projects/rd3mod/ssl/ca-bundle.pem_2022-02-08
+
+# Optional. Not needed with the pixi environment, whose gurobipy brings its own
+# libraries; only set to use a shared Gurobi installation.
+# gurobi_home: /p/projects/rd3mod/gurobi1103/linux64
