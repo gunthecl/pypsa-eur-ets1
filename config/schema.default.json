@@ -2452,6 +2452,15 @@
           "default": "vopt",
           "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost (where the choice `v` only considers overhead costs for HVDC transmission lines, while `c` uses more accurate costs distinguishing between overhead and underwater sections and including inverter pairs). The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system.",
           "type": "string"
+        },
+        "transmission_model": {
+          "default": "ac",
+          "description": "'ac': linearised power flow on lines; 'transport': lines solved as lossy link pairs.",
+          "enum": [
+            "ac",
+            "transport"
+          ],
+          "type": "string"
         }
       }
     },
@@ -2461,6 +2470,66 @@
         "drop_leap_day": {
           "default": true,
           "description": "Switch to drop February 29 from all time-dependent data in leap years.",
+          "type": "boolean"
+        }
+      }
+    },
+    "EndoIndustryConfig": {
+      "description": "Endogenous industry: steel, cement and basic chemicals as process routes.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Model steel and cement production endogenously.",
+          "type": "boolean"
+        },
+        "policy_scenario": {
+          "default": "regain",
+          "description": "Industry production scenario (column of the production scenarios), e.g. 'regain', 'maintain', 'deindustrial'.",
+          "type": "string"
+        },
+        "regional_steel_demand": {
+          "default": true,
+          "description": "Steel demand per node instead of one EU bus.",
+          "type": "boolean"
+        },
+        "regional_cement_demand": {
+          "default": true,
+          "description": "Cement demand per node instead of one EU bus.",
+          "type": "boolean"
+        },
+        "regional_hvc": {
+          "default": true,
+          "description": "HVC demand per node instead of one EU bus.",
+          "type": "boolean"
+        },
+        "dri_import": {
+          "default": false,
+          "description": "Allow hot briquetted iron imports from 2040.",
+          "type": "boolean"
+        },
+        "empirical_demand_growth": {
+          "default": false,
+          "description": "Use empirical instead of scenario demand growth.",
+          "type": "boolean"
+        },
+        "endo_chemicals": {
+          "default": true,
+          "description": "Add existing chemical plants (ammonia, methanol, HVC).",
+          "type": "boolean"
+        },
+        "endo_ammonia": {
+          "default": true,
+          "description": "Endogenous ammonia demand.",
+          "type": "boolean"
+        },
+        "endo_methanol": {
+          "default": true,
+          "description": "Endogenous methanol demand.",
+          "type": "boolean"
+        },
+        "endo_hvc": {
+          "default": true,
+          "description": "Endogenous HVC demand.",
           "type": "boolean"
         }
       }
@@ -2551,6 +2620,11 @@
             ]
           },
           "type": "array"
+        },
+        "threshold_capacity_industry": {
+          "default": 0.001,
+          "description": "Industry plants with a smaller optimised capacity are dropped from the brownfield network.",
+          "type": "number"
         }
       }
     },
@@ -3046,6 +3120,16 @@
               "type": "string"
             }
           }
+        }
+      }
+    },
+    "PerfectForesightConfig": {
+      "description": "Switches of the perfect-foresight network preparation.",
+      "properties": {
+        "retrofit_gas_boilers": {
+          "default": true,
+          "description": "Add retrofittable H2 boilers and force the fixed gas boiler fleet to follow heat demand.",
+          "type": "boolean"
         }
       }
     },
@@ -5264,6 +5348,91 @@
               "type": "object"
             }
           }
+        },
+        "endo_industry": {
+          "description": "Endogenous industry: steel, cement and basic chemicals as process routes.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Model steel and cement production endogenously.",
+              "type": "boolean"
+            },
+            "policy_scenario": {
+              "default": "regain",
+              "description": "Industry production scenario (column of the production scenarios), e.g. 'regain', 'maintain', 'deindustrial'.",
+              "type": "string"
+            },
+            "regional_steel_demand": {
+              "default": true,
+              "description": "Steel demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "regional_cement_demand": {
+              "default": true,
+              "description": "Cement demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "regional_hvc": {
+              "default": true,
+              "description": "HVC demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "dri_import": {
+              "default": false,
+              "description": "Allow hot briquetted iron imports from 2040.",
+              "type": "boolean"
+            },
+            "empirical_demand_growth": {
+              "default": false,
+              "description": "Use empirical instead of scenario demand growth.",
+              "type": "boolean"
+            },
+            "endo_chemicals": {
+              "default": true,
+              "description": "Add existing chemical plants (ammonia, methanol, HVC).",
+              "type": "boolean"
+            },
+            "endo_ammonia": {
+              "default": true,
+              "description": "Endogenous ammonia demand.",
+              "type": "boolean"
+            },
+            "endo_methanol": {
+              "default": true,
+              "description": "Endogenous methanol demand.",
+              "type": "boolean"
+            },
+            "endo_hvc": {
+              "default": true,
+              "description": "Endogenous HVC demand.",
+              "type": "boolean"
+            }
+          }
+        },
+        "industrial_flexibility": {
+          "default": false,
+          "description": "Industrial flexibility: steel store and no minimum part loads of industry processes.",
+          "type": "boolean"
+        },
+        "min_part_load_steel": {
+          "default": 0.3,
+          "description": "Minimum part load of BF-BOF plants.",
+          "type": "number"
+        },
+        "min_part_load_cement": {
+          "default": 0.5,
+          "description": "Minimum part load of cement plants.",
+          "type": "number"
+        },
+        "min_part_load_hvc": {
+          "default": 0.3,
+          "description": "Minimum part load of steam crackers.",
+          "type": "number"
+        },
+        "min_part_load_hb": {
+          "default": 0.3,
+          "description": "Minimum part load of Haber-Bosch plants.",
+          "type": "number"
         }
       }
     },
@@ -5566,6 +5735,18 @@
                   "type": "string"
                 }
               }
+            },
+            "fix_zero_cost_capacities": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fix the capacity of extendable components without capital cost to this value."
             }
           }
         },
@@ -5850,6 +6031,26 @@
             "zero",
             "keep"
           ],
+          "type": "string"
+        }
+      }
+    },
+    "WeatherYearsConfig": {
+      "description": "Synthetic weather years from regional climate model time series.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Use climate model time series.",
+          "type": "boolean"
+        },
+        "rcp": {
+          "default": "4-5",
+          "description": "Representative concentration pathway.",
+          "type": "string"
+        },
+        "global_regional_models": {
+          "default": "CNRM-CERFACS-CM5--CNRM-ALADIN63",
+          "description": "Global and regional climate model combination.",
           "type": "string"
         }
       }
@@ -8271,6 +8472,18 @@
               "type": "string"
             }
           }
+        },
+        "fix_zero_cost_capacities": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fix the capacity of extendable components without capital cost to this value."
         }
       }
     },
@@ -9069,6 +9282,15 @@
         "transmission_limit": {
           "default": "vopt",
           "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost (where the choice `v` only considers overhead costs for HVDC transmission lines, while `c` uses more accurate costs distinguishing between overhead and underwater sections and including inverter pairs). The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system.",
+          "type": "string"
+        },
+        "transmission_model": {
+          "default": "ac",
+          "description": "'ac': linearised power flow on lines; 'transport': lines solved as lossy link pairs.",
+          "enum": [
+            "ac",
+            "transport"
+          ],
           "type": "string"
         }
       }
@@ -10892,6 +11114,11 @@
             ]
           },
           "type": "array"
+        },
+        "threshold_capacity_industry": {
+          "default": 0.001,
+          "description": "Industry plants with a smaller optimised capacity are dropped from the brownfield network.",
+          "type": "number"
         }
       }
     },
@@ -11935,6 +12162,91 @@
               "type": "object"
             }
           }
+        },
+        "endo_industry": {
+          "description": "Endogenous industry: steel, cement and basic chemicals as process routes.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Model steel and cement production endogenously.",
+              "type": "boolean"
+            },
+            "policy_scenario": {
+              "default": "regain",
+              "description": "Industry production scenario (column of the production scenarios), e.g. 'regain', 'maintain', 'deindustrial'.",
+              "type": "string"
+            },
+            "regional_steel_demand": {
+              "default": true,
+              "description": "Steel demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "regional_cement_demand": {
+              "default": true,
+              "description": "Cement demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "regional_hvc": {
+              "default": true,
+              "description": "HVC demand per node instead of one EU bus.",
+              "type": "boolean"
+            },
+            "dri_import": {
+              "default": false,
+              "description": "Allow hot briquetted iron imports from 2040.",
+              "type": "boolean"
+            },
+            "empirical_demand_growth": {
+              "default": false,
+              "description": "Use empirical instead of scenario demand growth.",
+              "type": "boolean"
+            },
+            "endo_chemicals": {
+              "default": true,
+              "description": "Add existing chemical plants (ammonia, methanol, HVC).",
+              "type": "boolean"
+            },
+            "endo_ammonia": {
+              "default": true,
+              "description": "Endogenous ammonia demand.",
+              "type": "boolean"
+            },
+            "endo_methanol": {
+              "default": true,
+              "description": "Endogenous methanol demand.",
+              "type": "boolean"
+            },
+            "endo_hvc": {
+              "default": true,
+              "description": "Endogenous HVC demand.",
+              "type": "boolean"
+            }
+          }
+        },
+        "industrial_flexibility": {
+          "default": false,
+          "description": "Industrial flexibility: steel store and no minimum part loads of industry processes.",
+          "type": "boolean"
+        },
+        "min_part_load_steel": {
+          "default": 0.3,
+          "description": "Minimum part load of BF-BOF plants.",
+          "type": "number"
+        },
+        "min_part_load_cement": {
+          "default": 0.5,
+          "description": "Minimum part load of cement plants.",
+          "type": "number"
+        },
+        "min_part_load_hvc": {
+          "default": 0.3,
+          "description": "Minimum part load of steam crackers.",
+          "type": "number"
+        },
+        "min_part_load_hb": {
+          "default": 0.3,
+          "description": "Minimum part load of Haber-Bosch plants.",
+          "type": "number"
         }
       }
     },
@@ -12878,6 +13190,18 @@
                   "type": "string"
                 }
               }
+            },
+            "fix_zero_cost_capacities": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fix the capacity of extendable components without capital cost to this value."
             }
           }
         },
@@ -14331,6 +14655,36 @@
               "type": "string"
             }
           }
+        }
+      }
+    },
+    "weather_years": {
+      "description": "Synthetic weather years from regional climate model time series.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Use climate model time series.",
+          "type": "boolean"
+        },
+        "rcp": {
+          "default": "4-5",
+          "description": "Representative concentration pathway.",
+          "type": "string"
+        },
+        "global_regional_models": {
+          "default": "CNRM-CERFACS-CM5--CNRM-ALADIN63",
+          "description": "Global and regional climate model combination.",
+          "type": "string"
+        }
+      }
+    },
+    "perfect_foresight": {
+      "description": "Switches of the perfect-foresight network preparation.",
+      "properties": {
+        "retrofit_gas_boilers": {
+          "default": true,
+          "description": "Add retrofittable H2 boilers and force the fixed gas boiler fleet to follow heat demand.",
+          "type": "boolean"
         }
       }
     }

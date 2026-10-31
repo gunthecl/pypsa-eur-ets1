@@ -1,0 +1,168 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# ETS/MSR runs with endogenous industry: 28 countries (EU27 without CY and MT,
+# plus GB, NO, CH), one node per country, 730 time segments, 2025-2060.
+# Only deviations from config/config.default.yaml are listed. The ETS cap,
+# bank and MSR are set by the drivers through environment variables (see
+# data/custom_extra_functionality.py).
+
+run:
+  name: ets_eur28
+
+foresight: myopic
+planning_horizons: [2025, 2030, 2035, 2040, 2045, 2050, 2055, 2060]
+
+# quoted: an unquoted NO (Norway) is read as false
+countries: ['AT', 'BE', 'BG', 'CH', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GB',
+  'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'NL', 'NO', 'PL', 'PT', 'RO', 'SE',
+  'SI', 'SK']
+
+# no economy-wide CO2 limit: emissions are capped by the ETS constraints only
+co2_budget:
+  emissions_scope: All greenhouse gases - (CO2 equivalent)
+  upper: null
+  lower: null
+
+clustering:
+  mode: administrative
+  administrative:
+    level: 0
+  cluster_network:
+    n_clusters: 28
+  temporal:
+    segmentation: 730
+
+data:
+  # technology data of all previous runs (2045, 2055 and 2060 added locally)
+  costs:
+    source: primary
+    version: v0.13.3
+
+costs:
+  # TYNDP 2026 National Trends commodity prices (scripts/build_price_variant.py)
+  custom_cost_fn: data/custom_costs_tyndp.csv
+
+electricity:
+  renewable_carriers: [solar, onwind, offwind-ac, offwind-dc, offwind-float, hydro]
+  extendable_carriers:
+    Generator: [solar, onwind, offwind-ac, offwind-dc, offwind-float, OCGT, CCGT]
+  # lines solved as lossy link pairs (as in all previous runs)
+  transmission_model: transport
+
+pypsa_eur:
+  Generator: [onwind, offwind-ac, offwind-dc, offwind-float, solar, ror, nuclear]
+
+renewable:
+  offwind-ac:
+    landfall_length: 10
+  offwind-dc:
+    landfall_length: 10
+  offwind-float:
+    landfall_length: 10
+
+biomass:
+  share_unsustainable_use_retained:
+    {2020: 1, 2025: 0.66, 2030: 0.33, 2035: 0, 2040: 0, 2045: 0, 2050: 0, 2055: 0, 2060: 0}
+  share_sustainable_potential_available:
+    {2020: 0, 2025: 0.33, 2030: 0.66, 2035: 1, 2040: 1, 2045: 1, 2050: 1, 2055: 1, 2060: 1}
+
+industry:
+  HVC_primary_fraction:
+    {2020: 1.0, 2025: 0.9, 2030: 0.8, 2035: 0.7, 2040: 0.6, 2045: 0.5, 2050: 0.4, 2055: 0.4, 2060: 0.4}
+  sector_ratios_fraction_future:
+    {2020: 0.0, 2025: 0.1, 2030: 0.3, 2035: 0.5, 2040: 0.7, 2045: 0.9, 2050: 1.0, 2055: 1.0, 2060: 1.0}
+  oil_refining_emissions: 0
+
+sector:
+  # endogenous industry (scripts/_ets_industry_config.py)
+  endo_industry:
+    enable: true
+    policy_scenario: regain
+    regional_steel_demand: true
+    regional_cement_demand: true
+    regional_hvc: true
+    dri_import: false
+    empirical_demand_growth: false
+    endo_chemicals: true
+    endo_ammonia: true
+    endo_methanol: true
+    endo_hvc: true
+  industrial_flexibility: false
+  min_part_load_steel: 0.3
+  min_part_load_cement: 0.5
+  min_part_load_hvc: 0.3
+  min_part_load_hb: 0.3
+  min_part_load_fischer_tropsch: 0.3
+  # decided 2026-10-31 (as industry_project)
+  co2_spatial: true
+  regional_oil_demand: true
+  min_part_load_electrolysis: 0
+
+  ammonia: regional
+  methanol:
+    regional_methanol_demand: true
+    biomass_to_methanol: false
+    methanol_to_power:
+      ocgt: false
+  co2_network: false
+  co2_sequestration_cost: 10
+  co2_sequestration_potential:
+    {2020: 0, 2025: 0, 2030: 40, 2035: 100, 2040: 180, 2045: 250, 2050: 400, 2055: 400, 2060: 400}
+  regional_co2_sequestration_potential:
+    enable: false
+  gas_network: false
+  H2_network: false
+  hydrogen_turbine: false
+  hydrogen_underground_storage_locations: [nearshore]
+  biomass_spatial: false
+  electrobiofuels: false
+  electricity_distribution_grid: false
+  tes: false
+  heat_vent:
+    urban central: false
+    urban decentral: false
+    rural: false
+  use_fischer_tropsch_waste_heat: false
+  use_haber_bosch_waste_heat: false
+  use_methanolisation_waste_heat: false
+  use_methanation_waste_heat: false
+  use_fuel_cell_waste_heat: false
+  use_electrolysis_waste_heat: false
+  bev_dsm: false
+  bev_dsm_restriction_value: 0.75
+  v2g: false
+  agriculture_machinery_electric_share: 0
+  agriculture_machinery_oil_share: 1
+  land_transport_electric_share:
+    {2020: 0, 2025: 0.15, 2030: 0.3, 2035: 0.45, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
+  land_transport_ice_share:
+    {2020: 1, 2025: 0.85, 2030: 0.7, 2035: 0.55, 2040: 0.3, 2045: 0.15, 2050: 0, 2055: 0, 2060: 0}
+  shipping_methanol_share:
+    {2020: 0, 2025: 0.15, 2030: 0.3, 2035: 0.5, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
+  shipping_oil_share:
+    {2020: 1, 2025: 0.85, 2030: 0.7, 2035: 0.5, 2040: 0.3, 2045: 0.15, 2050: 0, 2055: 0, 2060: 0}
+  district_heating:
+    progress:
+      {2020: 0.0, 2025: 0.15, 2030: 0.3, 2035: 0.45, 2040: 0.6, 2045: 0.8, 2050: 1.0, 2055: 1.0, 2060: 1.0}
+
+solving:
+  options:
+    fix_zero_cost_capacities: 1.0e+7
+  solver:
+    name: gurobi
+    options: gurobi-pathway
+  solver_options:
+    gurobi-pathway:
+      threads: 12
+      method: 2
+      crossover: 0
+      BarConvTol: 1.e-5
+      Seed: 123
+      AggFill: 0
+      PreDual: 0
+      DualReductions: 0
+      GURO_PAR_BARDENSETHRESH: 200
+  mem_mb: 30000
+  runtime: 6h

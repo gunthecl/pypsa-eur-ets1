@@ -40,7 +40,6 @@ validated = validate_config(config)
 normalize_config(config, validated)
 
 run = config["run"]
-
 scenarios = get_scenarios(run)
 
 validate_scenarios(config, scenarios)
@@ -196,7 +195,7 @@ def get_balance_map_plots(w):
     return plots
 
 
-rule all_plots:
+rule all:
     input:
         expand(CORE_OUTPUTS, run=config["run"]["name"]),
         (
@@ -220,17 +219,6 @@ rule all_plots:
         (expand(MYOPIC_OUTPUTS, run=config["run"]["name"]) if MYOPIC_OUTPUTS else []),
         get_sector_network_plots,
         get_balance_map_plots,
-
-
-rule all:
-    input:
-        expand(
-            RESULTS
-            + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}.nc",
-            run=config["run"]["name"],
-            **config["scenario"],
-        ),
-    default_target: True
 
 
 rule create_scenarios:

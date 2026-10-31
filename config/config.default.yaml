@@ -178,6 +178,7 @@ electricity:
     enable: false
     by_country: false
   transmission_limit: vopt
+  transmission_model: ac
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#atlite_cf
 atlite:
@@ -666,6 +667,7 @@ existing_capacities:
     countries:
     - IT
     year: 2025
+  threshold_capacity_industry: 0.001
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#sector_cf
 sector:
@@ -1043,6 +1045,23 @@ sector:
       methanol: 121
       gas: 122
       oil: 125
+  endo_industry:
+    enable: false
+    policy_scenario: regain
+    regional_steel_demand: true
+    regional_cement_demand: true
+    regional_hvc: true
+    dri_import: false
+    empirical_demand_growth: false
+    endo_chemicals: true
+    endo_ammonia: true
+    endo_methanol: true
+    endo_hvc: true
+  industrial_flexibility: false
+  min_part_load_steel: 0.3
+  min_part_load_cement: 0.5
+  min_part_load_hvc: 0.3
+  min_part_load_hb: 0.3
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#industry_cf
 industry:
@@ -1244,6 +1263,7 @@ solving:
     store_model: false
     model_kwargs:
       solver_dir: ""
+    fix_zero_cost_capacities:
   operations:
     rolling_horizon: false
     horizon: 365
@@ -1551,3 +1571,13 @@ overpass_api:
     project_name: "PyPSA-Eur"
     email: "contact@pypsa.org"
     website: "https://github.com/PyPSA/pypsa-eur"
+
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#weather_years_cf
+weather_years:
+  enable: false
+  rcp: "4-5"
+  global_regional_models: "CNRM-CERFACS-CM5--CNRM-ALADIN63"
+
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#perfect_foresight_cf
+perfect_foresight:
+  retrofit_gas_boilers: true
