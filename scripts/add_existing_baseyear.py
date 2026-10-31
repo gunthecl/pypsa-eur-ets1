@@ -940,7 +940,9 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
     )
 
 
-def add_cement_industry_existing(n, inputs, costs, options, spatial, pop_layout, nhours):
+def add_cement_industry_existing(
+    n, inputs, costs, options, spatial, pop_layout, nhours
+):
     # Cement capacities in Europe in kton of cement products per year
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     capacities = capacities["Cement"]
@@ -1007,7 +1009,9 @@ def add_cement_industry_existing(n, inputs, costs, options, spatial, pop_layout,
     )
 
 
-def add_chemicals_industry_existing(n, inputs, costs, options, spatial, pop_layout, nhours, cf_industry):
+def add_chemicals_industry_existing(
+    n, inputs, costs, options, spatial, pop_layout, nhours, cf_industry
+):
     # Chemicals capacities in Europe in kton of cement products per year
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     start_dates = pd.read_csv(inputs.endoindustry_start_dates, index_col=0)
@@ -1089,14 +1093,13 @@ def add_chemicals_industry_existing(n, inputs, costs, options, spatial, pop_layo
     p_nom_meth = pd.DataFrame(index=nodes, columns=(["value"]))
 
     p_nom_meth = capacities_meth / nhours  # get the hourly production capacity
+    meoh_per_h2 = 1 / costs.at["methanolisation", "hydrogen-input"]  # MWh/MWh_H2
 
     # check if existing capacity is bigger than demand
     meth_load = n.loads[
         n.loads.carrier.isin(["shipping methanol", "industry methanol"])
     ].p_set.sum()
-    installed_cap = (
-        p_nom_meth.sum() * options["MWh_MeOH_per_MWh_H2"]
-    )  # times 1/efficiency
+    installed_cap = p_nom_meth.sum() * meoh_per_h2  # times 1/efficiency
     if installed_cap > meth_load:
         logger.info(
             f"Scaling down methanol capacity by factor {installed_cap / meth_load} to avoid numerical issues due to low methanol demand."
@@ -1120,14 +1123,15 @@ def add_chemicals_industry_existing(n, inputs, costs, options, spatial, pop_layo
         p_nom_extendable=False,
         p_nom=p_nom_meth / cap_decrease,
         p_min_pu=options["min_part_load_methanolisation"],
-        # capital_cost=costs.at["methanolisation", "capital_cost"]
-        # * options["MWh_MeOH_per_MWh_H2"],  # EUR/MW_H2/a
-        marginal_cost=options["MWh_MeOH_per_MWh_H2"]
-        * costs.at["methanolisation", "VOM"],
+        # conversion factors from the cost data, as for new methanolisation
+        # (prepare_sector_network.add_methanol)
+        marginal_cost=meoh_per_h2 * costs.at["methanolisation", "VOM"],
         lifetime=costs.at["methanolisation", "lifetime"],
-        efficiency=options["MWh_MeOH_per_MWh_H2"],
-        efficiency2=-options["MWh_MeOH_per_MWh_H2"] / options["MWh_MeOH_per_MWh_e"],
-        efficiency3=-options["MWh_MeOH_per_MWh_H2"] / options["MWh_MeOH_per_tCO2"],
+        efficiency=meoh_per_h2,
+        efficiency2=-costs.at["methanolisation", "electricity-input"]
+        / costs.at["methanolisation", "hydrogen-input"],
+        efficiency3=-costs.at["methanolisation", "carbondioxide-input"]
+        / costs.at["methanolisation", "hydrogen-input"],
         build_year=start_dates_meth,
     )
 
