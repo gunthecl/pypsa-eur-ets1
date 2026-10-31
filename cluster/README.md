@@ -8,6 +8,7 @@ Market Stability Reserve (scripts/msr_simulation.py):
 | `build_eur28_adm.sbatch` | Base run for 28 countries (EU27 without CY/MT, plus GB, NO, CH), one node per country, TYNDP 2026 commodity prices (`cluster/build_variant.py`) |
 | `rolling_msr_eur28_adm.sbatch` | Rolling window 2025-2060 (two periods per window) with the MSR loop; 2025 at a fixed allowance price of 73 EUR/t; first without, then with a non-ETS cap (-65 % by 2050) (`cluster/run_rolling_msr.py`) |
 | `perfect_2060_msr.sbatch` | Perfect foresight 2025-2060 with the MSR loop, starting from the supply of a rolling run (`cluster/run_perfect_msr_2060.py`) |
+| `verify_pf_dispatch.sbatch` | Checks a perfect-foresight result by dispatching every period as a single-year network (`scripts/verify_pf_dispatch.py`) |
 
 Time resolution 730 segments (`RES`, e.g. `--export=ALL,RES=50seg` for quick tests),
 Gurobi barrier without crossover. All drivers store their progress, so a job that hits
