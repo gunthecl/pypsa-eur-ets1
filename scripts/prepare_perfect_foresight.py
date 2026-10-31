@@ -7,6 +7,7 @@ Perfect foresight utility functions for multi-period optimization.
 
 import logging
 
+import numpy as np
 import pandas as pd
 import pypsa
 
@@ -415,6 +416,48 @@ def add_H2_boilers(n: pypsa.Network) -> None:
     n.add("Link", df.index, **df)
 
 
+def make_budgets_period_specific(
+    n: pypsa.Network, current_horizon: int, horizons: list[int]
+) -> None:
+    """
+    Turn annual budgets into assets of their own period.
+
+    Non-extendable assets without lifetime and build year whose e_sum_max or
+    e_sum_min is a budget (e.g. the yearly biomass potentials) would otherwise
+    persist through all periods under one name, and concatenation would keep a
+    single horizon-wide budget sized for one year. They are renamed with the
+    horizon as suffix and live for this period only, so every period gets its
+    own budget, as in the myopic pathway.
+    """
+    i = horizons.index(current_horizon)
+    length = (
+        horizons[i + 1] - current_horizon
+        if i + 1 < len(horizons)
+        else (current_horizon - horizons[i - 1] if i > 0 else 1)
+    )
+    for c in ("Generator", "Link", "Store"):
+        df = n.static(c)
+        if df.empty:
+            continue
+        ext = "e_nom_extendable" if c == "Store" else "p_nom_extendable"
+        budget = pd.Series(False, index=df.index)
+        if "e_sum_max" in df:
+            budget |= np.isfinite(df.e_sum_max.astype(float))
+        if "e_sum_min" in df:
+            e_sum_min = df.e_sum_min.astype(float)
+            budget |= np.isfinite(e_sum_min) & (e_sum_min != 0)
+        budget &= (df.lifetime == np.inf) & (df.build_year == 0) & ~df[ext]
+        names = df.index[budget]
+        if names.empty:
+            continue
+        df.loc[names, "build_year"] = current_horizon
+        df.loc[names, "lifetime"] = length
+        n.rename_component_names(
+            c, **{name: f"{name}-{current_horizon}" for name in names}
+        )
+        logger.info(f"{c} budgets made specific to {current_horizon}: {names.tolist()}")
+
+
 def main(
     n: pypsa.Network,
     n_previous: pypsa.Network | None,
@@ -424,6 +467,8 @@ def main(
     is_first_horizon = current_horizon == params.horizons[0]
 
     add_build_year_to_new_assets(n, current_horizon)
+
+    make_budgets_period_specific(n, current_horizon, list(params.horizons))
 
     add_H2_boilers(n)
 
