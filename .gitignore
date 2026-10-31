@@ -12,6 +12,11 @@ __pycache__
 *.egg-info
 *dconf
 gurobi.log
+linopy-problem-*.lp
+config/_*.generated.yaml
+# base config the ETS/MSR drivers start from (variants are generated from it)
+!config/_myopia_vs_perfect_eu27_fixed25_730seg_2060_myopic.generated.yaml
+!config/_myopia_vs_perfect_eu27_fixed25_730seg_2060_perfect.generated.yaml
 .vscode
 *.orig
 .idea
@@ -92,3 +97,11 @@ CLAUDE.local.md
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+# local working files, not part of the repository
+/pypsa_cluster_bundle.tar.gz
+/pypsa-*.md
+/reviewer.md
+/reports/
+/cluster/logs/*
+!/cluster/logs/README*
