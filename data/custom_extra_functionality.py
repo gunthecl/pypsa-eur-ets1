@@ -491,7 +491,7 @@ def _add_grid_path(n, snakemake):
         [" | ".join(sorted(p)) for p in zip(links.bus0, links.bus1)], index=links.index
     )
     if n.investment_periods.empty:
-        periods = [int(snakemake.wildcards.planning_horizons)]
+        periods = [solve_horizon(snakemake)]
     else:
         periods = [int(p) for p in n.investment_periods]
     p_nom = n.model["Link-p_nom"]
@@ -539,6 +539,16 @@ def _add_grid_path(n, snakemake):
     )
 
 
+def solve_horizon(snakemake) -> int | None:
+    """
+    Planning horizon of a single-period solve from the {horizon} wildcard
+    (the PyPSA-Eur workflow before v2026.09 called it planning_horizons).
+    """
+    wildcards = dict(getattr(snakemake, "wildcards", {}))
+    horizon = str(wildcards.get("horizon", wildcards.get("planning_horizons", "")))
+    return int(horizon) if horizon.isdigit() else None
+
+
 def custom_extra_functionality(n, snapshots, snakemake):
     """
     Add the constraints switched on by the environment (see module docstring).
@@ -550,10 +560,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
 
     # planning horizon of a single-period (myopic) solve, for the ETS scope of
     # EU-level links; multi-period models take each snapshot's period
-    horizon = str(
-        dict(getattr(snakemake, "wildcards", {})).get("planning_horizons", "")
-    )
-    horizon = int(horizon) if horizon.isdigit() else None
+    horizon = solve_horizon(snakemake)
 
     # --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---
     # Bounds the ETS-covered emissions (net of credited removals) of the solved
