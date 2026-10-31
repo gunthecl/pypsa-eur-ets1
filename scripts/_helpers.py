@@ -867,6 +867,14 @@ def sanitize_custom_columns(n: pypsa.Network):
         # Replace NA values with default value False
         n.links.loc[n.links.reversed.isna(), "reversed"] = False
         n.links.reversed = n.links.reversed.astype(bool)
+    # boolean columns of the transmission projects (e.g. under_construction):
+    # mixed with NA after the perfect-foresight concatenation, which netCDF
+    # cannot store
+    for df in (n.links, n.lines):
+        for col in df.select_dtypes(include="object").columns:
+            values = df[col].dropna()
+            if not values.empty and values.map(type).eq(bool).all():
+                df[col] = df[col].fillna(False).astype(bool)
 
 
 def rename_techs(label: str) -> str:
