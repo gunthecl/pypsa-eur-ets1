@@ -1496,7 +1496,7 @@ sector:
     2040: 250
     2045: 200
     2050: 400
-  co2_spatial: false
+  co2_spatial: true
   co2_vent: false
   coal_cc: false
   conventional_generation:
@@ -1677,7 +1677,7 @@ sector:
       ocgt: false
     regional_methanol_demand: true
   min_part_load_cement: 0.5
-  min_part_load_electrolysis: 0.3
+  min_part_load_electrolysis: 0
   min_part_load_fischer_tropsch: 0.3
   min_part_load_hb: 0.3
   min_part_load_hvc: 0.3
@@ -1710,7 +1710,7 @@ sector:
     min_size: 3
     years_of_storage: 25
   regional_coal_demand: false
-  regional_oil_demand: false
+  regional_oil_demand: true
   residential_heat:
     dsm:
       direction:

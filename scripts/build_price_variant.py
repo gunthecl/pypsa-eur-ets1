@@ -110,7 +110,10 @@ COUNTRIES = VARIANT[1] if VARIANT else None
 # of the per-country k-means clusters; run with ETS_CLUSTERS=<number of countries>
 # (the wildcard is only a label in this mode)
 ADM = "--adm" in sys.argv
-TAG = COST_TAG + (VARIANT[0] if VARIANT else "") + ("_adm" if ADM else "")
+# --suffix <s>: appended to the run name, for a rebuild with changed code or
+# configs that must not reuse the networks of an earlier build
+SUFFIX = sys.argv[sys.argv.index("--suffix") + 1] if "--suffix" in sys.argv else ""
+TAG = COST_TAG + (VARIANT[0] if VARIANT else "") + ("_adm" if ADM else "") + SUFFIX
 # --resolution <n>seg: time segments of the sector networks (default 730seg)
 RES = (
     sys.argv[sys.argv.index("--resolution") + 1]
