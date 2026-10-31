@@ -23,6 +23,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pypsa
 import yaml
@@ -233,11 +234,35 @@ def committed_network(window_nc: Path, period: int, out_nc: Path) -> None:
             sub = ts_df.loc[sns, cols]
             sub.index = ts
             m.dynamic(c)[attr] = sub
+    collapse_grid_vintages(m)
     m.meta = dict(
         n.meta, ets_window_source=Path(window_nc).name, ets_window_period=period
     )
     out_nc.parent.mkdir(parents=True, exist_ok=True)
     m.export_to_netcdf(str(out_nc))
+
+
+def collapse_grid_vintages(n: pypsa.Network) -> None:
+    """
+    Merge the transmission vintages of a perfect-foresight network
+    (``<name>-<period>`` DC links, prepare_perfect_foresight.add_grid_vintages)
+    into one link per line or DC link with the summed capacity, without
+    lifetime and build year - the form of a myopic transport-model solve,
+    from which add_brownfield sets the next horizon's minimum grid.
+    """
+    dc = n.links[n.links.carrier == "DC"]
+    vintage = dc.index.str.fullmatch(r".+-\d{4}")
+    if not vintage.any():
+        return
+    dc = dc[vintage]
+    base = pd.Series(dc.index.str.replace(r"-\d{4}$", "", regex=True), index=dc.index)
+    capacities = ["p_nom", "p_nom_opt", "p_nom_min"]
+    merged = dc.groupby(base).first()
+    merged[capacities] = dc[capacities].groupby(base).sum()
+    merged["lifetime"] = np.inf
+    merged["build_year"] = 0
+    n.remove("Link", dc.index)
+    n.add("Link", merged.index, **merged)
 
 
 def fix_horizon_at_solution(

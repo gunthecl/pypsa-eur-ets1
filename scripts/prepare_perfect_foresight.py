@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 
+from scripts._helpers import convert_lines_to_transport_links
 from scripts.add_brownfield import STEEL_CARRIERS
 from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
@@ -596,6 +597,29 @@ def reduce_capacities_perfect(n: pypsa.Network) -> None:
                 n.links.loc[plant, "p_nom"] = 0.0
 
 
+def add_grid_vintages(n: pypsa.Network, is_first_horizon: bool) -> None:
+    """
+    One transmission vintage per investment period (transport model).
+
+    The lines become transport links (as solve_network does for
+    ``electricity: transmission_model: transport``) and all DC links get a
+    finite lifetime, so add_build_year_to_new_assets names them
+    ``<name>-<period>``: the first period's vintage holds the existing grid,
+    later periods' vintages start at zero and add that period's expansion.
+    Without vintages a link shared by all periods has one capacity, which
+    must already exist in the first period. The vintages of a corridor are
+    capped together by solve_network.add_dc_vintage_expansion_limit, and the
+    grid path (GridPath) counts all vintages active in a period.
+    """
+    if not n.lines.empty:
+        convert_lines_to_transport_links(n)
+    dc = n.links.index[n.links.carrier == "DC"]
+    n.links.loc[dc, "lifetime"] = 100.0
+    n.links.loc[dc, "build_year"] = 0
+    if not is_first_horizon:
+        n.links.loc[dc, ["p_nom", "p_nom_min"]] = 0.0
+
+
 def make_budgets_period_specific(
     n: pypsa.Network, current_horizon: int, horizons: list[int]
 ) -> None:
@@ -651,6 +675,9 @@ def main(
     if is_first_horizon:
         # existing fleets run in the first period, as in the myopic pathway
         extend_expired_assets_to_first_period(n, list(params.horizons))
+
+    if params.electricity.get("transmission_model", "ac") == "transport":
+        add_grid_vintages(n, is_first_horizon)
 
     add_build_year_to_new_assets(n, current_horizon)
 
