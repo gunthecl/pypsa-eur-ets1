@@ -1703,21 +1703,6 @@ def create_optimization_model(
     logger.info("Adding extra functionality (custom constraints)...")
     extra_functionality(n, n.snapshots, planning_horizons, snakemake=snakemake)
 
-    # Catch-all for any other non-ok status (e.g. status="warning" with
-    # condition="other" - the pattern Gurobi returns after "Numerical trouble
-    # encountered": 0 primals, 0 duals, objective=nan). The two checks above
-    # only match specific termination conditions by substring, so a network
-    # that never actually solved could previously fall through both and get
-    # exported as if it were a valid result - confirmed to happen for real
-    # via a genuinely infeasible model that Gurobi's barrier method couldn't
-    # certify cleanly (an ill-conditioned/hard-to-detect infeasibility, not a
-    # numerics bug).
-    if not rolling_horizon and status != "ok":
-        raise RuntimeError(
-            f"Solving status '{status}' with termination condition '{condition}'. "
-            "Discarding solution."
-        )
-
 
 def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
     """
@@ -1984,6 +1969,21 @@ if __name__ == "__main__":
 
     if status == SolverStatus.warning:
         raise RuntimeError("Solving status 'warning'. Discarding solution.")
+
+    # Catch-all for any other non-ok status (e.g. status="warning" with
+    # condition="other" - the pattern Gurobi returns after "Numerical trouble
+    # encountered": 0 primals, 0 duals, objective=nan). The two checks above
+    # only match specific termination conditions by substring, so a network
+    # that never actually solved could previously fall through both and get
+    # exported as if it were a valid result - confirmed to happen for real
+    # via a genuinely infeasible model that Gurobi's barrier method couldn't
+    # certify cleanly (an ill-conditioned/hard-to-detect infeasibility, not a
+    # numerics bug).
+    if not rolling_horizon and str(getattr(status, "value", status)) != "ok":
+        raise RuntimeError(
+            f"Solving status '{status}' with termination condition '{condition}'. "
+            "Discarding solution."
+        )
 
     record_ets_results(n, snakemake.config, condition)
 
