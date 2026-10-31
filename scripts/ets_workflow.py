@@ -98,7 +98,8 @@ def committed_network(window_nc: Path, period: int, out_nc: Path) -> None:
     m = pypsa.Network()
     m.set_snapshots(ts)
     m.snapshot_weightings = n.snapshot_weightings.loc[sns].set_axis(ts)
-    for c in n.components.keys():
+    # class names (Generator, ...): n.components.keys() gives list names
+    for c in [component.name for component in n.components.values()]:
         df = n.static(c)
         if df.empty:
             continue
