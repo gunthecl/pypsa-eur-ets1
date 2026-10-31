@@ -35,15 +35,13 @@ clustering:
     segmentation: 730
 
 data:
-  # technology data of all previous runs (2045, 2055 and 2060 added locally)
-  costs:
-    source: primary
-    version: v0.13.3
   # the primary BFE download now serves a newer table layout under the same
   # version label (KeyError 'Total Endenergieverbrauch'); archived copy
   swiss_energy_balances:
     source: archive
 
+# technology data: latest upstream version (v0.15.0); 2055 and 2060 are not
+# published and take the 2050 values (data/costs/archive/v0.15.0, local copies)
 costs:
   # TYNDP 2026 National Trends commodity prices (scripts/build_price_variant.py)
   custom_cost_fn: data/custom_costs_tyndp.csv
