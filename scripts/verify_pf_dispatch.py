@@ -66,7 +66,17 @@ DRIVER_ENV = [
 ]
 
 
-def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
+def period_network(
+    n: pypsa.Network, period: int, fix_capacities: bool = True
+) -> pypsa.Network:
+    """
+    One period of a perfect-foresight network as a single-year network:
+    assets active in the period, capacities fixed at the optimum
+    (fix_capacities, for a solved network) or as they are (for a composed
+    one), stores and storage units cyclic per period, non-cyclic stores that
+    run through all periods starting from the end level of the previous
+    period (solved networks only), the period's global constraints.
+    """
     sns = n.snapshots[n.snapshots.get_level_values("period") == period]
     ts = pd.DatetimeIndex(sns.get_level_values("timestep"))
     m = pypsa.Network()
@@ -81,8 +91,9 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
         if df.empty:
             continue
         if c in w.NOM:
-            nom = w.NOM[c]
             df = df[w.active(df, period)]
+        if c in w.NOM and fix_capacities:
+            nom = w.NOM[c]
             df[nom] = df[f"{nom}_opt"]
             df[f"{nom}_min"] = 0.0
             df[f"{nom}_extendable"] = False
@@ -95,7 +106,7 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
                 # level; period-specific copies (e.g. a year's budget) keep their
                 # own e_initial
                 through &= w.active(df, previous)
-            if previous is not None and through.any():
+            if fix_capacities and previous is not None and through.any():
                 last = n.snapshots[n.snapshots.get_level_values("period") == previous][
                     -1
                 ]
@@ -130,7 +141,7 @@ def period_network(n: pypsa.Network, period: int) -> pypsa.Network:
 
     gc = n.global_constraints
     keep = gc[(gc.investment_period == period) | gc.investment_period.isna()]
-    keep = keep[~keep.index.str.startswith("co2_sequestration_limit")]
+    keep = keep[~keep.index.astype(str).str.startswith("co2_sequestration_limit")]
     keep = keep.drop(columns=["investment_period", "mu"], errors="ignore")
     if not keep.empty:
         m.add("GlobalConstraint", keep.index, **keep)
@@ -249,8 +260,11 @@ def main():
         if args.periods
         else list(n.investment_periods)
     )
-    gross_by_period = w.ets_emissions_by_period_mt(n)
     shared = REPO_ROOT / "resources" / dr.base
+    os.environ["ETS_EU_LEVEL_SHARE"] = json.dumps(
+        w.eu_level_shares(shared, n.investment_periods)
+    )
+    gross_by_period = w.ets_emissions_by_period_mt(n)
 
     report_path = dr.results / "report.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
