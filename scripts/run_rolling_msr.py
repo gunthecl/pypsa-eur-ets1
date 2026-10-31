@@ -65,6 +65,7 @@ starts over).
 import argparse
 import csv
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -285,6 +286,8 @@ class RollingRun:
         self.env["ETS_EU_LEVEL_SHARE"] = json.dumps(
             w.eu_level_shares(self.shared, self.horizons)
         )
+        # also for the emission measurement in this process (ets_scope)
+        os.environ["ETS_EU_LEVEL_SHARE"] = self.env["ETS_EU_LEVEL_SHARE"]
 
     def seed(self) -> Path:
         """
