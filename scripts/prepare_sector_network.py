@@ -2307,7 +2307,7 @@ def add_storage_and_grids(
             lifetime=costs.at["coal", "lifetime"],
         )
 
-    min_part_load_smr = 0.5  # ADB
+    min_part_load_smr = 0.7  # ADB
     if options["endo_industry"]["policy_scenario"] == "deindustrial":
         min_part_load_smr = 0.1
     elif options["min_part_load_steel"] == 0:  # proxy for flex scenarios
@@ -5432,6 +5432,7 @@ def add_steel_industry(n, investment_year, steel_data, options):
     keys = pd.read_csv(snakemake.input.industrial_distribution_key, index_col=0)
 
     scenario = options["endo_industry"]["policy_scenario"]
+
     hourly_steel_production = (
         steel_data.loc[investment_year, scenario] * 1e6 / nhours
     )  # get the steel that needs to be produced hourly t steel/h
@@ -5525,6 +5526,11 @@ def add_steel_industry(n, investment_year, steel_data, options):
         options, nyears
     )
 
+    bof_capex = (
+        costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
+        / costs.at["blast furnace-basic oxygen furnace", "ore-input"]
+    )
+
     n.add(
         "Link",
         nodes,
@@ -5539,8 +5545,7 @@ def add_steel_industry(n, investment_year, steel_data, options):
         p_min_pu=min_part_load_steel,
         # capital_cost=bof["capital cost"],  # Raillard-Cazanove custom values
         # capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"] / bof["iron input"],
-        capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
-        / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
+        capital_cost=bof_capex,
         # efficiency=1 / bof["iron input"],
         efficiency=1 / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
         # efficiency2=-bof["coal input"] / bof["iron input"],
@@ -5554,7 +5559,7 @@ def add_steel_industry(n, investment_year, steel_data, options):
         ],  # MWh electricity per t ore
         efficiency4=bof["emission factor"]
         / costs.at["blast furnace-basic oxygen furnace", "ore-input"],  # tCO2 per t ore
-        lifetime=costs.at["blast furnace-basic oxygen furnace", "economic_lifetime"],
+        lifetime=costs.at["blast furnace-basic oxygen furnace", "lifetime"],
     )
 
     n.add(
@@ -5649,9 +5654,7 @@ def add_steel_industry(n, investment_year, steel_data, options):
         # efficiency3=-electricity_input / eaf_ng["iron input"],
         efficiency3=-electricity_input
         / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
-        lifetime=costs.at[
-            "hydrogen direct iron reduction furnace", "economic_lifetime"
-        ],
+        lifetime=costs.at["hydrogen direct iron reduction furnace", "lifetime"],
     )
 
     # Tentative scrap modelling
@@ -5676,15 +5679,16 @@ def add_steel_industry(n, investment_year, steel_data, options):
         unit="t/yr",
     )
 
-    # n.add(
-    #    "Store",
-    #    "EU steel scrap",
-    #    bus="EU steel scrap",
-    #    carrier="steel scrap",
-    #    e_nom_extendable=True,
-    #    e_cyclic=True,
-    # )
-    scrap_price = 300 if investment_year >= 2040 else 150
+    n.add(
+        "Store",
+        "EU steel scrap",
+        bus="EU steel scrap",
+        carrier="steel scrap",
+        e_nom_extendable=True,
+        e_cyclic=True,
+    )
+
+    scrap_price = 300
     n.add(
         "Generator",
         "EU steel scrap",
@@ -5726,17 +5730,16 @@ def add_steel_industry(n, investment_year, steel_data, options):
         nodes,
         suffix=" EAF",
         carrier="EAF",
-        capital_cost=2
-        * costs.at["electric arc furnace", "capital_cost"]
+        capital_cost=costs.at["electric arc furnace", "capital_cost"]
         / electricity_input,
         p_nom_extendable=True,
-        p_min_pu=min_part_load_steel,
+        p_min_pu=0.95,
         bus0=nodes,
         bus1=spatial.steel.nodes,
         bus2="EU HBI",
         efficiency=1 / electricity_input,
         efficiency2=-costs.at["electric arc furnace", "hbi-input"] / electricity_input,
-        lifetime=costs.at["electric arc furnace", "economic_lifetime"],
+        lifetime=costs.at["electric arc furnace", "lifetime"],
     )
 
     n.add(
@@ -5821,6 +5824,10 @@ def add_steel_industry(n, investment_year, steel_data, options):
             e_cyclic=True,
         )
 
+    # Dirty fix for policy_reg_maintain
+    # if scenario == 'maintain':
+    # min_part_load_electrolysis = 0
+
 
 def add_cement_industry(n, investment_year, cement_data, options):
     # Cement production demanded in each country in Europe in kton of cement products per year
@@ -5904,7 +5911,7 @@ def add_cement_industry(n, investment_year, cement_data, options):
     # Traditional dry process
 
     # Lifetimes
-    lifetime_cement = 25  # Raillard Cazanove
+    lifetime_cement = 30  # Raillard Cazanove
 
     # Capital costs
     discount_rate = 0.04
@@ -6262,86 +6269,6 @@ def add_hvc(n, investment_year, hvc_data, options):
             e_nom_extendable=True,
             e_cyclic=True,
         )
-
-    """
-
-    # Tentative recycled plastics modelling
-
-    # Retrieve value for HVC recycled constraint
-    max_recycled_file = "data/max_recycled_plastics.csv"
-    max_recycled_df = pd.read_csv(max_recycled_file, index_col=0)
-
-    # Value in Mt (convert to kt if needed for units)
-    max_recycled_mt = max_recycled_df.loc[scenario, str(investment_year)]  # [Mt]
-    max_recycled_kt = max_recycled_mt * 1000  # from Mt to kt
-
-
-    n.add(
-        "Bus",
-        "EU recycled HVC",
-        location="EU",
-        carrier="HVC",
-        unit="kt/yr",
-    )
-
-    n.add(
-        "Generator",
-        "EU recycled HVC",
-        bus="EU recycled HVC",
-        carrier="HVC",
-        p_nom=1e7,
-        # https://www.eea.europa.eu/en/circularity/sectoral-modules/plastics/average-yearly-price-of-plastic-scrap-eur-tonne
-        # 2022 466.7 € / t -> kt
-        marginal_cost=466.7 * 1e3,
-        e_sum_min = 0,
-        e_sum_max = max_recycled_kt,
-    )
-
-
-    n.add(
-        "Link",
-        nodes,
-        suffix = " recycled HVC to HVC",
-        bus0="EU recycled HVC",
-        bus1=spatial.hvc.nodes,
-        bus2="co2 atmosphere",
-        carrier="recycled HVC to HVC",
-        p_nom_extendable=True,
-        capital_cost=0,
-        efficiency=1,
-        efficiency2=decay_emis,
-    )
-
-
-    # Availability profile: available all year, then exhausted
-    e_max_pu = pd.DataFrame(1, index=n.snapshots, columns=["EU recycled HVC availability"])
-    e_max_pu.iloc[-1, :] = 0
-
-    e_max_pu = pd.Series(1.0, index=n.snapshots, name="EU recycled HVC availability")
-    e_max_pu.iloc[-1] = 0
-
-    # Add a store representing the total scrap stock
-    n.add(
-        "Store",
-        "EU recycled HVC availability",
-        bus="EU recycled HVC",
-        carrier="recycled HVC",
-        e_nom=max_recycled_kt,         # cap total scrap supply
-        marginal_cost=0,
-        e_initial=max_recycled_kt,     # start full
-        e_max_pu=e_max_pu,          # availability profile
-    )
-
-
-    n.add(
-        "GlobalConstraint",
-        "recycled HVC limit",
-        carrier_attribute="recycled HVC",
-        sense="<=",
-        constant=max_recycled_kt,
-        type="operational_limit",
-    )
-    """
 
 
 def add_aviation(
