@@ -115,13 +115,16 @@ LAST_HISTORIC_YEAR = max(msr.PUBLISHED_TNAC_MT)  # end-2025 TNAC is published
 # - the simulated TNAC changes by less than 0.003 GtC
 #   (= 11 Mt CO2) between two iterations (scaled by the step, see below);
 # - model and MSR agree: |model TNAC - MSR TNAC - inherited gap| <= 5 % x
-#   max(MSR TNAC, 50 Mt), both without the floor at zero, so a deficit the MSR
+#   max(MSR TNAC, 220 Mt), both without the floor at zero, so a deficit the MSR
 #   floor hides still counts; the inherited gap is the one handed on by an
-#   earlier unconverged window (zero otherwise)
+#   earlier unconverged window (zero otherwise). The 220 Mt floor makes the
+#   smallest tolerance 11 Mt, as the TNAC criterion (with 50 Mt: 2.5 Mt at an
+#   empty bank at the end of P2, which alone kept windows iterating)
 TNAC_ITERATION_TOL_MT = 0.003 * 1000 * 44 / 12
 CONSISTENCY_TOLERANCE = 0.05
-TNAC_REF_FLOOR_MT = 50.0
-MAX_ITERATIONS = 10
+TNAC_REF_FLOOR_MT = 220.0
+# a slow drift in the 833-1096 Mt band needs 11-13 iterations with the band jump
+MAX_ITERATIONS = 15
 # weight of the MSR supply in the updated guess: undamped (1), halved (down to
 # MIN_RELAXATION) only when the TNAC change flips sign (oscillation); a
 # one-directional drift keeps the full step. Damping cannot fake convergence:
