@@ -180,7 +180,7 @@ class DispatchRun:
                     "name": self.run,
                     "shared_resources": {
                         "policy": self.base,
-                        "exclude": ["networks/composed"],
+                        "exclude": w.PER_RUN,
                     },
                 },
                 "foresight": "overnight",

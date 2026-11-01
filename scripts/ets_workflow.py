@@ -11,7 +11,8 @@ state of the previous window (ets_window.brownfield_network, see
 scripts/compose_network.py) instead of the existing capacities of the base
 year. All windows share the resources of the base run (run.shared_resources),
 so only the composed networks are rebuilt per window; the composed networks
-stay in the run's own folder (run.shared_resources.exclude).
+and their logs stay in the run's own folder (PER_RUN, set as
+run.shared_resources.exclude).
 
 Emissions are measured in model units (Mt/yr of the modelled ETS coverage);
 SCOPE_SCALE converts them to real EU ETS1 units.
@@ -29,6 +30,10 @@ import pypsa
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# files of the shared-resources folders each run keeps for itself: the composed
+# networks and the compose logs/benchmarks (parallel runs would share them)
+PER_RUN = ["networks/composed", "compose_network"]
 
 NOM = {
     "Generator": "p_nom",
@@ -189,7 +194,7 @@ def window_config(
             "name": run,
             "shared_resources": {
                 "policy": shared_resources,
-                "exclude": ["networks/composed"],
+                "exclude": PER_RUN,
             },
         },
         "foresight": "perfect",

@@ -305,7 +305,7 @@ class RollingRun:
                         "name": self.seed_run,
                         "shared_resources": {
                             "policy": self.base,
-                            "exclude": ["networks/composed"],
+                            "exclude": w.PER_RUN,
                         },
                     },
                     "foresight": "myopic",

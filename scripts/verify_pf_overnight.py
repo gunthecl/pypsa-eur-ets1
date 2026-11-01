@@ -158,7 +158,7 @@ def main():
                     "name": run,
                     "shared_resources": {
                         "policy": base,
-                        "exclude": ["networks/composed"],
+                        "exclude": w.PER_RUN,
                     },
                 },
                 "foresight": foresight,
