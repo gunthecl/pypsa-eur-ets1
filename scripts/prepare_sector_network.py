@@ -16,6 +16,7 @@ import os
 from itertools import product
 from types import SimpleNamespace
 
+import country_converter as coco
 import networkx as nx
 import numpy as np
 import pandas as pd
@@ -5298,6 +5299,28 @@ def clean_industry_df(df, sector, investment_year=None):
     return df
 
 
+EU27 = coco.CountryConverter().EU27as("ISO2").ISO2.tolist()
+
+
+def eu27_production_share(capacities: pd.Series) -> pd.Series:
+    """
+    Share of the EU27 production total (endo_industry scenarios) per node.
+
+    The EU27 nodes split the total by their production capacity; nodes outside
+    the EU27 (e.g. GB, NO, CH) produce at the same rate per unit of capacity on
+    top of the EU27 total instead of taking a part of it.
+    """
+    eu27 = capacities.index.str[:2].isin(EU27)
+    eu27_capacity = capacities[eu27].sum()
+    if eu27_capacity == 0:
+        logger.warning(
+            "No EU27 production capacity among the modelled nodes; the EU27 "
+            "production total is spread over all nodes."
+        )
+        return capacities / capacities.sum()
+    return capacities / eu27_capacity
+
+
 def add_steel_industry(
     n, investment_year, steel_data, options, *, costs, spatial, pop_layout, inputs
 ):
@@ -5316,7 +5339,7 @@ def add_steel_industry(
     capacities = capacities.sum(axis=1)
 
     # Share of steel production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = capacities / capacities.sum()
+    cap_share = eu27_production_share(capacities)
     p_set = cap_share * hourly_steel_production
 
     if options["endo_industry"]["regional_steel_demand"]:
@@ -5723,7 +5746,7 @@ def add_cement_industry(
     # hourly_cement_production.index = hourly_cement_production.index + ' cement'
 
     # Share of cement production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = capacities / capacities.sum()
+    cap_share = eu27_production_share(capacities)
     p_set = cap_share * hourly_cement_production
 
     if options["endo_industry"]["regional_cement_demand"]:
@@ -5920,7 +5943,7 @@ def add_ammonia_load(
     # industrial_production = pd.read_csv(inputs.industrial_production, index_col=0)  # Ammonia production is in ktNH3/yr
 
     # Share of ammonia production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = capacities / capacities.sum()
+    cap_share = eu27_production_share(capacities)
     p_set = cap_share * hourly_ammonia_production * cf_industry["MWh_NH3_per_tNH3"]
     p_set.index = p_set.index + " NH3"
 
@@ -5994,7 +6017,7 @@ def add_methanol_load(
     # industrial_production = pd.read_csv(inputs.industrial_production, index_col=0)  # Methnol production is in ktMeOH/yr
 
     # Share of methanol production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = capacities / capacities.sum()
+    cap_share = eu27_production_share(capacities)
     p_set = cap_share * hourly_methanol_production * cf_industry["MWh_MeOH_per_tMeOH"]
     # To check with regional methanol
     p_set.index = p_set.index + " industry methanol"
@@ -6054,7 +6077,7 @@ def add_hvc(
     )  # t HVC/h
 
     # Share of HVC production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = capacities / capacities.sum()
+    cap_share = eu27_production_share(capacities)
     p_set = cap_share * hourly_hvc_production
 
     if options["endo_industry"]["regional_hvc"]:
