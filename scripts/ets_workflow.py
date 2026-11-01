@@ -104,24 +104,26 @@ def run_snakemake(
     targets: Path | list[Path],
     env: dict | None = None,
     cores: int = 4,
-    rebuild: bool = True,
+    rebuild: bool | None = True,
     extra_args: list[str] | None = None,
 ) -> None:
     """
     Build targets with the given config files (several files go after a
     single --configfile; a second --configfile would replace the first).
-    rebuild: delete existing targets first (results that depend on the
-    environment, e.g. ETS settings, are not tracked by Snakemake); otherwise
-    existing targets are kept. extra_args: further Snakemake arguments (e.g.
+    rebuild: True deletes existing targets first (results that depend on the
+    environment, e.g. ETS settings, are not tracked by Snakemake); False keeps
+    existing targets as they are; None leaves it to Snakemake (rebuilt if an
+    input is newer). extra_args: further Snakemake arguments (e.g.
     --allowed-rules solve_network).
     """
     targets = [Path(t) for t in (targets if isinstance(targets, list) else [targets])]
-    if not rebuild:
+    if rebuild is False:
         targets = [t for t in targets if not t.exists()]
         if not targets:
             return
-    for t in targets:
-        t.unlink(missing_ok=True)
+    if rebuild:
+        for t in targets:
+            t.unlink(missing_ok=True)
     cmd = [
         "pixi",
         "run",

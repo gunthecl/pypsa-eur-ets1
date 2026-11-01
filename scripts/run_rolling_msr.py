@@ -542,7 +542,7 @@ class RollingRun:
             print(f"[ets] CO2 sequestration limits: {limits} Mt/yr", flush=True)
         self.env = {}
 
-    def snakemake(self, overlay: Path, targets, env: dict, rebuild: bool = True):
+    def snakemake(self, overlay: Path, targets, env: dict, rebuild: bool | None = True):
         w.run_snakemake(
             [*self.configfiles, overlay], targets, env, self.cores, rebuild=rebuild
         )
@@ -557,8 +557,11 @@ class RollingRun:
     def prepare(self) -> None:
         """
         Shared resources needed before the first solve: the grid path (from
-        the clustered network) and the industrial demand of every horizon
-        (ETS_EU_LEVEL_SHARE).
+        the clustered network), the industrial demand of every horizon
+        (ETS_EU_LEVEL_SHARE) and the processed costs of every horizon. All are
+        brought up to date here (Snakemake compares file dates), so no later
+        solve rebuilds a shared file - a run in parallel on the same shared
+        resources would otherwise hit Snakemake's lock.
         """
         overlay = w.write_overlay(
             self.results / "config" / "base.yaml", {"run": {"name": self.base}}
@@ -572,9 +575,10 @@ class RollingRun:
                     self.shared / f"industrial_energy_demand_{y}.csv"
                     for y in self.horizons
                 ],
+                *[self.shared / f"costs_{y}_processed.csv" for y in self.horizons],
             ],
             w.base_env(),
-            rebuild=False,
+            rebuild=None,
         )
         if not self.grid_path.exists():
             path = build_grid_path.build(self.shared)
