@@ -24,6 +24,7 @@ from scripts.prepare_sector_network import (
     calculate_steel_parameters,
     cluster_heat_buses,
     define_spatial,
+    eur2025,
 )
 
 logger = logging.getLogger(__name__)
@@ -980,8 +981,8 @@ def add_cement_industry_existing(
     # Capital costs
     discount_rate = 0.04
     capex_cement = (
-        263 / nhours * calculate_annuity(lifetime_cement, discount_rate)
-    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement
+        eur2025(263, 2010) / nhours * calculate_annuity(lifetime_cement, discount_rate)
+    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement (2010 euros)
     min_part_load_cement = options["min_part_load_cement"]
 
     n.add(

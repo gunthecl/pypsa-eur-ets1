@@ -5164,6 +5164,23 @@ def add_industry(
         )
 
 
+# EU27 HICP (Eurostat prc_hicp_aind, all items, 2015 = 100), to express the
+# hard-coded industry costs in 2025 euros like technology-data v0.15.0
+HICP_EU27 = {
+    2010: 93.03,
+    2017: 101.74,
+    2020: 105.76,
+    2022: 118.82,
+    2024: 129.67,
+    2025: 132.86,
+}
+
+
+def eur2025(value: float, price_year: int) -> float:
+    """Convert a cost in euros of ``price_year`` to 2025 euros."""
+    return value * HICP_EU27[2025] / HICP_EU27[price_year]
+
+
 def calculate_steel_parameters(options, nyears=1):
     # BF-BOF
     # Reference: Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
@@ -5177,10 +5194,12 @@ def calculate_steel_parameters(options, nyears=1):
     lifetime_bof = 40
     discount_rate = 0.04
 
-    capex_bof_mpp = 871.85 * 8760  # €/(t steel/h)
-    capex_bof_mpp = 1066.851 * 8760  # €/(t steel/h)
-    opex_bof_mpp = (123.67 / capex_bof_mpp) * 100  # €/t steel/yr -> % of CAPEX
-    opex_bof_mpp = (129.75 / capex_bof_mpp) * 100  # €/t steel/yr -> % of CAPEX
+    # MPP steel model (CAPEX OPEX Per Technology.xlsx, BAT BF-BOF, greenfield
+    # capex and other opex in EUR/t steel capacity; price year not stated,
+    # taken as the model base year 2020)
+    capex_bof_mpp = eur2025(1066.851, 2020) * 8760  # €/(t steel/h)
+    # €/t steel/yr -> % of CAPEX
+    opex_bof_mpp = (eur2025(129.75, 2020) / capex_bof_mpp) * 100
 
     capital_cost_bof = (
         (calculate_annuity(lifetime_bof, discount_rate) + opex_bof_mpp / 100.0)
@@ -5212,8 +5231,10 @@ def calculate_steel_parameters(options, nyears=1):
     lifetime_eaf_ng = 40
     discount_rate = 0.04
 
-    capex_eaf_mpp = 698.34 * 8760  # €/(t steel/h)
-    opex_eaf_mpp = (118.27 / capex_eaf_mpp) * 100  # €/t steel/yr -> % of CAPEX
+    # MPP steel model, DRI-EAF (as BF-BOF above, EUR2020)
+    capex_eaf_mpp = eur2025(698.34, 2020) * 8760  # €/(t steel/h)
+    # €/t steel/yr -> % of CAPEX
+    opex_eaf_mpp = (eur2025(118.27, 2020) / capex_eaf_mpp) * 100
 
     capital_cost_eaf_ng = (
         (calculate_annuity(lifetime_eaf_ng, discount_rate) + opex_eaf_ng / 100.0)
@@ -5257,8 +5278,10 @@ def calculate_steel_parameters(options, nyears=1):
     elec_tgr = 0.2705  # MWh el/tCO2 in
 
     # Reference: Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
-    capex_tgr_2030 = 90 / em_factor_bof  # €/t CO2 in  (90 €/t steel / tCO2/t steel)
-    capex_tgr_2050 = 67 / em_factor_bof  # €/t CO2 in
+    # price year not stated in the code, taken as 2020
+    # €/t CO2 in  (90 €/t steel / tCO2/t steel)
+    capex_tgr_2030 = eur2025(90, 2020) / em_factor_bof
+    capex_tgr_2050 = eur2025(67, 2020) / em_factor_bof  # €/t CO2 in
     capex_tgr_mpp = (1230.094 - 1066.851) / em_factor_bof  # €/t CO2 in
     # We choose Raillard-Cazanove et al. values because they decrease in time
     opex_tgr = 5  # % CAPEX
@@ -5514,7 +5537,9 @@ def add_steel_industry(
     )
 
     if options["endo_industry"]["dri_import"]:
-        # €/t HBI https://www.sciencedirect.com/science/article/pii/S0360544223006308
+        # €/t HBI, Lopez et al. (2023), Energy 273, 127236
+        # https://www.sciencedirect.com/science/article/pii/S0360544223006308
+        # (price year taken as 2020)
         # Before 2040 imports are not available: set p_nom=0 so the variable is
         # excluded from the LP (previously used mc=1e7 as a penalty, which still
         # added a large-bound variable to every timestep).
@@ -5525,7 +5550,8 @@ def add_steel_industry(
             carrier="import HBI",
             p_nom=0 if investment_year < 2040 else 1e7,
             p_nom_extendable=False,
-            marginal_cost=395,  # €/t HBI, only relevant when p_nom > 0 (>=2040)
+            # €/t HBI, only relevant when p_nom > 0 (>=2040)
+            marginal_cost=eur2025(395, 2020),
         )
 
     electricity_input = costs.at[
@@ -5588,9 +5614,8 @@ def add_steel_industry(
         e_cyclic=True,
     )
 
-    # 300 EUR/t in 2024 euros (market prices below), in 2025 euros as the
-    # technology data (EU27 HICP 2025/2024 = 132.86/129.67)
-    scrap_price = 300 * 132.86 / 129.67
+    # 300 EUR/t in 2024 euros (market prices below)
+    scrap_price = eur2025(300, 2024)
     n.add(
         "Generator",
         "EU steel scrap",
@@ -5777,8 +5802,9 @@ def add_cement_industry(
         bus=spatial.limestone.nodes,
         p_nom_extendable=True,
         carrier="limestone",
-        marginal_cost=40
-        * 0.877,  # €/t of limestone https://thundersaidenergy.com/downloads/cement-costs-and-energy-economics/
+        # 40 $/t of limestone https://thundersaidenergy.com/downloads/cement-costs-and-energy-economics/
+        # (data file of 2023, cement price as in the US in 2021-22: taken as 2022)
+        marginal_cost=eur2025(40 * 0.877, 2022),  # €/t of limestone
     )
 
     n.add("Carrier", "cement")
@@ -5822,8 +5848,8 @@ def add_cement_industry(
     # Capital costs
     discount_rate = 0.04
     capex_cement = (
-        263 * calculate_annuity(lifetime_cement, discount_rate)
-    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement
+        eur2025(263, 2010) * calculate_annuity(lifetime_cement, discount_rate)
+    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement (2010 euros)
     # * 8760 h/a (?)
     min_part_load_cement = options["min_part_load_cement"]
 
@@ -6183,8 +6209,8 @@ def add_hvc(
         carrier="naphtha steam cracker",
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
-        capital_cost=2050 * 0.8865 / naphtha_to_hvc,
-        # €/t HVC https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
+        capital_cost=eur2025(2050 * 0.8865, 2017) / naphtha_to_hvc,
+        # capex 2050 USD/t HVC (2017, x 0.8865 EUR/USD) https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
         # Raillard Cazanove says 725 but prices were too low
         efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
         efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
