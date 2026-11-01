@@ -73,11 +73,12 @@ SCOPE_SCALE = w.SCOPE_SCALE
 # grid path, _li: annual emissions interpolated within each period
 SUFFIX = "pfmsrc" + rolling.CREDIT_TAG + "_cov_crk_tg_li"
 LAST_HISTORIC_YEAR = max(msr.PUBLISHED_TNAC_MT)  # end-2025 TNAC is published
-# converged when |model TNAC - MSR TNAC| <= 5 % x max(MSR TNAC, 50 Mt) in every
-# period: relative above 50 Mt, at most 2.5 Mt near an empty bank, no jump
+# converged when |model TNAC - MSR TNAC| <= 5 % x max(MSR TNAC, 220 Mt) in every
+# period: relative above 220 Mt, at least 11 Mt near an empty bank (as the
+# TNAC criterion of the rolling driver), no jump
 CONVERGENCE_TOLERANCE = 0.05
-TNAC_REF_FLOOR_MT = 50.0
-MAX_ITERATIONS = 10
+TNAC_REF_FLOOR_MT = rolling.TNAC_REF_FLOOR_MT
+MAX_ITERATIONS = rolling.MAX_ITERATIONS
 SUPPLY_RELAXATION = 1.0  # weight of the MSR supply in the updated guess (halved if the gap does not shrink)
 MIN_RELAXATION = 0.25
 
@@ -85,7 +86,7 @@ period_years = rolling.period_years
 
 
 def rel_error(model_tnac: float, msr_tnac: float) -> float:
-    """TNAC gap relative to the MSR TNAC, but never to less than 50 Mt."""
+    """TNAC gap relative to the MSR TNAC, but never to less than TNAC_REF_FLOOR_MT."""
     return abs(model_tnac - msr_tnac) / max(abs(msr_tnac), TNAC_REF_FLOOR_MT)
 
 

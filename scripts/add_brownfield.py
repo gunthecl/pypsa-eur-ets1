@@ -20,10 +20,10 @@ from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
 logger = logging.getLogger(__name__)
 
-# fixed steel capacity scaled down to demand (reduce_capacities); "DRI-EAF"
-# matches no carrier (the plants are "EAF"), so only BF-BOF is scaled, as in
-# the earlier runs (open item)
-STEEL_CARRIERS = ["BF-BOF", "DRI-EAF"]
+# fixed steel capacity scaled down to demand (reduce_capacities); the EAF
+# plants are carrier "EAF" (before: "DRI-EAF", which matched no carrier, so
+# only BF-BOF was scaled)
+STEEL_CARRIERS = ["BF-BOF", "EAF"]
 idx = pd.IndexSlice
 
 
