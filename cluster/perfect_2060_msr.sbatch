@@ -30,12 +30,14 @@ echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
 # Further config files in CONFIGS, further driver arguments in ARGS, e.g. a short
 # test (the --export values must not contain commas):
 #   sbatch --cpus-per-task=30 --mem=150G --time=12:00:00 \
-#     --export=ALL,INITIAL=cap,ARGS="--end-year 2035 --max-iterations 2 --skip-final --tag _test" \
+#     --export=ALL,INITIAL=cap,TAG=_test,ARGS="--end-year 2035 --max-iterations 2 --skip-final" \
 #     cluster/perfect_2060_msr.sbatch
 CONFIGS="config/config.ets_eur28.yaml ${CONFIGS:-}"
 ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_bj_p25}"
 INITIAL="${INITIAL:-rolling:${ROLLING}/rolling_msr_summary.json}"
+# 2025 at a fixed price of 73 EUR/t as the rolling _p25 runs (TAG: further suffix)
 # shellcheck disable=SC2086
 pixi run python cluster/run_perfect_msr_2060.py --threads "${SLURM_CPUS_PER_TASK}" \
-    --configfile ${CONFIGS} --initial-guess "${INITIAL}" ${ARGS:-}
+    --configfile ${CONFIGS} --initial-guess "${INITIAL}" \
+    --fixed-price-2025 73 --tag "_p25${TAG:-}" ${ARGS:-}
 echo "end: $(date)"

@@ -133,7 +133,13 @@ class PerfectRun:
         supply_real: dict[int, float],
         bank_real: float,
         keep_as: Path,
+        fixed_price: dict[int, float],
     ) -> dict:
+        """
+        One solve over all periods. Periods in fixed_price have that
+        allowance price instead of the bank balance; the bank then starts
+        after them at bank_real (the TNAC guess at their end).
+        """
         rr, horizons = self.rr, self.horizons
         env = rr.common_env()
         env["PYPSA_SKIP_IIS"] = "1"  # infeasible: fail at once, no IIS
@@ -144,10 +150,13 @@ class PerfectRun:
             {
                 "initial_tnac_mt": SCOPE_SCALE * bank_real,
                 "supply_by_year": {
-                    str(p): SCOPE_SCALE * supply_real[p] for p in horizons
+                    str(p): SCOPE_SCALE * supply_real[p]
+                    for p in horizons
+                    if p not in fixed_price
                 },
             }
         )
+        env["ETS_FIXED_PRICE"] = json.dumps({str(p): v for p, v in fixed_price.items()})
         env["PF_PERIOD_YEARS"] = json.dumps({str(p): period_years(p) for p in horizons})
         target = rr.results / "networks" / f"solved_{horizons[-1]}.nc"
         rr.snakemake(overlay, target, env)
@@ -161,7 +170,9 @@ class PerfectRun:
             },
             "gross_model_mt": {p: gross[p] for p in horizons},
             "price_eur_per_t": {
-                p: n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
+                p: fixed_price.get(
+                    p, n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
+                )
                 for p in horizons
             },
             "bank_model_mt": {
@@ -252,6 +263,11 @@ def run(args) -> None:
     state_file = rr.results / "pfmsr_state.json"
 
     bank_real = msr.PUBLISHED_TNAC_MT[LAST_HISTORIC_YEAR]
+    # --fixed-price-2025: the first period at a fixed allowance price (as the
+    # rolling runs' _p25); the bank starts after it from the MSR TNAC at its
+    # end, which is iterated like the supply
+    y0 = horizons[0]
+    fixed_price = {} if args.fixed_price_2025 is None else {y0: args.fixed_price_2025}
     if state_file.exists():
         state = json.loads(state_file.read_text())
         print(f"[pfmsr] resuming after iteration {state['iteration']}", flush=True)
@@ -265,6 +281,9 @@ def run(args) -> None:
             "relaxation": SUPPLY_RELAXATION,
             "history": [],
         }
+        if fixed_price:
+            first = {p: rolling.FIXED_PRICE_FIRST_GUESS_MT for p in horizons}
+            state["tnac_guess"] = msr_response(first, horizons)[0][y0]
     loose = pr.overlay(seed, 1.0e-4)
     tight = pr.overlay(seed, 1.0e-5)
     print(
@@ -275,19 +294,29 @@ def run(args) -> None:
     while not state["converged"] and state["iteration"] < args.max_iterations:
         k = state["iteration"] + 1
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
+        start = state["tnac_guess"] if fixed_price else bank_real
         print(
-            f"[pfmsr] iteration {k}: supply (real Mt/yr) { {p: round(s, 1) for p, s in supply_real.items()} }",
+            f"[pfmsr] iteration {k}: supply (real Mt/yr) { {p: round(s, 1) for p, s in supply_real.items()} }"
+            + (
+                f", {y0} at {fixed_price[y0]:g} EUR/t, bank from the end of "
+                f"{period_years(y0)[-1]}: {start:.1f} Mt"
+                if fixed_price
+                else ""
+            ),
             flush=True,
         )
         res = pr.solve(
-            loose, supply_real, bank_real, networks / f"iteration_{k:02d}.nc"
+            loose, supply_real, start, networks / f"iteration_{k:02d}.nc", fixed_price
         )
         net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in horizons}
         msr_tnac, msr_supply, _ = msr_response(net_real, horizons)
         cum, model_tnac, errors = bank_real, {}, {}
         for p in horizons:
-            cum += len(period_years(p)) * (supply_real[p] - net_real[p])
-            rolling.check_bank(p, cum, res["bank_model_mt"][p])
+            if p in fixed_price:  # no bank in the priced period
+                cum = start
+            else:
+                cum += len(period_years(p)) * (supply_real[p] - net_real[p])
+                rolling.check_bank(p, cum, res["bank_model_mt"][p])
             model_tnac[p] = max(cum, 0.0)
             errors[p] = rel_error(model_tnac[p], msr_tnac[p])
         worst = max(errors.values())
@@ -328,6 +357,8 @@ def run(args) -> None:
             state["supply_real"] = {
                 str(p): (1 - r) * supply_real[p] + r * msr_supply[p] for p in horizons
             }
+            if fixed_price:
+                state["tnac_guess"] = (1 - r) * start + r * msr_tnac[y0]
         w.dump_json(state_file, state)
 
     if not state["converged"]:
@@ -343,8 +374,9 @@ def run(args) -> None:
         return
     if not state["final_done"]:
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
+        start = state["tnac_guess"] if fixed_price else bank_real
         print("[pfmsr] final solve with BarConvTol 1e-5", flush=True)
-        res = pr.solve(tight, supply_real, bank_real, networks / "final.nc")
+        res = pr.solve(tight, supply_real, start, networks / "final.nc", fixed_price)
         net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in horizons}
         msr_tnac, _, steps = msr_response(net_real, horizons)
         state["final"] = {
@@ -394,6 +426,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--end-year", type=int, default=None, help="last planning horizon (testing)"
+    )
+    parser.add_argument(
+        "--fixed-price-2025",
+        type=float,
+        default=None,
+        help="fixed allowance price (EUR/t) for the first period instead of the bank "
+        "(as the rolling runs' --fixed-price-2025; use with --tag _p25)",
     )
     parser.add_argument(
         "--max-iterations",
