@@ -43,9 +43,11 @@ data:
 # technology data: latest upstream version (v0.15.0); 2055 and 2060 are not
 # published and take the 2050 values (data/costs/archive/v0.15.0, local copies)
 costs:
-  # TYNDP 2026 National Trends commodity prices (built by scripts/build_price_variant.py,
-  # removed with the old drivers; see commit 953d3fc3)
-  custom_cost_fn: data/custom_costs_tyndp.csv
+  # TYNDP 2026 National Trends commodity prices (EUR2024, from
+  # data/custom_costs_tyndp.csv of the old runs) and the two technology-data
+  # entries with an older currency year (iron ore, pelletizing), all in 2025
+  # euros like technology-data v0.15.0 (EU27 HICP)
+  custom_cost_fn: data/custom_costs_tyndp_eur2025.csv
 
 electricity:
   renewable_carriers: [solar, onwind, offwind-ac, offwind-dc, offwind-float, hydro]

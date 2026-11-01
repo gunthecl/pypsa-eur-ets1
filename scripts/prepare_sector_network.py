@@ -5588,7 +5588,9 @@ def add_steel_industry(
         e_cyclic=True,
     )
 
-    scrap_price = 300
+    # 300 EUR/t in 2024 euros (market prices below), in 2025 euros as the
+    # technology data (EU27 HICP 2025/2024 = 132.86/129.67)
+    scrap_price = 300 * 132.86 / 129.67
     n.add(
         "Generator",
         "EU steel scrap",

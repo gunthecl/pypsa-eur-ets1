@@ -1,0 +1,65 @@
+planning_horizon,technology,parameter,value,unit,source,further description
+all,solar,marginal_cost,0.01,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,onwind,marginal_cost,0.015,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,offwind,marginal_cost,0.015,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,hydro,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,H2,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,electrolysis,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,fuel cell,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,battery,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,battery inverter,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,home battery storage,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,water tank charger,marginal_cost,0.03,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,central water pit charger,marginal_cost,0.025,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,cement carbon capture retrofit,compression-electricity-input,0.085,MWh/tCO2,"Danish Energy Agency, inputs/technology_data_for_carbon_capture_transport_storage.xlsx (cement capture row, technology-data v0.13.3)",Missing for the retrofit row; without it efficiency3 of cement TGR became +1 (electricity output)
+all,natural gas direct iron reduction furnace,electricity-input,0.1,MWh_el/t_hbi,"Assumption: auxiliaries of a gas-based shaft furnace (process gas compressors, blowers, pumps, handling, briquetting), typically ~0.1 MWh/t DRI",Missing in technology-data; without it efficiency3 of DRI-2020 became +1 (electricity output). Set 2026-10-07.
+2025,gas,fuel,36.0000,EUR/MWh,"European Commission DG ENER market analysis (user-specified); 2025 market price, EUR2025",EUR2025
+2030,gas,fuel,34.0603,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,gas,fuel,31.0327,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,gas,fuel,38.2232,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,gas,fuel,37.2771,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,gas,fuel,36.3310,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,gas,fuel,36.3310,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,gas,fuel,36.3310,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2025,coal,fuel,15.1379,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2030,coal,fuel,15.1379,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,coal,fuel,14.7595,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,coal,fuel,14.3810,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,coal,fuel,14.7595,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,coal,fuel,15.1379,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,coal,fuel,15.1379,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,coal,fuel,15.1379,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2025,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2030,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,lignite,fuel,8.8162,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2025,oil,fuel,52.6042,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2030,oil,fuel,52.6042,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,oil,fuel,56.1995,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,oil,fuel,59.7947,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,oil,fuel,67.1745,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,oil,fuel,74.5542,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,oil,fuel,74.5542,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,oil,fuel,74.5542,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2025,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2030,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,uranium,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2025,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2030,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2035,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2040,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2045,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2050,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2055,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+2060,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
+all,iron ore DRI-ready,commodity,122.7724,EUR/t,technology-data v0.15.0 (97.73 EUR2020) x EU27 HICP 2025/2020,EUR2025
+all,biomass boiler,pelletizing cost,11.3837,EUR/MWh_pellets,technology-data v0.15.0 (9 EUR2019) x EU27 HICP 2025/2019,EUR2025
