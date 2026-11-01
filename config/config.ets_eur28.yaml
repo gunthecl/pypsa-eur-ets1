@@ -43,7 +43,8 @@ data:
 # technology data: latest upstream version (v0.15.0); 2055 and 2060 are not
 # published and take the 2050 values (data/costs/archive/v0.15.0, local copies)
 costs:
-  # TYNDP 2026 National Trends commodity prices (scripts/build_price_variant.py)
+  # TYNDP 2026 National Trends commodity prices (built by scripts/build_price_variant.py,
+  # removed with the old drivers; see commit 953d3fc3)
   custom_cost_fn: data/custom_costs_tyndp.csv
 
 electricity:

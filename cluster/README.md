@@ -18,9 +18,6 @@ keeps its own composed networks. Gurobi barrier without crossover. All drivers s
 their progress, so a job that hits the 24 h limit continues where it stopped when
 submitted again.
 
-`build_eur28_adm.sbatch`, `build_variant.py` and `make_bundle.sh` belong to the earlier
-workflow (before PyPSA-Eur v2026.09) and no longer work.
-
 ## Resources (measured)
 
 | Job | Cores / memory | Run time |
