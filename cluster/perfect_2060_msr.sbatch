@@ -26,10 +26,16 @@ mkdir -p cluster/logs
 
 echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
 # start from the supply of the rolling run (scripts/run_rolling_msr.py, tag _p25);
-# periods it does not cover fall back to the cap. Further config files in CONFIGS.
+# periods it does not cover fall back to the cap (INITIAL=cap: cap only).
+# Further config files in CONFIGS, further driver arguments in ARGS, e.g. a short
+# test (the --export values must not contain commas):
+#   sbatch --cpus-per-task=30 --mem=150G --time=12:00:00 \
+#     --export=ALL,INITIAL=cap,ARGS="--end-year 2035 --max-iterations 2 --skip-final --tag _test" \
+#     cluster/perfect_2060_msr.sbatch
 CONFIGS="config/config.ets_eur28.yaml ${CONFIGS:-}"
-ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_p25}"
+ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_bj_p25}"
+INITIAL="${INITIAL:-rolling:${ROLLING}/rolling_msr_summary.json}"
 # shellcheck disable=SC2086
 pixi run python cluster/run_perfect_msr_2060.py --threads "${SLURM_CPUS_PER_TASK}" \
-    --configfile ${CONFIGS} --initial-guess "rolling:${ROLLING}/rolling_msr_summary.json"
+    --configfile ${CONFIGS} --initial-guess "${INITIAL}" ${ARGS:-}
 echo "end: $(date)"

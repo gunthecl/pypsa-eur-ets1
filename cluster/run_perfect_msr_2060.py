@@ -272,7 +272,7 @@ def run(args) -> None:
         flush=True,
     )
 
-    while not state["converged"] and state["iteration"] < MAX_ITERATIONS:
+    while not state["converged"] and state["iteration"] < args.max_iterations:
         k = state["iteration"] + 1
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
         print(
@@ -332,7 +332,7 @@ def run(args) -> None:
 
     if not state["converged"]:
         print(
-            f"[pfmsr] WARNING: not converged after {MAX_ITERATIONS} iterations",
+            f"[pfmsr] WARNING: not converged after {args.max_iterations} iterations",
             flush=True,
         )
     if not state["final_done"] and args.skip_final:
@@ -394,6 +394,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--end-year", type=int, default=None, help="last planning horizon (testing)"
+    )
+    parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=MAX_ITERATIONS,
+        help="stop after this many iterations (testing)",
     )
     parser.add_argument(
         "--initial-guess",
