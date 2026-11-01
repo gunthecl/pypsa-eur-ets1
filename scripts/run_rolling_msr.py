@@ -22,7 +22,10 @@ window moves on by one period. Within a window:
    emissions of earlier windows and this window's net emissions, and returns
    the allowances actually auctioned/allocated and the TNAC.
 4. New supply guess per period = the MSR's mean annual supply over that period,
-   undamped unless the change stops shrinking (then halved). Converged when
+   undamped unless the TNAC change flips sign (then halved); a steady drift of
+   the TNAC inside the 833-1096 Mt band is shortened by a band jump (see
+   BAND_JUMP_AFTER). --warm-start takes the first guesses from the converged
+   supply of another run. Converged when
    the simulated TNAC changes by less than 0.003 GtC (11 Mt) between two
    iterations and the model's bank agrees with the MSR TNAC (see the
    tolerances below), at the end of both periods.
@@ -65,9 +68,12 @@ starts over).
 import argparse
 import csv
 import json
+import math
 import os
 import shutil
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pypsa
@@ -102,7 +108,8 @@ SEED_MARGIN = 0.01
 # simulated again from history each iteration, TNAC-change convergence criterion
 # _li: annual emissions interpolated linearly within each period for the MSR
 # _dc: damping when a window does not settle, committed only when both tests pass
-SUFFIX = "rolling_msrc" + CREDIT_TAG + "_cov_crk_tg_lh_li_dc"
+# _bj: damping only on a sign flip, band jump for a drift in the 833-1096 Mt band
+SUFFIX = "rolling_msrc" + CREDIT_TAG + "_cov_crk_tg_lh_li_dc_bj"
 LAST_HISTORIC_YEAR = max(msr.PUBLISHED_TNAC_MT)  # end-2025 TNAC is published
 # A window converges when BOTH hold at the end of both periods:
 # - the simulated TNAC changes by less than 0.003 GtC
@@ -115,13 +122,29 @@ TNAC_ITERATION_TOL_MT = 0.003 * 1000 * 44 / 12
 CONSISTENCY_TOLERANCE = 0.05
 TNAC_REF_FLOOR_MT = 50.0
 MAX_ITERATIONS = 10
-# weight of the MSR supply in the updated guess: undamped (1), halved
-# (down to MIN_RELAXATION) when the TNAC change does not shrink - the window then
-# oscillates or drifts (e.g. TNAC in the 833-1096 Mt band, where intake = TNAC -
-# 833 feeds back one to one); damping cannot fake convergence because the
-# consistency test must hold too
+# weight of the MSR supply in the updated guess: undamped (1), halved (down to
+# MIN_RELAXATION) only when the TNAC change flips sign (oscillation); a
+# one-directional drift keeps the full step. Damping cannot fake convergence:
+# the change is scaled by the step and the consistency test must hold too
 SUPPLY_RELAXATION = 1.0
 MIN_RELAXATION = 0.25
+# band jump: in the 833-1096 Mt band the intake is TNAC - 833, so the TNAC at the
+# end of P1 feeds back almost one to one and drifts by nearly the same amount
+# every iteration. After BAND_JUMP_AFTER changes of the same sign with that TNAC
+# in the band, the target is the fixed point extrapolated from the last changes
+# d (geometric series, T + d q / (1 - q), q the smaller of the last two ratios
+# d_k / d_k-1, as the decay is uneven), but at most up to BAND_EDGE_MARGIN_MT
+# inside the band edge in the drift's direction - and that point when the change
+# does not shrink (q >= 1). Inside, not beyond: past the upper edge the intake
+# drops from 263 to 131.5 Mt (12 % rate after 2030), a jump across it bounces
+# back; if the fixed point lies beyond the edge, the normal steps continue from
+# there. The model's last change of net emissions is extended (at most
+# MAX_JUMP_FACTOR times) until the
+# simulated TNAC reaches the target; the next supply guess is the MSR's supply
+# for these emissions. No jump when one normal step gets as far.
+BAND_JUMP_AFTER = 3
+BAND_EDGE_MARGIN_MT = 5.0
+MAX_JUMP_FACTOR = 10.0
 
 
 # --fixed-price-2025: periods with a fixed allowance price instead of the bank
@@ -209,6 +232,277 @@ def simulate_msr(state, years, net_real_by_year):
         steps.append(result)
         state = result.state
     return steps
+
+
+class SupplyUpdate:
+    """
+    Update rule of a window's supply guess: x_next = x + factor * (x_msr - x)
+    for the supply of both periods (and the TNAC guess of a priced period), or
+    a band jump (see BAND_JUMP_AFTER).
+    """
+
+    def __init__(self):
+        self.relaxation = SUPPLY_RELAXATION
+        self.step = 1.0  # factor of the update that produced the current guess
+        self.previous_tnac: dict[int, float] | None = None
+        self.previous_signed: dict[int, float] | None = None
+        self.previous_from_jump = False  # previous_signed is a jump's own move
+        # same-sign changes of the P1 TNAC inside the band, per unit step
+        self.drift: list[float] = []
+        self.jumps = 0
+        self.kind = "step"
+
+    def change(self, msr_tnac: dict[int, float]) -> tuple[float, float]:
+        """
+        Largest change of the MSR TNAC since the last iteration, raw and scaled
+        by the step: a damped update moves the TNAC only by that fraction.
+        """
+        if self.previous_tnac is None:
+            return math.inf, math.inf
+        raw = max(abs(msr_tnac[p] - self.previous_tnac[p]) for p in msr_tnac)
+        return raw, raw / self.step
+
+    def next(self, msr_tnac: dict[int, float], y1: int) -> tuple[float, float | None]:
+        """
+        Record this iteration's MSR TNAC; return the weight of the MSR supply in
+        the next guess and, for a band jump, the TNAC target at the end of P1.
+        """
+        signed = (
+            {p: msr_tnac[p] - self.previous_tnac[p] for p in msr_tnac}
+            if self.previous_tnac is not None
+            else None
+        )
+        jumped = self.kind == "band jump"
+        factor, target, self.kind = self.relaxation, None, "step"
+        if signed is not None:
+            # the jump's own move and the reversal right after it (an
+            # overshoot) are no oscillation of the iteration: no damping
+            if (
+                self.previous_signed is not None
+                and not jumped
+                and not self.previous_from_jump
+            ):
+                p = max(signed, key=lambda q: abs(signed[q]))
+                if signed[p] * self.previous_signed[p] < 0:  # oscillation
+                    self.relaxation = max(MIN_RELAXATION, self.relaxation / 2)
+                    factor, self.kind = self.relaxation, "damped step"
+            lower, upper = msr.UPPER_THRESHOLD_MT, msr.SPECIAL_REGIME_UPPER_MT
+            rate = signed[y1] / self.step
+            if jumped or not lower < msr_tnac[y1] <= upper or rate == 0:
+                # the change a jump causes says nothing about the drift
+                self.drift = []
+            elif self.drift and rate * self.drift[-1] < 0:
+                self.drift = [rate]
+            else:
+                self.drift.append(rate)
+            if len(self.drift) >= max(BAND_JUMP_AFTER, 3):
+                edge = (
+                    upper - BAND_EDGE_MARGIN_MT
+                    if rate > 0
+                    else lower + BAND_EDGE_MARGIN_MT
+                )
+                d = self.drift
+                q = min(d[-1] / d[-2], d[-2] / d[-3])
+                estimate = msr_tnac[y1] + rate * q / (1 - q) if q < 1 else edge
+                goal = min(estimate, edge) if rate > 0 else max(estimate, edge)
+                if abs(goal - msr_tnac[y1]) > abs(rate):
+                    target, factor, self.kind = goal, 1.0, "band jump"
+                    self.jumps += 1
+        self.previous_tnac, self.previous_signed = msr_tnac, signed
+        self.previous_from_jump = jumped
+        self.step = factor
+        return factor, target
+
+
+def extend_to_target(
+    msr_at: Callable[[dict[int, float]], tuple[dict, dict]],
+    net: dict[int, float],
+    previous_net: dict[int, float],
+    y1: int,
+    target: float,
+) -> tuple[float, dict[int, float], dict[int, float]]:
+    """
+    Extend the last change of net emissions, net + m * (net - previous_net)
+    with 0 <= m <= MAX_JUMP_FACTOR, until the MSR TNAC at the end of P1
+    reaches `target` (bisection; the TNAC is monotone in m along the drift).
+    Returns m and the MSR TNAC and supply for these emissions.
+    """
+
+    def at(m):
+        return msr_at({p: net[p] + m * (net[p] - previous_net[p]) for p in net})
+
+    def gap(m):
+        return at(m)[0][y1] - target
+
+    lo, hi = 0.0, MAX_JUMP_FACTOR
+    if gap(lo) * gap(hi) > 0:  # target not reached: as far as allowed
+        m = hi if abs(gap(hi)) < abs(gap(lo)) else lo
+    else:
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if gap(lo) * gap(mid) <= 0:
+                hi = mid
+            else:
+                lo = mid
+        m = hi
+    tnac, supply = at(m)
+    return m, tnac, supply
+
+
+@dataclass
+class WindowResult:
+    iterations: int
+    converged: bool
+    res: dict
+    supply_real: dict[int, float]
+    net_real: dict[int, float]
+    annual: dict[int, float]
+    steps: list
+    msr_tnac: dict[int, float]
+    model_tnac: dict[int, float]
+    jumps: int
+
+
+def iterate_window(
+    solve: Callable[[float, dict[int, float]], dict],
+    y1: int,
+    y2: int,
+    years: dict[int, list[int]],
+    bank_real: float,
+    committed_net: dict[int, float],
+    seed,
+    supply_real: dict[int, float],
+    tnac_guess: float | None = None,
+    log: Callable[[str], None] = lambda m: print(m, flush=True),
+) -> WindowResult:
+    """
+    MSR fixed-point loop of one window. `solve(start, supply_real)` solves the
+    window from the bank (or, for a priced P1, the TNAC guess) `start` and
+    returns the result dict of RollingRun.solve_window; `tnac_guess` is given
+    for a window whose P1 has a fixed price.
+    """
+    priced = tnac_guess is not None
+    window_years = years[y1] + years[y2]
+
+    def msr_at(net_real: dict[int, float]):
+        """MSR TNAC and mean annual supply per period for the window's net emissions."""
+        annual = window_annual(net_real, years, committed_net)
+        net_by_year = {**committed_net, **annual}
+        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
+        steps = all_steps[-len(window_years) :]
+        tnac, supply, offset = {}, {}, 0
+        for p in (y1, y2):
+            period_steps = steps[offset : offset + len(years[p])]
+            offset += len(years[p])
+            tnac[p] = period_steps[-1].state.tnac_mt
+            supply[p] = sum(
+                s.auctioned_mt + s.free_allocated_mt for s in period_steps
+            ) / len(years[p])
+        return tnac, supply
+
+    update = SupplyUpdate()
+    converged = False
+    previous_net = None
+    for iteration in range(1, MAX_ITERATIONS + 1):
+        log(
+            f"[rolling-msr] window {y1}-{y2} iter {iteration}: bank={bank_real:.1f} "
+            f"supply={ {p: round(s, 1) for p, s in supply_real.items()} } (real Mt/yr)"
+        )
+        res = solve(tnac_guess if priced else bank_real, supply_real)
+        net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in (y1, y2)}
+        annual = window_annual(net_real, years, committed_net)
+        net_by_year = {**committed_net, **annual}
+        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
+        steps = all_steps[-len(window_years) :]
+
+        # MSR TNAC without the floor at zero (a deficit the floor hides stays visible)
+        unfloored, running = {}, seed.tnac_mt
+        for s in all_steps:
+            running += s.auctioned_mt + s.free_allocated_mt - net_by_year[s.year]
+            unfloored[s.year] = running
+        # gap the window starts with: the model bank handed on vs the MSR at the
+        # end of the committed years (non-zero after an unconverged window); the
+        # window cannot close it, so the consistency test measures the gap on top
+        inherited = bank_real - (
+            unfloored[max(committed_net)] if committed_net else seed.tnac_mt
+        )
+        model_tnac, msr_tnac, msr_supply, model_raw, msr_raw = {}, {}, {}, {}, {}
+        cum, offset = bank_real, 0
+        for p in (y1, y2):
+            if priced and p == y1:
+                cum = tnac_guess  # no bank in the priced period: the model starts from this TNAC
+            else:
+                cum += len(years[p]) * (supply_real[p] - net_real[p])
+                check_bank(p, cum, res["bank_model_mt"][p])
+            model_tnac[p] = max(cum, 0.0)
+            model_raw[p], msr_raw[p] = cum, unfloored[years[p][-1]]
+            period_steps = steps[offset : offset + len(years[p])]
+            offset += len(years[p])
+            msr_tnac[p] = period_steps[-1].state.tnac_mt
+            msr_supply[p] = sum(
+                s.auctioned_mt + s.free_allocated_mt for s in period_steps
+            ) / len(years[p])
+        raw_change, change = update.change(msr_tnac)
+        log(
+            f"[rolling-msr] window {y1}-{y2} iter {iteration}: net={ {p: round(v, 1) for p, v in net_real.items()} } "
+            f"price={res['price_eur_per_t']} model_tnac={ {p: round(v, 1) for p, v in model_tnac.items()} } "
+            f"msr_tnac={ {p: round(v, 1) for p, v in msr_tnac.items()} } "
+            f"model-msr={ {p: round(model_tnac[p] - msr_tnac[p], 1) for p in (y1, y2)} } "
+            f"unfloored model-msr={ {p: round(model_raw[p] - msr_raw[p], 1) for p in (y1, y2)} } "
+            f"inherited={inherited:.1f} msr_tnac_change={raw_change:.1f} Mt (/step {update.step:g} = {change:.1f})"
+        )
+        consistent = all(
+            abs(model_raw[p] - msr_raw[p] - inherited)
+            <= CONSISTENCY_TOLERANCE * max(abs(msr_raw[p]), TNAC_REF_FLOOR_MT)
+            for p in (y1, y2)
+        )
+        if change <= TNAC_ITERATION_TOL_MT and consistent:
+            converged = True
+            break
+        if iteration == MAX_ITERATIONS:
+            break
+        factor, target = update.next(msr_tnac, y1)
+        if target is not None and previous_net is not None:
+            m, jump_tnac, jump_supply = extend_to_target(
+                msr_at, net_real, previous_net, y1, target
+            )
+            log(
+                f"[rolling-msr] window {y1}-{y2}: band jump - TNAC end of {years[y1][-1]} "
+                f"{msr_tnac[y1]:.1f} Mt -> {jump_tnac[y1]:.1f} Mt (target {target:.0f}) with "
+                f"{m:.2f} x the last change of net emissions"
+            )
+            supply_real = jump_supply
+            if priced:
+                tnac_guess = jump_tnac[y1]
+        else:
+            if update.kind != "step":
+                log(
+                    f"[rolling-msr] window {y1}-{y2}: {update.kind} with factor {factor:.2f} "
+                    f"(TNAC end of {years[y1][-1]} {msr_tnac[y1]:.1f} Mt)"
+                )
+            supply_real = {
+                p: supply_real[p] + factor * (msr_supply[p] - supply_real[p])
+                for p in (y1, y2)
+            }
+            if priced:
+                tnac_guess += factor * (msr_tnac[y1] - tnac_guess)
+        previous_net = net_real
+    if not converged:
+        log(
+            f"[rolling-msr] WARNING: window {y1}-{y2} not converged after {MAX_ITERATIONS} iterations"
+        )
+    return WindowResult(
+        iteration,
+        converged,
+        res,
+        supply_real,
+        net_real,
+        annual,
+        steps,
+        msr_tnac,
+        model_tnac,
+        update.jumps,
+    )
 
 
 class RollingRun:
@@ -524,6 +818,12 @@ def parse_args():
     )
     parser.add_argument("--resume-windows", type=int, default=None)
     parser.add_argument(
+        "--warm-start",
+        default=None,
+        help="suffix of a run whose converged supply per window is the first guess "
+        "(sensitivity variants of a base run; same fixed point, fewer iterations)",
+    )
+    parser.add_argument(
         "--fixed-price-2025",
         type=float,
         default=None,
@@ -563,6 +863,13 @@ def main() -> None:
     if args.resume_from and not progress_path.exists():
         source = rr.run[: -len(SUFFIX + args.tag)] + args.resume_from
         rr.resume_from(source, args.resume_windows)
+    warm = {}
+    if args.warm_start:
+        source = rr.run[: -len(SUFFIX + args.tag)] + args.warm_start
+        warm = json.loads(
+            (REPO_ROOT / "results" / source / "rolling_msr_summary.json").read_text()
+        )
+        print(f"[rolling-msr] first supply guesses from {source}", flush=True)
 
     # the next window starts from the model's own bank at the end of the
     # committed period, and in every iteration the MSR is simulated again from
@@ -639,99 +946,41 @@ def main() -> None:
                 f"(previous window's {y1})",
                 flush=True,
             )
-        relaxation, previous_change, previous_msr_tnac = (
-            SUPPLY_RELAXATION,
-            float("inf"),
-            None,
-        )
-        step = 1.0  # relaxation of the update that produced this iteration's supply
-
-        for iteration in range(1, MAX_ITERATIONS + 1):
+        if f"{y1}-{y2}" in warm:
+            base = warm[f"{y1}-{y2}"]
+            supply_real = {p: base["supply_real_mt"][str(p)] for p in (y1, y2)}
+            if priced:
+                tnac_guess = base["msr_tnac_real_mt"][str(y1)]
             print(
-                f"[rolling-msr] window {y1}-{y2} iter {iteration}: bank={bank_real:.1f} "
-                f"supply={ {p: round(s, 1) for p, s in supply_real.items()} } (real Mt/yr)",
+                f"[rolling-msr] window {y1}-{y2}: first supply guess from the warm start "
+                f"{ {p: round(v, 1) for p, v in supply_real.items()} }",
                 flush=True,
             )
-            res = rr.solve_window(
-                overlay, (y1, y2), tnac_guess if priced else bank_real, supply_real
-            )
+
+        def solve(start: float, supply: dict[int, float]) -> dict:
+            res = rr.solve_window(overlay, (y1, y2), start, supply)
             if priced:
                 res["price_eur_per_t"][y1] = FIXED_PRICE[y1]
-            net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in (y1, y2)}
-            annual = window_annual(net_real, years, committed_net)
-            net_by_year = {**committed_net, **annual}
-            all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
-            steps = all_steps[-len(window_years) :]
+            return res
 
-            # MSR TNAC without the floor at zero (a deficit the floor hides stays visible)
-            unfloored, running = {}, seed.tnac_mt
-            for s in all_steps:
-                running += s.auctioned_mt + s.free_allocated_mt - net_by_year[s.year]
-                unfloored[s.year] = running
-            # gap the window starts with: the model bank handed on vs the MSR at the
-            # end of the committed years (non-zero after an unconverged window); the
-            # window cannot close it, so the consistency test measures the gap on top
-            inherited = bank_real - (
-                unfloored[max(committed_net)] if committed_net else seed.tnac_mt
-            )
-            model_tnac, msr_tnac, msr_supply, model_raw, msr_raw = {}, {}, {}, {}, {}
-            cum, offset = bank_real, 0
-            for p in (y1, y2):
-                if priced and p == y1:
-                    cum = tnac_guess  # no bank in the priced period: the model starts from this TNAC
-                else:
-                    cum += len(years[p]) * (supply_real[p] - net_real[p])
-                    check_bank(p, cum, res["bank_model_mt"][p])
-                model_tnac[p] = max(cum, 0.0)
-                model_raw[p], msr_raw[p] = cum, unfloored[years[p][-1]]
-                period_steps = steps[offset : offset + len(years[p])]
-                offset += len(years[p])
-                msr_tnac[p] = period_steps[-1].state.tnac_mt
-                msr_supply[p] = sum(
-                    s.auctioned_mt + s.free_allocated_mt for s in period_steps
-                ) / len(years[p])
-            # with a damped update (step < 1)
-            # the TNAC moves only by that fraction, so the change is scaled back
-            # up - otherwise a small step would look like convergence
-            raw_change = (
-                max(abs(msr_tnac[p] - previous_msr_tnac[p]) for p in (y1, y2))
-                if previous_msr_tnac is not None
-                else float("inf")
-            )
-            change = raw_change / step
-            print(
-                f"[rolling-msr] window {y1}-{y2} iter {iteration}: net={ {p: round(v, 1) for p, v in net_real.items()} } "
-                f"price={res['price_eur_per_t']} model_tnac={ {p: round(v, 1) for p, v in model_tnac.items()} } "
-                f"msr_tnac={ {p: round(v, 1) for p, v in msr_tnac.items()} } "
-                f"model-msr={ {p: round(model_tnac[p] - msr_tnac[p], 1) for p in (y1, y2)} } "
-                f"unfloored model-msr={ {p: round(model_raw[p] - msr_raw[p], 1) for p in (y1, y2)} } "
-                f"inherited={inherited:.1f} msr_tnac_change={raw_change:.1f} Mt (/step {step:g} = {change:.1f})",
-                flush=True,
-            )
-            consistent = all(
-                abs(model_raw[p] - msr_raw[p] - inherited)
-                <= CONSISTENCY_TOLERANCE * max(abs(msr_raw[p]), TNAC_REF_FLOOR_MT)
-                for p in (y1, y2)
-            )
-            if change <= TNAC_ITERATION_TOL_MT and consistent:
-                break
-            if (
-                previous_msr_tnac is not None and change >= previous_change
-            ):  # not settling: smaller step
-                relaxation = max(MIN_RELAXATION, relaxation / 2)
-            previous_change, previous_msr_tnac = change, msr_tnac
-            supply_real = {
-                p: (1 - relaxation) * supply_real[p] + relaxation * msr_supply[p]
-                for p in (y1, y2)
-            }
-            if priced:
-                tnac_guess = (1 - relaxation) * tnac_guess + relaxation * msr_tnac[y1]
-            step = relaxation
-        else:
-            print(
-                f"[rolling-msr] WARNING: window {y1}-{y2} not converged after {MAX_ITERATIONS} iterations",
-                flush=True,
-            )
+        out = iterate_window(
+            solve,
+            y1,
+            y2,
+            years,
+            bank_real,
+            committed_net,
+            seed,
+            supply_real,
+            tnac_guess if priced else None,
+        )
+        iteration, res, supply_real = out.iterations, out.res, out.supply_real
+        annual, steps, msr_tnac, model_tnac = (
+            out.annual,
+            out.steps,
+            out.msr_tnac,
+            out.model_tnac,
+        )
 
         window_nc = rr.window_file(y1, y2)
         window_nc.parent.mkdir(parents=True, exist_ok=True)
