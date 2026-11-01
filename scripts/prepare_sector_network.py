@@ -5189,17 +5189,16 @@ def calculate_steel_parameters(options, nyears=1):
     elec_to_steel_bof = 194 / 1e3  # MWh el/t steel
     em_factor_bof = 1760 / 1e3  # tCO2/t steel
 
-    capex_bof = 442  # €/t steel
-    opex_bof = (53 / capex_bof) * 100  # €/t steel/yr -> % of CAPEX
     lifetime_bof = 40
     discount_rate = 0.04
 
     # MPP steel model (CAPEX OPEX Per Technology.xlsx, BAT BF-BOF, greenfield
-    # capex and other opex in EUR/t steel capacity; price year not stated,
-    # taken as the model base year 2020)
-    capex_bof_mpp = eur2025(1066.851, 2020) * 8760  # €/(t steel/h)
-    # €/t steel/yr -> % of CAPEX
-    opex_bof_mpp = (eur2025(129.75, 2020) / capex_bof_mpp) * 100
+    # capex and other opex in EUR per t/yr of steel capacity; price year not
+    # stated, taken as the model base year 2020). The fixed opex share is taken
+    # per t/yr of capacity (before: per t/h, which made it ~0)
+    capex_bof_annual = eur2025(1066.851, 2020)  # €/(t steel/yr)
+    opex_bof_mpp = eur2025(129.75, 2020) / capex_bof_annual * 100  # % of CAPEX
+    capex_bof_mpp = capex_bof_annual * 8760  # €/(t steel/h)
 
     capital_cost_bof = (
         (calculate_annuity(lifetime_bof, discount_rate) + opex_bof_mpp / 100.0)
@@ -5225,19 +5224,17 @@ def calculate_steel_parameters(options, nyears=1):
     elec_to_steel_eaf_ng = 554 / 1e3  # MWh el/t steel
     em_factor_eaf_ng = 565 / 1e3  # tCO2/t steel
 
-    # Reference: Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
-    capex_eaf_ng = 414  # €/t steel
-    opex_eaf_ng = (54 / capex_eaf_ng) * 100  # €/t steel/yr -> % of CAPEX
     lifetime_eaf_ng = 40
     discount_rate = 0.04
 
-    # MPP steel model, DRI-EAF (as BF-BOF above, EUR2020)
-    capex_eaf_mpp = eur2025(698.34, 2020) * 8760  # €/(t steel/h)
-    # €/t steel/yr -> % of CAPEX
-    opex_eaf_mpp = (eur2025(118.27, 2020) / capex_eaf_mpp) * 100
+    # MPP steel model, DRI-EAF (as BF-BOF above, EUR2020; the fixed opex is
+    # MPP's own, before the share of Raillard-Cazanove et al., 54/414 €/t)
+    capex_eaf_annual = eur2025(698.34, 2020)  # €/(t steel/yr)
+    opex_eaf_mpp = eur2025(118.27, 2020) / capex_eaf_annual * 100  # % of CAPEX
+    capex_eaf_mpp = capex_eaf_annual * 8760  # €/(t steel/h)
 
     capital_cost_eaf_ng = (
-        (calculate_annuity(lifetime_eaf_ng, discount_rate) + opex_eaf_ng / 100.0)
+        (calculate_annuity(lifetime_eaf_ng, discount_rate) + opex_eaf_mpp / 100.0)
         * capex_eaf_mpp
         * nyears
     )
