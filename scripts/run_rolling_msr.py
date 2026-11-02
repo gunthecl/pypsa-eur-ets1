@@ -521,7 +521,7 @@ class RollingRun:
         self.horizons = [int(y) for y in config["planning_horizons"]]
         self.windows = list(zip(self.horizons[:-1], self.horizons[1:]))
         self.run = f"{self.base}_{suffix}{args.tag}"
-        self.seed_run = f"{self.base}_seed{self.horizons[0]}"
+        self.seed_run = f"{self.base}_seed{self.horizons[0]}{getattr(args, 'seed_tag', '')}"
         self.shared = REPO_ROOT / "resources" / self.base
         self.results = REPO_ROOT / "results" / self.run
         self.cores = args.cores
@@ -812,6 +812,11 @@ def parse_args():
     )
     parser.add_argument(
         "--tag", default="", help="appended to the run name, e.g. _seq450"
+    )
+    parser.add_argument(
+        "--seed-tag",
+        default="",
+        help="appended to the seed run name (a seed for config overlays that change the network)",
     )
     parser.add_argument(
         "--seq-limit",

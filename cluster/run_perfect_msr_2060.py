@@ -289,7 +289,8 @@ def run(args) -> None:
     rr = pr.rr
     rr.prepare()
     seed = rr.seed()
-    rr.env.update(rolling.credit_env(all_horizons))
+    if not args.no_credit:
+        rr.env.update(rolling.credit_env(all_horizons))
     networks = rr.results / "networks"
     networks.mkdir(parents=True, exist_ok=True)
     state_file = rr.results / "pfmsr_state.json"
@@ -486,6 +487,11 @@ def main() -> None:
         "--tag", default="", help="appended to the run name, e.g. _seq450"
     )
     parser.add_argument(
+        "--seed-tag",
+        default="",
+        help="appended to the seed run name (a seed for config overlays that change the network)",
+    )
+    parser.add_argument(
         "--bar-order",
         type=int,
         default=None,
@@ -498,6 +504,11 @@ def main() -> None:
         default=[],
         metavar="PARAM=VALUE",
         help="further Gurobi parameter (repeatable), e.g. BarIterLimit=0 for an ordering test",
+    )
+    parser.add_argument(
+        "--no-credit",
+        action="store_true",
+        help="no removal credit against the ETS cap (diagnostics)",
     )
     parser.add_argument(
         "--seq-limit",
