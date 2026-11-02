@@ -1,0 +1,10 @@
+# Overlay on config.ets_eur28.yaml for the old-vs-new comparison: the spatial
+# options of the pre-migration runs (one EU-wide CO2 storage bus, EU-wide oil
+# demand buses) instead of the per-country ones decided on 2026-10-31. Only
+# both together: regional_oil_demand false with co2_spatial true fails in
+# prepare_sector_network. Needs its own 2025 seed (--seed-tag), e.g.
+#   sbatch --export=ALL,CONFIGS=config/config.ets_eur28_oldspatial.yaml,TAG=_oldspatial,NON_ETS=0,ARGS="--seed-tag _oldspatial" \
+#     cluster/rolling_msr_eur28_adm.sbatch
+sector:
+  co2_spatial: false
+  regional_oil_demand: false
