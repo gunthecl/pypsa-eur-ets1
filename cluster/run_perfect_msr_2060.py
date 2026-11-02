@@ -248,6 +248,24 @@ def initial_supply(guess: str, horizons: list[int]) -> tuple[dict[int, float], s
     return {p: rolling_supply.get(p, cap[p]) for p in horizons}, "rollguess"
 
 
+def initial_tnac(guess: str, horizons: list[int]) -> float:
+    """
+    First guess of the TNAC at the end of the fixed-price first period (real
+    Mt): the MSR TNAC of the rolling run's first window if it covers that
+    period, otherwise the MSR response to a flat first-guess emission path.
+    """
+    y0 = horizons[0]
+    if guess.startswith("rolling:"):
+        windows = json.loads(Path(guess.removeprefix("rolling:")).read_text())
+        for key, window in windows.items():
+            if int(key.split("-")[0]) == y0:
+                tnac = window["msr_tnac_real_mt"][str(y0)]
+                print(f"[pfmsr] TNAC guess end of {period_years(y0)[-1]} from rolling: {tnac:.1f} Mt", flush=True)
+                return tnac
+    first = {p: rolling.FIXED_PRICE_FIRST_GUESS_MT for p in horizons}
+    return msr_response(first, horizons)[0][y0]
+
+
 def run(args) -> None:
     config = w.load_config([Path(f).resolve() for f in args.configfile])
     all_horizons = [int(y) for y in config["planning_horizons"]]
@@ -282,8 +300,7 @@ def run(args) -> None:
             "history": [],
         }
         if fixed_price:
-            first = {p: rolling.FIXED_PRICE_FIRST_GUESS_MT for p in horizons}
-            state["tnac_guess"] = msr_response(first, horizons)[0][y0]
+            state["tnac_guess"] = initial_tnac(args.initial_guess, horizons)
     loose = pr.overlay(seed, 1.0e-4)
     tight = pr.overlay(seed, 1.0e-5)
     print(
