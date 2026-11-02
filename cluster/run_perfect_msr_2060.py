@@ -103,9 +103,13 @@ class PerfectRun:
             argparse.Namespace(**{**vars(args), "tag": tag}), suffix=SUFFIX
         )
         self.horizons = horizons
+        self.bar_order = args.bar_order
 
     def overlay(self, seed: Path, bar_conv_tol: float) -> Path:
         rr = self.rr
+        options = {"BarConvTol": bar_conv_tol}
+        if self.bar_order is not None:
+            options["BarOrder"] = self.bar_order
         extra = w.merge(
             rr.extra,
             {
@@ -113,9 +117,7 @@ class PerfectRun:
                     "fixed_first_horizon": w.repo_path(seed),
                     "fixed_first_horizon_margin": rolling.SEED_MARGIN,
                 },
-                "solving": {
-                    "solver_options": {rr.solver_options: {"BarConvTol": bar_conv_tol}}
-                },
+                "solving": {"solver_options": {rr.solver_options: options}},
             },
         )
         return w.window_config(
@@ -470,6 +472,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--tag", default="", help="appended to the run name, e.g. _seq450"
+    )
+    parser.add_argument(
+        "--bar-order",
+        type=int,
+        default=None,
+        help="Gurobi BarOrder (0: minimum degree, needs less memory than the "
+        "default nested dissection for the full eur28 model)",
     )
     parser.add_argument(
         "--seq-limit",
