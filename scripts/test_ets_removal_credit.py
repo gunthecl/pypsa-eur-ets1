@@ -25,6 +25,7 @@ SPEC.loader.exec_module(cef)
 PERIODS = [2040, 2045]
 HOURS = 3
 N_DAC = 3
+LAST_MODEL = {}  # network of the last credit_by_period call, for inspection
 
 
 def toy_network() -> pypsa.Network:
@@ -56,9 +57,7 @@ def toy_network() -> pypsa.Network:
     }
 
     def fixed(name):
-        return pd.Series(
-            [flows[name][p] for p, _ in snapshots], index=snapshots
-        )
+        return pd.Series([flows[name][p] for p, _ in snapshots], index=snapshots)
 
     for i in range(N_DAC):  # several links: dense rows grow with the link count
         n.add(
@@ -96,7 +95,14 @@ def toy_network() -> pypsa.Network:
     for name in ["SMR CC", "co2 sequestered"]:
         pin(n, f"DE0 {name}", fixed(name))
     for bus in n.buses.index:
-        n.add("Generator", f"{bus} source", bus=bus, p_nom=1e3, p_min_pu=-1, marginal_cost=1)
+        n.add(
+            "Generator",
+            f"{bus} source",
+            bus=bus,
+            p_nom=1e3,
+            p_min_pu=-1,
+            marginal_cost=1,
+        )
     return n
 
 
@@ -106,8 +112,11 @@ def pin(n: pypsa.Network, link: str, flow: pd.Series) -> None:
     n.links_t.p_max_pu[link] = flow / 100
 
 
-def credit_by_period(monkeypatch, sparse: bool) -> tuple[dict, dict]:
+def credit_by_period(
+    monkeypatch, sparse: bool, periods: list[int] = PERIODS
+) -> tuple[dict, dict]:
     monkeypatch.setenv("ETS_CREDIT_REMOVALS", "1")
+    monkeypatch.setenv("ETS_CREDIT_REMOVALS_FROM_YEAR", str(periods[0]))
     if sparse:
         monkeypatch.setenv("ETS_SPARSE_EMISSIONS", "1")
     else:
@@ -118,11 +127,12 @@ def credit_by_period(monkeypatch, sparse: bool) -> tuple[dict, dict]:
         p: cef._removal_credit(
             n, n.snapshots[n.snapshots.get_level_values("period") == p], f"Credit-{p}"
         )
-        for p in PERIODS
+        for p in periods
     }
     # maximise the credits: each reaches its bound
     n.model.objective = n.model.objective - 1e3 * sum(credits.values())
     n.model.solve(solver_name="highs")
+    LAST_MODEL["n"] = n
     longest = {
         name: int((con.vars != -1).sum("_term").max())
         for name, con in n.model.constraints.items()
@@ -141,3 +151,15 @@ def test_sparse_credit_equals_dense(monkeypatch):
     # snapshot of the auxiliary rate (+ credit), whatever the number of links
     assert dense_rows["Credit-2040-removals"] == 1 + N_DAC * HOURS
     assert sparse_rows["Credit-2040-removals"] == 1 + HOURS
+
+
+def test_sparse_rates_only_in_credit_periods(monkeypatch):
+    # credit from 2045 only: the auxiliary rates exist for the 2045 snapshots,
+    # none for 2040 (they would only add rows and columns there)
+    credits, _ = credit_by_period(monkeypatch, sparse=True, periods=[2045])
+    assert credits == pytest.approx({2045: 66.0})
+    n = LAST_MODEL["n"]
+    for name in ["EtsRemovalRate", "Co2SequesteredRate", "FossilCaptureRate"]:
+        periods = n.model[name].indexes["snapshot"].get_level_values("period")
+        assert set(periods) == {2045}
+        assert len(periods) == HOURS

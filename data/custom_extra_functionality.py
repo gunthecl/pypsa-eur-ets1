@@ -299,6 +299,22 @@ def _co2_port_rate(n, snapshots, select, target_carrier, sign, scoped, horizon):
     return expr
 
 
+def _credit_snapshots(n):
+    """
+    Snapshots of the periods with a removal credit (all snapshots of a
+    single-period model): the per-snapshot rates of the credit are only
+    defined there.
+    """
+    snapshots = n.model["Link-p"].indexes["snapshot"]
+    if not isinstance(snapshots, pd.MultiIndex):
+        return snapshots
+    periods = snapshots.get_level_values("period")
+    active = [p for p in sorted(set(periods)) if _removal_credit_enabled(p)]
+    selected = snapshots[periods.isin(active)]
+    selected.name = snapshots.name
+    return selected
+
+
 def _co2_port_flows(
     n, snapshots, select, target_carrier, sign, scoped=False, horizon=None, rate_name=None
 ):
@@ -308,11 +324,10 @@ def _co2_port_flows(
     scoped: only the ETS-covered share (ets_scope).
 
     With ETS_SPARSE_EMISSIONS and a rate_name, the per-snapshot flow is an
-    auxiliary variable (created once, over all snapshots of the model), as for
-    EtsRate: the per-period sum then has one entry per snapshot instead of one
-    per link and snapshot. Rows with ~10^5-10^6 entries otherwise make Gurobi's
-    nested-dissection ordering run out of memory on the full perfect-foresight
-    model.
+    auxiliary variable, as for EtsRate: the per-period sum then has one entry
+    per snapshot instead of one per link and snapshot (up to ~7*10^5 entries
+    per row on the full perfect-foresight model). The variable is created once,
+    over the snapshots of the credit periods only (_credit_snapshots).
     """
     weighting = n.snapshot_weightings.generators.loc[snapshots]
     w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": snapshots})
@@ -320,13 +335,13 @@ def _co2_port_flows(
         expr = _co2_port_rate(n, snapshots, select, target_carrier, sign, scoped, horizon)
         return None if expr is None else (expr * w).sum()
     if rate_name not in n.model.variables:
-        all_snapshots = n.model["Link-p"].indexes["snapshot"]
+        credit_snapshots = _credit_snapshots(n)
         expr = _co2_port_rate(
-            n, all_snapshots, select, target_carrier, sign, scoped, horizon
+            n, credit_snapshots, select, target_carrier, sign, scoped, horizon
         )
         if expr is None:
             return None
-        rate = n.model.add_variables(coords=[all_snapshots], name=rate_name)
+        rate = n.model.add_variables(coords=[credit_snapshots], name=rate_name)
         n.model.add_constraints(rate - expr == 0, name=f"{rate_name}-definition")
     rate = n.model[rate_name].sel(snapshot=snapshots)
     return (rate * w).sum()
