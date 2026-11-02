@@ -272,18 +272,14 @@ def _removal_credit_enabled(period=None):
     return period is None or from_year is None or int(period) >= int(from_year)
 
 
-def _co2_port_flows(
-    n, snapshots, select, target_carrier, sign, scoped=False, horizon=None
-):
+def _co2_port_rate(n, snapshots, select, target_carrier, sign, scoped, horizon):
     """
-    sum(sign * Link-p * efficiency * weighting) over every link port that
+    Per-snapshot sum(sign * Link-p * efficiency) over every link port that
     ends at a bus of target_carrier, for links where select(links) is True;
-    scoped: only the ETS-covered share (ets_scope).
+    scoped: only the ETS-covered share (ets_scope). None if no port matches.
     """
-    weighting = n.snapshot_weightings.generators.loc[snapshots]
-    w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": snapshots})
     links = n.links[select(n.links)]
-    terms = []
+    expr = None
     for col in [c for c in links.columns if re.fullmatch(r"bus\d*", c) and c != "bus0"]:
         eff_col = "efficiency" if col == "bus1" else f"efficiency{col[3:]}"
         if eff_col not in links:
@@ -298,13 +294,42 @@ def _co2_port_flows(
         )
         if scoped:
             eff = eff * _scope_array(n, sel, p.indexes["snapshot"], horizon)
-        terms.append((p * eff * w).sum())
-    if not terms:
-        return None
-    expr = terms[0]
-    for t in terms[1:]:
-        expr = expr + t
+        term = (p * eff).sum(LINK_DIM)
+        expr = term if expr is None else expr + term
     return expr
+
+
+def _co2_port_flows(
+    n, snapshots, select, target_carrier, sign, scoped=False, horizon=None, rate_name=None
+):
+    """
+    sum(sign * Link-p * efficiency * weighting) over every link port that
+    ends at a bus of target_carrier, for links where select(links) is True;
+    scoped: only the ETS-covered share (ets_scope).
+
+    With ETS_SPARSE_EMISSIONS and a rate_name, the per-snapshot flow is an
+    auxiliary variable (created once, over all snapshots of the model), as for
+    EtsRate: the per-period sum then has one entry per snapshot instead of one
+    per link and snapshot. Rows with ~10^5-10^6 entries otherwise make Gurobi's
+    nested-dissection ordering run out of memory on the full perfect-foresight
+    model.
+    """
+    weighting = n.snapshot_weightings.generators.loc[snapshots]
+    w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": snapshots})
+    if rate_name is None or not _sparse_emissions_enabled():
+        expr = _co2_port_rate(n, snapshots, select, target_carrier, sign, scoped, horizon)
+        return None if expr is None else (expr * w).sum()
+    if rate_name not in n.model.variables:
+        all_snapshots = n.model["Link-p"].indexes["snapshot"]
+        expr = _co2_port_rate(
+            n, all_snapshots, select, target_carrier, sign, scoped, horizon
+        )
+        if expr is None:
+            return None
+        rate = n.model.add_variables(coords=[all_snapshots], name=rate_name)
+        n.model.add_constraints(rate - expr == 0, name=f"{rate_name}-definition")
+    rate = n.model[rate_name].sel(snapshot=snapshots)
+    return (rate * w).sum()
 
 
 def _is_removal(links):
@@ -333,14 +358,26 @@ def _removal_credit(n, snapshots, name, horizon=None):
     if name in n.model.variables:
         return n.model[name]
     removals = _co2_port_flows(
-        n, snapshots, _is_removal, "co2", -1, scoped=True, horizon=horizon
+        n,
+        snapshots,
+        _is_removal,
+        "co2",
+        -1,
+        scoped=True,
+        horizon=horizon,
+        rate_name="EtsRemovalRate",
     )
     if removals is None:
         return None
     seq_links = n.links.carrier == "co2 sequestered"
     sequestered = (
         _co2_port_flows(
-            n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
+            n,
+            snapshots,
+            lambda L: L.carrier == "co2 sequestered",
+            "co2 sequestered",
+            1,
+            rate_name="Co2SequesteredRate",
         )
         if seq_links.any()
         else None
@@ -351,6 +388,7 @@ def _removal_credit(n, snapshots, name, horizon=None):
         lambda L: ~_is_removal(L) & (L.carrier != "co2 sequestered"),
         "co2 stored",
         1,
+        rate_name="FossilCaptureRate",
     )
     credit = n.model.add_variables(lower=0, name=name)
     # tiny cost so only the credit actually needed is taken (otherwise any
