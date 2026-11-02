@@ -104,12 +104,14 @@ class PerfectRun:
         )
         self.horizons = horizons
         self.bar_order = args.bar_order
+        self.gurobi = dict(kv.split("=", 1) for kv in args.gurobi)
 
     def overlay(self, seed: Path, bar_conv_tol: float) -> Path:
         rr = self.rr
         options = {"BarConvTol": bar_conv_tol}
         if self.bar_order is not None:
             options["BarOrder"] = self.bar_order
+        options.update({k: gurobi_value(v) for k, v in self.gurobi.items()})
         extra = w.merge(
             rr.extra,
             {
@@ -248,6 +250,16 @@ def initial_supply(guess: str, horizons: list[int]) -> tuple[dict[int, float], s
         flush=True,
     )
     return {p: rolling_supply.get(p, cap[p]) for p in horizons}, "rollguess"
+
+
+def gurobi_value(value: str) -> int | float | str:
+    """Gurobi parameter value from the command line: int, float or string."""
+    for convert in (int, float):
+        try:
+            return convert(value)
+        except ValueError:
+            pass
+    return value
 
 
 def initial_tnac(guess: str, horizons: list[int]) -> float:
@@ -479,6 +491,13 @@ def main() -> None:
         default=None,
         help="Gurobi BarOrder (0: minimum degree, needs less memory than the "
         "default nested dissection for the full eur28 model)",
+    )
+    parser.add_argument(
+        "--gurobi",
+        action="append",
+        default=[],
+        metavar="PARAM=VALUE",
+        help="further Gurobi parameter (repeatable), e.g. BarIterLimit=0 for an ordering test",
     )
     parser.add_argument(
         "--seq-limit",

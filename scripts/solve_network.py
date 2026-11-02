@@ -1703,6 +1703,42 @@ def create_optimization_model(
     logger.info("Adding extra functionality (custom constraints)...")
     extra_functionality(n, n.snapshots, planning_horizons, snakemake=snakemake)
 
+    if path := os.environ.get("PYPSA_MODEL_STATS"):
+        write_model_stats(n.model, path)
+
+
+def write_model_stats(m, path: str) -> None:
+    """
+    Diagnostics for barrier ordering: per constraint group the number of rows,
+    nonzeros and the longest row; per variable group the longest column and
+    the number of columns with more than 200 nonzeros (dense for Gurobi).
+    """
+    n_vars = m._xCounter
+    col_nnz = np.zeros(n_vars, dtype=np.int64)
+    rows = []
+    for name, con in m.constraints.items():
+        labels = con.labels.values
+        coeffs = con.vars.values
+        valid = labels.reshape(-1) != -1
+        terms = coeffs.reshape(len(valid), -1)[valid]
+        nnz = (terms != -1).sum(axis=1)
+        used = terms[terms != -1]
+        col_nnz += np.bincount(used, minlength=n_vars)
+        rows.append(
+            ("con", name, int(valid.sum()), int(nnz.sum()), int(nnz.max(initial=0)), 0)
+        )
+    for name, var in m.variables.items():
+        labels = var.labels.values.reshape(-1)
+        labels = labels[labels != -1]
+        cn = col_nnz[labels]
+        rows.append(
+            ("var", name, len(labels), int(cn.sum()), int(cn.max(initial=0)), int((cn > 200).sum()))
+        )
+    pd.DataFrame(
+        rows, columns=["kind", "name", "count", "nnz", "max_per_item", "over_200"]
+    ).sort_values("max_per_item", ascending=False).to_csv(path, index=False)
+    logger.info(f"Model statistics written to {path}")
+
 
 def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
     """
