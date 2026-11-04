@@ -301,9 +301,25 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     - Sets e_cyclic_per_period=False for non-cyclic stores (CO2, biomass, etc.)
     - Sets e_initial_per_period=True for biomass, biogas, and co2 stored stores
 
+    Modifies n.storage_units attributes in-place:
+    - Sets cyclic_state_of_charge_per_period=True and cyclic_state_of_charge=False
+      for cyclic storage units (hydro reservoirs, PHS)
+
     This ensures proper storage behavior across investment periods in
     perfect foresight optimization.
     """
+    # Storage units (hydro reservoirs, PHS) cycle per investment period, like
+    # stores. Cycling over the whole horizon would shift water between periods
+    # and chain the state of charge through all periods (2060 back to the first).
+    su = n.storage_units
+    cyclic_i = su.index[su.cyclic_state_of_charge]
+    if not cyclic_i.empty:
+        su.loc[cyclic_i, "cyclic_state_of_charge_per_period"] = True
+        su.loc[cyclic_i, "cyclic_state_of_charge"] = False
+        logger.info(
+            f"Set {len(cyclic_i)} storage units to cycle per period instead of over entire horizon"
+        )
+
     if n.stores.empty:
         logger.debug("No stores in network, skipping store adjustments")
         return
@@ -322,10 +338,13 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     # - CO2: accumulates or depletes over planning horizon
     # - solid biomass/biogas: limited annual resource availability
     # - EV battery: daily charging patterns, not cyclic over long periods
+    # - non-sequestered HVC: accumulates over the horizon; listed explicitly
+    #   so the behaviour does not rely on the PyPSA default
     non_cyclic_carriers = [
         "co2",
         "co2 stored",
         "co2 sequestered",
+        "non-sequestered HVC",
         "solid biomass",
         "biogas",
         "EV battery",

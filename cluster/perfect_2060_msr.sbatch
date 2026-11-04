@@ -1,15 +1,17 @@
 #!/bin/bash
 # Perfect foresight 2025-2060 with TNAC/MSR iteration (cluster/run_perfect_msr_2060.py).
-# Each iteration is a full 8-period solve (~1.5-2 h); the driver stores its state
+# Each iteration is a full 8-period solve; the driver stores its state
 # after every iteration, so if the 24 h limit of QoS priority is reached, simply
 # submit again and it continues:   sbatch cluster/perfect_2060_msr.sbatch
 #
 # QoS priority allows 64 CPUs per user; memory counts as ~5.4 GB per CPU, so
 # more than ~340 GB would raise the job above 64 CPUs and keep it pending.
+# Threads: the memory of Gurobi's nested-dissection ordering grows with the thread
+# count; 32 threads peak at ~230 GB on full eur28 (plain model), 64 can exceed 320 GB.
 #SBATCH --job-name=pfmsr2060
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=64  # peak memory ~290 GB counts as ~54 CPUs anyway: no room for a parallel run
+#SBATCH --cpus-per-task=32  # 320 GB counts as ~59 CPUs anyway: no room for a parallel run
 #SBATCH --mem=320G
 #SBATCH --time=24:00:00
 #SBATCH --output=cluster/logs/%x-%j.out
@@ -35,10 +37,11 @@ echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
 CONFIGS="config/config.ets_eur28.yaml ${CONFIGS:-}"
 ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_bj_p25}"
 INITIAL="${INITIAL:-rolling:${ROLLING}/rolling_msr_summary.json}"
-# 2025 at a fixed price of 73 EUR/t as the rolling _p25 runs (TAG: further suffix);
-# BarOrder 0: the default nested-dissection ordering needs more than 320 GB on full eur28
+# 2025 at a fixed price of 73 EUR/t as the rolling _p25 runs (TAG: further suffix).
+# Default barrier ordering; --bar-order 0 (minimum degree) needs less memory but ~10x
+# the work per iteration.
 # shellcheck disable=SC2086
 pixi run python cluster/run_perfect_msr_2060.py --threads "${SLURM_CPUS_PER_TASK}" \
     --configfile ${CONFIGS} --initial-guess "${INITIAL}" \
-    --fixed-price-2025 73 --tag "_p25${TAG:-}" --bar-order 0 ${ARGS:-}
+    --fixed-price-2025 73 --tag "_p25${TAG:-}" ${ARGS:-}
 echo "end: $(date)"
