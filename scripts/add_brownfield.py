@@ -508,6 +508,52 @@ def adjust_renewable_capacity_limits(
     n.generators["p_nom_max"] = n.generators["p_nom_max"].clip(lower=0)
 
 
+def adjust_window_capacity_limits(
+    n: pypsa.Network,
+    horizon: int,
+    renewable_carriers: list[str],
+) -> None:
+    """
+    Reduce the capacity limits of a later rolling-window period by the committed fleet.
+
+    The first period of a window gets this from adjust_renewable_capacity_limits.
+    The land-use constraint counts extendable generators only, so without this a
+    later period could fill the node's potential again on top of the committed
+    fleet still active in that period.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        Merged multi-period network of the window, up to and including horizon
+    horizon : int
+        The later planning horizon whose limits are reduced
+    renewable_carriers : list[str]
+        Renewable carriers of the composed network
+
+    Notes
+    -----
+    Modifies the p_nom_max of the generators built in horizon in-place and clips
+    it to non-negative values.
+    """
+    gens = n.generators
+    for carrier in renewable_carriers:
+        fleet = gens[
+            (gens.carrier == carrier)
+            & ~gens.p_nom_extendable
+            & (gens.build_year + gens.lifetime > horizon)
+        ]
+        committed = fleet.p_nom.groupby(fleet.bus).sum()
+        new = gens.index[
+            (gens.carrier == carrier)
+            & gens.p_nom_extendable
+            & (gens.build_year == horizon)
+        ]
+        reduction = gens.loc[new, "bus"].map(committed).fillna(0.0)
+        gens.loc[new, "p_nom_max"] = (gens.loc[new, "p_nom_max"] - reduction).clip(
+            lower=0
+        )
+
+
 def main(
     n: pypsa.Network,
     n_previous: pypsa.Network,

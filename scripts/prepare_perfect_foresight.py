@@ -54,6 +54,29 @@ def extend_snapshot_multiindex(
     return combined
 
 
+def set_ended_loads_to_zero(
+    n: pypsa.Network, n_current: pypsa.Network, current_horizon: int
+) -> None:
+    """
+    A load absent from the current horizon has ended (e.g. land transport oil
+    once its share reaches 0); unlike an asset, it must not keep the level of
+    the previous period.
+    """
+    c = n.c["Load"]
+    ended = c.static.index.difference(n_current.c["Load"].static.index)
+    if ended.empty:
+        return
+    p_set = c.dynamic["p_set"]
+    dynamic = ended.intersection(p_set.columns)
+    static = ended.difference(dynamic)
+    p_set.loc[current_horizon, dynamic] = 0.0
+    expanded = pd.DataFrame(index=n.snapshots, columns=static, dtype=float)
+    expanded.loc[:] = c.static.loc[static, "p_set"].to_numpy()
+    expanded.loc[current_horizon] = 0.0
+    c.dynamic["p_set"] = pd.concat([p_set, expanded], axis=1)
+    logger.info(f"{len(ended)} loads ended by horizon {current_horizon}")
+
+
 def concatenate_network_with_previous(
     n_previous: pypsa.Network,
     n_current: pypsa.Network,
@@ -132,6 +155,8 @@ def concatenate_network_with_previous(
                 expanded.loc[:] = previous_values[to_densify].to_numpy()
                 expanded.loc[current_horizon] = current_values[to_densify].to_numpy()
                 c.dynamic[attr] = pd.concat([c.dynamic[attr], expanded], axis=1)
+
+    set_ended_loads_to_zero(n, n_current, current_horizon)
 
     n.meta = {**n_previous.meta, **n_current.meta}
 

@@ -17,7 +17,10 @@ from scripts._helpers import (
     sanitize_custom_columns,
     set_scenario_config,
 )
-from scripts.add_brownfield import adjust_renewable_capacity_limits
+from scripts.add_brownfield import (
+    adjust_renewable_capacity_limits,
+    adjust_window_capacity_limits,
+)
 from scripts.add_brownfield import main as apply_brownfield
 from scripts.add_electricity import main as add_electricity_components
 from scripts.add_electricity import (
@@ -35,6 +38,7 @@ from scripts.prepare_network import (
 from scripts.prepare_network import main as prepare_network_for_solving
 from scripts.prepare_perfect_foresight import apply_phase_outs
 from scripts.prepare_perfect_foresight import main as prepare_perfect_foresight
+from scripts.prepare_sector_network import cluster_heat_buses
 from scripts.prepare_sector_network import (
     main as add_sector_components,
 )
@@ -104,6 +108,9 @@ if __name__ == "__main__":
             adjust_renewable_capacity_limits(
                 n, str(current_horizon), renewable_carriers
             )
+    elif window_brownfield and sector_mode and params.sector["cluster_heat_buses"]:
+        # add_sector_components leaves this to add_existing_capacities, skipped here
+        cluster_heat_buses(n)
 
     prepare_network_for_solving(n, inputs, params, costs, nyears)
 
@@ -138,6 +145,10 @@ if __name__ == "__main__":
     if foresight == "perfect":
         n = prepare_perfect_foresight(n, n_previous, params, current_horizon)
         apply_phase_outs(n, phase_outs, horizons)
+        if not is_first_horizon and config.get("ets_window", {}).get(
+            "brownfield_network"
+        ):
+            adjust_window_capacity_limits(n, current_horizon, renewable_carriers)
 
     apply_co2_budget_constraints(
         n, inputs=inputs, params=params, nyears=nyears, current_horizon=current_horizon
