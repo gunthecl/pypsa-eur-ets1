@@ -1093,6 +1093,7 @@ rule build_industry_sector_ratios_intermediate:
 rule build_industrial_production_per_country:
     input:
         ch_industrial_production="data/ch_industrial_production_per_subsector.csv",
+        gb_industrial_energy="data/gb_industry_final_energy_dukes.csv",
         ammonia_production=resources("ammonia_production.csv"),
         eurostat=resources("eurostat_energy_balances.csv"),
         jrc=rules.retrieve_jrc_idees.output["directory"],

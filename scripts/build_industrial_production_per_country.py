@@ -9,7 +9,7 @@ Description
 
 The industrial production is taken from the `JRC-IDEES <https://joint-research-centre.ec.europa.eu/potencia-policy-oriented-tool-energy-and-climate-change-impact-assessment/jrc-idees_en)>`.
 This dataset provides detailed information about the consumption of energy for various processes.
-If the country is not part of the EU28, the energy consumption in the industrial sectors is taken from the `Eurostat <https://ec.europa.eu/eurostat/de/data/database>` dataset. The industrial production is calculated for the year specified in the `config["industry"]["reference_year"]`.
+If the country is not part of the EU28, the energy consumption in the industrial sectors is taken from the `Eurostat <https://ec.europa.eu/eurostat/de/data/database>` dataset. The industrial production is calculated for the year specified in the `config["industry"]["reference_year"]`. Eurostat reports the United Kingdom only until 2019; for later years, GB's 2019 values are scaled per sector by the growth in the UK energy statistics (DUKES table 1.1, `data/gb_industry_final_energy_dukes.csv`).
 
 The ammonia production is provided by the rule `build_ammonia_production <https://pypsa-eur.readthedocs.io/en/latest/sector/#rule-build_ammonia_production>`. Since Switzerland is not part of the EU28 nor reported by eurostat, the energy consumption in the industrial sectors is taken from the `BFE <https://pubdb.bfe.admin.ch/de/publication/download/11817> dataset.
 After the industrial production is calculated, the basic chemicals are separated into ammonia, chlorine, methanol and HVC. The production of these chemicals is assumed to be proportional to the production of basic chemicals without ammonia.
@@ -164,6 +164,55 @@ ch_mapping = {
 }
 
 
+# Eurostat stops reporting UK energy balances after 2019. Later years scale GB's
+# 2019 Eurostat values per sector by the growth of the matching DUKES sectors.
+gb_eurostat_last_year = 2019
+
+dukes_sectors = {
+    "Iron and steel": ["Iron and steel"],
+    "Chemical industry": ["Chemicals"],
+    "Non Ferrous Metals": ["Non-ferrous metals"],
+    "Non-metallic mineral products": ["Mineral products"],
+    "Transport equipment": ["Vehicles"],
+    "Machinery equipment": ["Mechanical engineering etc", "Electrical engineering etc"],
+    "Food, beverages and tobacco": ["Food, beverages etc"],
+    "Pulp, paper and printing": ["Paper, printing etc"],
+    "Wood and wood products": ["Other manufacturing etc", "Unclassified"],
+    "Textiles and leather": ["Textiles, leather etc"],
+    "Other industrial sectors": ["Other manufacturing etc", "Unclassified"],
+}
+
+
+def eurostat_industry_energy(eurostat, country, year):
+    """Industrial final energy per sector in ktoe from the Eurostat balances."""
+    return (
+        eurostat.query(
+            "year == @year and country == @country and "
+            "siec == 'TOTAL' and nrg_bal in @eb_sectors.keys()"
+        )
+        .set_index("nrg_bal")
+        .value.rename(eb_sectors)
+        .div(ktoe_to_twh)
+    )
+
+
+def gb_industry_energy(eurostat, year, fn):
+    """GB industrial final energy per sector in ktoe for years after 2019."""
+    dukes = pd.read_csv(fn, index_col=0, comment="#")
+    dukes_year = min(year, int(dukes.columns[-1]))
+    if dukes_year != year:
+        logger.info(f"Using DUKES {dukes_year} for GB industry in {year}.")
+    base = eurostat_industry_energy(eurostat, "GB", gb_eurostat_last_year)
+    growth = pd.Series(
+        {
+            sector: dukes.loc[rows, str(dukes_year)].sum()
+            / dukes.loc[rows, str(gb_eurostat_last_year)].sum()
+            for sector, rows in dukes_sectors.items()
+        }
+    )
+    return base * growth.reindex(base.index)
+
+
 def find_physical_output(df):
     start = np.where(df.index.str.contains("Physical output", na=False))[0][0]
     empty_row = np.where(df.index.isnull())[0]
@@ -180,17 +229,13 @@ def get_energy_ratio(country, eurostat, jrc_dir, year, snakemake):
         e_country = e_country.rename(index=ch_mapping).groupby(level=0).sum()
         e_country = e_country[str(year)]
         e_country *= tj_to_ktoe
+    elif country == "GB" and year > gb_eurostat_last_year:
+        e_country = gb_industry_energy(
+            eurostat, year, snakemake.input.gb_industrial_energy
+        )
     else:
         # estimate physical output, energy consumption in the sector and country
-        e_country = (
-            eurostat.query(
-                "year == @year and country == @country and "
-                "siec == 'TOTAL' and nrg_bal in @eb_sectors.keys()"
-            )
-            .set_index("nrg_bal")
-            .value.rename(eb_sectors)
-            .div(ktoe_to_twh)
-        )
+        e_country = eurostat_industry_energy(eurostat, country, year)
 
     root = Path(jrc_dir, "EU27")
     fn = next(
