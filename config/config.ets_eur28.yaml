@@ -9,7 +9,7 @@
 # data/custom_extra_functionality.py).
 
 run:
-  name: ets_eur28
+  name: new_version
 
 foresight: myopic
 planning_horizons: [2025, 2030, 2035, 2040, 2045, 2050, 2055, 2060]

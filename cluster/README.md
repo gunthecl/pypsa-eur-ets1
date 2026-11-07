@@ -12,8 +12,8 @@ Market Stability Reserve (scripts/msr_simulation.py):
 The setup is `config/config.ets_eur28.yaml`: 28 countries (EU27 without CY/MT, plus GB,
 NO, CH), one node per country, 730 time segments, TYNDP 2026 commodity prices. Further
 config files go in `CONFIGS` (e.g. `--export=ALL,CONFIGS=config/my_overlay.yaml`). The
-drivers build the shared resources (`resources/ets_eur28/`), the grid path and the
-myopic 2025 seed (`results/ets_eur28_seed2025/`) themselves on the first run; each run
+drivers build the shared resources (`resources/new_version/`), the grid path and the
+myopic 2025 seed (`results/new_version_seed2025/`) themselves on the first run; each run
 keeps its own composed networks. Gurobi barrier without crossover. All drivers store
 their progress, so a job that hits the 24 h limit continues where it stopped when
 submitted again.
@@ -45,7 +45,7 @@ laptop has (e.g. manual downloads, `data/costs/archive/v0.15.0/costs_20{55,60}.c
 then check on a login node that nothing is left to download:
 
 ```bash
-pixi run snakemake --configfile config/config.ets_eur28.yaml -n --quiet rules     results/ets_eur28/networks/solved_2060.nc      # no retrieve_* jobs may remain
+pixi run snakemake --configfile config/config.ets_eur28.yaml -n --quiet rules     results/new_version/networks/solved_2060.nc      # no retrieve_* jobs may remain
 ```
 
 Missing downloads can be run on the login node (`--until retrieve_<name>`).
