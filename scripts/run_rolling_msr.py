@@ -98,7 +98,7 @@ CREDIT_TAG = "_cr50to100"
 # stylised ETS cap of the myopic seed solve of the first period (model Mt/yr)
 SEED_CAP_MT = 1000.0
 SEED_MARGIN = 0.01
-# power and heat additions of the seed (2026-27) at most this share of the
+# power additions of the seed (2026-27) at most this share of the
 # existing capacity per country and technology
 SEED_BUILD_CAP = 0.25
 

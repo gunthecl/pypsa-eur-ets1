@@ -28,7 +28,7 @@ Each block is switched on by an environment variable set by the drivers
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
                         (GRID_PATH_IDLE_FIX: inactive projects kept at 0)
     FIRST_HORIZON_BUILD_CAP
-                        BuildCap-<component>-<country>-<carrier>: power and heat
+                        BuildCap-<component>-<country>-<carrier>: power
                         capacity built in a single-period solve (the 2025 seed) at
                         most this fraction of the existing capacity
 
@@ -640,8 +640,9 @@ def _add_grid_path(n, snakemake):
     )
 
 
-# power and heat technologies whose additions FIRST_HORIZON_BUILD_CAP limits;
-# batteries and electrolysers stay uncapped (hardly any existing fleet to scale)
+# power technologies whose additions FIRST_HORIZON_BUILD_CAP limits; heat
+# technologies and CHPs, batteries and electrolysers stay uncapped (no or
+# incomplete existing fleet: a per-carrier cap of 0 made heat infeasible)
 BUILD_CAP_GENERATORS = {
     "onwind",
     "offwind-ac",
@@ -652,16 +653,13 @@ BUILD_CAP_GENERATORS = {
     "solar-hsat",
     "ror",
 }
-BUILD_CAP_LINKS = (
-    r"^(CCGT|OCGT|coal|lignite|oil|nuclear)$"
-    r"|CHP|heat pump|boiler|resistive heater"
-)
+BUILD_CAP_LINKS = r"^(CCGT|OCGT|coal|lignite|oil|nuclear)$"
 
 
 def _add_first_horizon_build_cap(n, horizon):
     """
     BuildCap-<component>-<country>-<carrier>: in a single-period solve (the
-    2025 seed, whose period stands for 2026-27), the power and heat capacity
+    2025 seed, whose period stands for 2026-27), the power capacity
     built in that horizon is at most FIRST_HORIZON_BUILD_CAP times the existing
     capacity of the same country and carrier, on top of the p_nom_min the
     base-year assets carry from the latest additions (counted as existing too).
