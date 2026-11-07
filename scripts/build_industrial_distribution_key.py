@@ -357,7 +357,6 @@ def build_nodal_distribution_key(
                 "construction",
                 "operating",
                 "operating pre-retirement",
-                "retired",
             ]
             # Filter facilities based on:
             # - Their status being in the valid status list
@@ -373,38 +372,22 @@ def build_nodal_distribution_key(
             ].dropna()
 
         elif process == "DRI + EAF":
-            # Define a list of valid statuses for the Direct Reduced Iron (DRI) + EAF process
+            # Existing direct reduced iron (sponge iron) capacity in kt iron per
+            # year: operating plants and plants under construction. Announced
+            # projects are left to the model as new builds.
             status_list = [
                 "construction",
                 "operating",
                 "operating pre-retirement",
-                "retired",
-                "announced",
             ]
-            # Define the columns relevant to DRI + EAF capacity calculations
-            sel = [
-                "Nominal BOF steel capacity (ttpa)",  # Basic Oxygen Furnace capacity
-                "Nominal OHF steel capacity (ttpa)",  # Open Hearth Furnace capacity
-                "Nominal iron capacity (ttpa)",  # Iron capacity
-            ]
-            # Filter conditions:
-            # 1. The status is in the valid status list
-            status_filter = facilities["Capacity operating status"].isin(status_list)
-            # 2. The retirement date is either unspecified (NaN) or after 2030
-            retirement_filter = facilities["Retired Date"].isna() | facilities[
-                "Retired Date"
-            ].gt(2030)
-            # 3. The start date is either unspecified (and status is not "announced") or before/equal to 2030
-            start_filter = (
-                facilities["Start date"].isna()
-                & ~facilities["Capacity operating status"].eq("announced")
-            ) | facilities["Start date"].le(2030)
-            # Filter the facilities using the above conditions, sum relevant columns row-wise, and drop NaN values
-            capacities = (
-                facilities.loc[status_filter & retirement_filter & start_filter, sel]
-                .sum(axis=1)
-                .dropna()
-            )
+            capacities = facilities.loc[
+                facilities["Capacity operating status"].isin(status_list)
+                & (
+                    facilities["Retired Date"].isna()
+                    | facilities["Retired Date"].gt(2025)
+                ),
+                "Nominal DRI capacity (ttpa)",
+            ].dropna()
 
         elif process == "Integrated steelworks":
             # Define a list of valid statuses for Integrated steelworks
@@ -412,7 +395,6 @@ def build_nodal_distribution_key(
                 "construction",
                 "operating",
                 "operating pre-retirement",
-                "retired",
             ]
             # Define the columns relevant to Integrated steelworks capacity calculations
             sel = [

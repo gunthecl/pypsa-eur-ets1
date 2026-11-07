@@ -402,9 +402,16 @@ def add_power_capacities_installed_before_baseyear(
 
             # this is for the year 2020
             if not already_build.empty:
-                n.links.loc[already_build, "p_nom_min"] = capacity.loc[
-                    already_build.str.replace(name_suffix, "")
-                ].values
+                # p_nom is on bus0 (fuel input): MW_el / efficiency, as for new_build
+                key = (
+                    "central solid biomass CHP"
+                    if generator == "urban central solid biomass CHP"
+                    else generator
+                )
+                n.links.loc[already_build, "p_nom_min"] = (
+                    capacity.loc[already_build.str.replace(name_suffix, "")].values
+                    / costs.at[key, "efficiency"]
+                )
 
             if not new_build.empty:
                 new_capacity = capacity.loc[new_build.str.replace(name_suffix, "")]
@@ -797,46 +804,36 @@ def add_heating_capacities_installed_before_baseyear(
             )
 
 
-def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, nhours):
-    # Steel capacities in Europe in kton of steel products per year
+def add_steel_industry_existing(
+    n, inputs, costs, options, spatial, pop_layout, nhours, baseyear
+):
+    # Steel capacities in Europe in kton per year: EAF and BOF in steel, DRI in
+    # sponge iron (operating and under construction, Global Steel Plant Tracker)
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     capacities = capacities[["EAF", "DRI + EAF", "Integrated steelworks"]]
     start_dates = pd.read_csv(inputs.endoindustry_start_dates, index_col=0)
-    start_dates = start_dates[["EAF", "DRI + EAF", "Integrated steelworks"]]
     keys = pd.read_csv(inputs.industrial_distribution_key, index_col=0)
 
-    capacities_bof = capacities["Integrated steelworks"]
-    capacities_eaf = capacities["EAF"] + capacities["DRI + EAF"]
-    capacities_bof.index = capacities.index
-    capacities_eaf.index = capacities.index
-
-    capacities_bof = capacities_bof * keys["Integrated steelworks"]
-
-    capacities_eaf = capacities_eaf * keys["EAF"]
-    start_dates_eaf = pd.Series(
-        np.maximum(start_dates["EAF"], start_dates["DRI + EAF"])
-    )
-    # start_dates_eaf = round((start_dates["EAF"] * capacities["EAF"] + start_dates["DRI + EAF"] * capacities["DRI + EAF"])/ capacities_eaf)
-    start_dates_bof = round(start_dates["Integrated steelworks"])
+    capacities_bof = capacities["Integrated steelworks"] * keys["Integrated steelworks"]
+    capacities_eaf = capacities["EAF"] * keys["EAF"]
+    capacities_dri = capacities["DRI + EAF"] * keys["DRI + EAF"]
 
     # Average age of assets in Iron and steel in Europe: 21-28 years, so I assume they are starting in 2000 in case https://www.energimyndigheten.se/4a9556/globalassets/energieffektivisering_/jag-ar-saljare-eller-tillverkare/dokument/produkter-med-krav/ugnar-industriella-och-laboratorie/annex-b_lifetime_energy.pdf
-    start_dates_eaf = start_dates_eaf.where(
-        (start_dates_eaf >= 1000) & np.isfinite(start_dates_eaf), 2000
-    )
-    start_dates_bof = start_dates_bof.where(
-        (start_dates_bof >= 1000) & np.isfinite(start_dates_bof), 2000
+    start_dates_dri = (
+        start_dates["DRI + EAF"]
+        .where(
+            (start_dates["DRI + EAF"] >= 1000) & np.isfinite(start_dates["DRI + EAF"]),
+            2000,
+        )
+        .round()
     )
 
     nodes = pop_layout.index
-    p_nom_bof = pd.DataFrame(index=nodes, columns=(["value"]))
-    p_nom_eaf = pd.DataFrame(index=nodes, columns=(["value"]))
 
-    p_nom_bof = (
-        capacities_bof * 1e3 / nhours
-    )  # get the hourly production capacity in t/h
-    p_nom_eaf = (
-        capacities_eaf * 1e3 / nhours
-    )  # get the hourly production capacity in t/h
+    # hourly production capacities in t/h
+    p_nom_bof = capacities_bof * 1e3 / nhours
+    p_nom_eaf = capacities_eaf * 1e3 / nhours
+    p_nom_dri = capacities_dri * 1e3 / nhours
 
     # PARAMETERS
     nyears = n.snapshot_weightings.generators.sum() / 8760.0
@@ -844,11 +841,9 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
         options, nyears
     )
 
-    # check if existing capacity is bigger than demand
+    # check if existing steel capacity (t/h) is bigger than demand
     steel_load = n.loads[n.loads.carrier == "steel"].p_set.sum()
-    installed_cap = (
-        p_nom_eaf.sum() / eaf_ng["iron input"] + p_nom_bof.sum() / bof["iron input"]
-    )  # times 1/efficiency
+    installed_cap = p_nom_eaf.sum() + p_nom_bof.sum()
     if installed_cap > steel_load:
         logger.info(
             f"Scaling down BOF and EAF capacity by factor {installed_cap / steel_load} to avoid numerical issues due to low steel demand."
@@ -857,30 +852,34 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
     else:
         cap_decrease = 1
 
-    n.add(
-        "Link",
-        nodes,
-        suffix=" BF-BOF-2020",
-        bus0=spatial.iron.nodes,
-        bus1=spatial.steel.nodes,
-        bus2=spatial.coal.nodes,
-        bus3=nodes,
-        bus4=spatial.co2.bof,
-        carrier="BF-BOF",
-        p_nom=p_nom_bof / cap_decrease * bof["iron input"],
-        p_nom_extendable=False,
-        p_min_pu=min_part_load_steel,
-        capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
-        / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
-        # marginal_cost=-0.1,#opex_bof,
-        efficiency=1 / bof["iron input"],
-        efficiency2=-bof["coal input"] / bof["iron input"],  # MWhth coal per kt iron
-        efficiency3=-bof["elec input"]
-        / bof["iron input"],  # MWh electricity per kt iron
-        efficiency4=bof["emission factor"] / bof["iron input"],  # t CO2 per kt iron
-        lifetime=costs.at["blast furnace-basic oxygen furnace", "economic_lifetime"],
-        build_year=start_dates_bof,
-    )
+    # Existing blast furnaces retire evenly over 2030-2040, standing in for the
+    # relining decisions: half leaves after the 2030 period, half after 2035.
+    for suffix, end_year in [(" BF-BOF-2020", 2035), (" BF-BOF-2021", 2040)]:
+        n.add(
+            "Link",
+            nodes,
+            suffix=suffix,
+            bus0=spatial.iron.nodes,
+            bus1=spatial.steel.nodes,
+            bus2=spatial.coal.nodes,
+            bus3=nodes,
+            bus4=spatial.co2.bof,
+            carrier="BF-BOF",
+            p_nom=0.5 * p_nom_bof / cap_decrease * bof["iron input"],
+            p_nom_extendable=False,
+            p_min_pu=min_part_load_steel,
+            capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
+            / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
+            efficiency=1 / bof["iron input"],
+            efficiency2=-bof["coal input"]
+            / bof["iron input"],  # MWhth coal per kt iron
+            efficiency3=-bof["elec input"]
+            / bof["iron input"],  # MWh electricity per kt iron
+            efficiency4=bof["emission factor"]
+            / bof["iron input"],  # t CO2 per kt iron
+            lifetime=end_year - baseyear,
+            build_year=baseyear,
+        )
 
     electricity_input = costs.at[
         "natural gas direct iron reduction furnace", "electricity-input"
@@ -898,8 +897,7 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
         suffix=" DRI-2020",
         carrier="DRI",
         p_nom_extendable=False,
-        p_nom=1e7,
-        # p_min_pu=min_part_load_steel,
+        p_nom=p_nom_dri * eaf_ng["iron input"],
         capital_cost=costs.at[
             "natural gas direct iron reduction furnace", "capital_cost"
         ]
@@ -914,7 +912,7 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
         lifetime=costs.at[
             "natural gas direct iron reduction furnace", "economic_lifetime"
         ],
-        build_year=start_dates_eaf,
+        build_year=start_dates_dri,
     )
 
     electricity_input = costs.at["electric arc furnace", "electricity-input"]
@@ -927,17 +925,18 @@ def add_steel_industry_existing(n, inputs, costs, options, spatial, pop_layout, 
         capital_cost=costs.at["electric arc furnace", "capital_cost"]
         / electricity_input,
         p_nom_extendable=False,
-        # p_min_pu=min_part_load_steel,
-        p_nom=p_nom_eaf
-        / cap_decrease
-        * eaf_ng["iron input"],  # fake capacity, the bottleneck is DRI
+        # electricity input in MW: steel t/h times MWh per t steel
+        p_nom=p_nom_eaf / cap_decrease * electricity_input,
         bus0=nodes,
         bus1=spatial.steel.nodes,
         bus2="EU HBI",
         efficiency=1 / electricity_input,
         efficiency2=-costs.at["electric arc furnace", "hbi-input"] / electricity_input,
-        lifetime=costs.at["electric arc furnace", "economic_lifetime"],
-        build_year=start_dates_eaf,
+        # Existing EAFs are relined rather than retired: they stay for a full
+        # technical lifetime from the base year (with the start dates and the
+        # 20-year economic lifetime most were gone after the first period).
+        lifetime=costs.at["electric arc furnace", "lifetime"],
+        build_year=baseyear,
     )
 
 
@@ -1150,17 +1149,14 @@ def add_chemicals_industry_existing(
             (start_dates_hvc >= 1000) & np.isfinite(start_dates_hvc), 2000
         )
 
-        # I probably do not need this part
-        p_nom_hvc = pd.DataFrame(index=nodes, columns=(["value"]))
-
         p_nom_hvc = (
             capacities_hvc * 1e3 / nhours
         )  # get the hourly production capacity in t HVC/h
         naphtha_to_hvc = 2.31 * 12.47  # t oil / t HVC * MWh/t oil = MWh oil / t HVC
 
-        # check if existing capacity is bigger than demand
+        # check if existing capacity (t HVC/h) is bigger than demand (t HVC/h)
         hvc_load = n.loads[n.loads.carrier == "HVC"].p_set.sum()
-        installed_cap = p_nom_hvc.sum() / naphtha_to_hvc  # times 1/efficiency
+        installed_cap = p_nom_hvc.sum()
         if installed_cap > hvc_load:
             logger.info(
                 f"Scaling down HVC capacity by factor {installed_cap / hvc_load} to avoid numerical issues due to low HVC demand."
@@ -1188,7 +1184,8 @@ def add_chemicals_industry_existing(
             carrier="naphtha steam cracker",
             p_nom_extendable=False,
             p_min_pu=min_part_load_hvc,
-            p_nom=p_nom_hvc / cap_decrease,
+            # oil input in MW: t HVC/h times MWh oil per t HVC
+            p_nom=p_nom_hvc / cap_decrease * naphtha_to_hvc,
             # capital_cost=2050 * 1e3 * 0.8865 / naphtha_to_hvc,  # €/kt HVC
             efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
             efficiency2=21 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
@@ -1266,7 +1263,7 @@ def main(
         pop_layout = pd.read_csv(inputs.clustered_pop_layout, index_col=0)
         nhours = n.snapshot_weightings.generators.sum()
         industry_args = (n, inputs, costs, options, spatial, pop_layout, nhours)
-        add_steel_industry_existing(*industry_args)
+        add_steel_industry_existing(*industry_args, baseyear)
         add_cement_industry_existing(*industry_args)
         if options["endo_industry"].get("endo_chemicals"):
             add_chemicals_industry_existing(*industry_args, params.industry)

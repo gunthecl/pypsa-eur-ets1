@@ -5348,7 +5348,8 @@ def add_steel_industry(
     nhours = n.snapshot_weightings.generators.sum()
     nyears = nhours / 8760
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
-    capacities = capacities[["EAF", "DRI + EAF", "Integrated steelworks"]]
+    # steel-making capacity only; DRI capacity ("DRI + EAF") is sponge iron
+    capacities = capacities[["EAF", "Integrated steelworks"]]
     keys = pd.read_csv(inputs.industrial_distribution_key, index_col=0)
 
     scenario = options["endo_industry"]["policy_scenario"]
