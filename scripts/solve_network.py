@@ -1829,6 +1829,20 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             config["non_ets_price_eur_per_t_by_year"] = non_ets
             logger.info(f"Non-ETS cap shadow prices (EUR/t): {non_ets}")
 
+    # Cap outside the ETS countries (OutsideEtsCap-{period}, OUTSIDE_ETS_CAP_MT)
+    if optimal and n.model is not None:
+        outside = {
+            c.removeprefix("OutsideEtsCap-"): -float(n.model.dual[c].values)
+            / n.investment_period_weightings.objective[
+                int(c.removeprefix("OutsideEtsCap-"))
+            ]
+            for c in n.model.constraints
+            if c.startswith("OutsideEtsCap-")
+        }
+        if outside:
+            config["outside_ets_price_eur_per_t_by_year"] = outside
+            logger.info(f"Outside-ETS cap shadow prices (EUR/t): {outside}")
+
     # Banking with explicit bank variables (TnacBalance-{period}, see
     # data/custom_extra_functionality.py). One more allowance per year in
     # period p raises that period's balance rhs by years_p; the dual of that

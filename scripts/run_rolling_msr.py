@@ -98,6 +98,9 @@ CREDIT_TAG = "_cr50to100"
 # stylised ETS cap of the myopic seed solve of the first period (model Mt/yr)
 SEED_CAP_MT = 1000.0
 SEED_MARGIN = 0.01
+# power and heat additions of the seed (2026-27) at most this share of the
+# existing capacity per country and technology
+SEED_BUILD_CAP = 0.25
 
 # _cr<N>: credit cap
 # _cov: ETS coverage revision (process emissions + steam cracker process share in
@@ -617,6 +620,7 @@ class RollingRun:
         )
         env = self.common_env()
         env["ETS_CAP_MT"] = str(SEED_CAP_MT)
+        env["FIRST_HORIZON_BUILD_CAP"] = str(SEED_BUILD_CAP)
         self.snakemake(overlay, solved, env, rebuild=False)
         emissions_json = solved.parent.parent / f"emissions_{y0}.json"
         if not emissions_json.exists():

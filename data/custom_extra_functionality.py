@@ -21,10 +21,16 @@ Each block is switched on by an environment variable set by the drivers
                         periods, supply per period given, bank >= 0
     ETS_FIXED_PRICE     fixed allowance price for periods outside the bank
     NON_ETS_CAP_MT      NonEtsCap-<period>: cap on all non-ETS emissions
+    OUTSIDE_ETS_CAP_MT  OutsideEtsCap-<period>: cap on the emissions of the
+                        ETS-covered carriers outside the ETS countries
     ETS_CREDIT_REMOVALS removals (DAC, BECCS) credited against the ETS, from
                         ETS_CREDIT_REMOVALS_FROM_YEAR, at most ETS_CREDIT_MAX_MT
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
                         (GRID_PATH_IDLE_FIX: inactive projects kept at 0)
+    FIRST_HORIZON_BUILD_CAP
+                        BuildCap-<component>-<country>-<carrier>: power and heat
+                        capacity built in a single-period solve (the 2025 seed) at
+                        most this fraction of the existing capacity
 
 Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
@@ -270,6 +276,48 @@ def _removal_credit_enabled(period=None):
         return False
     from_year = os.environ.get("ETS_CREDIT_REMOVALS_FROM_YEAR")
     return period is None or from_year is None or int(period) >= int(from_year)
+
+
+def _outside_ets_rate_variable(n):
+    """
+    One variable per snapshot holding the emissions of the ETS-covered carriers
+    outside the ETS: 1 - ets_scope, so links in other countries and the
+    remaining share of EU-level links. Same form as _emission_rate_variable.
+    """
+    name = "OutsideEtsRate"
+    if name in n.model.variables:
+        return n.model[name]
+    terms = []
+    for carrier, (bus_col, eff_col) in ETS_CO2_PORTS.items():
+        links = n.links[n.links.carrier == carrier]
+        links = links[links[bus_col].map(n.buses.carrier) == "co2"]
+        if links.empty:
+            continue
+        p = n.model["Link-p"].sel({LINK_DIM: links.index})
+        outside = 1 - _scope_array(n, links, p.indexes["snapshot"])
+        keep = links.index[(outside > 0).any("snapshot").values]
+        if keep.empty:
+            continue
+        eff = xr.DataArray(
+            port_efficiency(links.loc[keep], eff_col).values,
+            dims=LINK_DIM,
+            coords={LINK_DIM: keep},
+        )
+        terms.append(
+            (p.sel({LINK_DIM: keep}) * (eff * outside.sel({LINK_DIM: keep}))).sum(
+                LINK_DIM
+            )
+        )
+    if not terms:
+        return None
+    expr = terms[0]
+    for t in terms[1:]:
+        expr = expr + t
+    rate = n.model.add_variables(
+        coords=[n.model["Link-p"].indexes["snapshot"]], name=name
+    )
+    n.model.add_constraints(rate - expr == 0, name=f"{name}-definition")
+    return rate
 
 
 def _co2_port_rate(n, snapshots, select, target_carrier, sign, scoped, horizon):
@@ -592,6 +640,71 @@ def _add_grid_path(n, snakemake):
     )
 
 
+# power and heat technologies whose additions FIRST_HORIZON_BUILD_CAP limits;
+# batteries and electrolysers stay uncapped (hardly any existing fleet to scale)
+BUILD_CAP_GENERATORS = {
+    "onwind",
+    "offwind-ac",
+    "offwind-dc",
+    "offwind-float",
+    "solar",
+    "solar rooftop",
+    "solar-hsat",
+    "ror",
+}
+BUILD_CAP_LINKS = (
+    r"^(CCGT|OCGT|coal|lignite|oil|nuclear)$"
+    r"|CHP|heat pump|boiler|resistive heater"
+)
+
+
+def _add_first_horizon_build_cap(n, horizon):
+    """
+    BuildCap-<component>-<country>-<carrier>: in a single-period solve (the
+    2025 seed, whose period stands for 2026-27), the power and heat capacity
+    built in that horizon is at most FIRST_HORIZON_BUILD_CAP times the existing
+    capacity of the same country and carrier, on top of the p_nom_min the
+    base-year assets carry from the latest additions (counted as existing too).
+    Links count on bus0, like their p_nom. A technology without an existing fleet in a country cannot be built
+    there in that period.
+    """
+    fraction = os.environ.get("FIRST_HORIZON_BUILD_CAP")
+    if fraction is None or horizon is None or not n.investment_periods.empty:
+        return
+    fraction = float(fraction)
+    node_country = n.buses.location.map(n.buses.country.replace("", pd.NA))
+    gens = n.generators[n.generators.carrier.isin(BUILD_CAP_GENERATORS)]
+    links = n.links[n.links.carrier.str.contains(BUILD_CAP_LINKS)]
+    added = 0
+    for component, df, country in [
+        ("Generator", gens, gens.bus.map(node_country)),
+        ("Link", links, link_countries(n, links)),
+    ]:
+        new = df.p_nom_extendable & (df.build_year == horizon)
+        # existing fleet: fixed assets plus the p_nom_min of the extendable
+        # base-year assets, which hold the additions of the last grouping bin
+        # (e.g. 2021-24; add_existing_baseyear sets them as p_nom_min there)
+        existing_mw = df.p_nom.where(~df.p_nom_extendable, 0.0) + df.p_nom_min.where(
+            new, 0.0
+        )
+        existing_cap = existing_mw.groupby([country, df.carrier]).sum()
+        p_nom = n.model[f"{component}-p_nom"]
+        groups = df[new].groupby([country[new], df.carrier[new]]).groups
+        for (ct, carrier), idx in groups.items():
+            idx = list(idx)
+            rhs = df.p_nom_min[idx].sum() + fraction * float(
+                existing_cap.get((ct, carrier), 0.0)
+            )
+            n.model.add_constraints(
+                p_nom.loc[idx].sum() <= rhs,
+                name=f"BuildCap-{component}-{ct}-{carrier}",
+            )
+            added += 1
+    logging.getLogger(__name__).info(
+        f"BuildCap: {added} constraints, additions <= {fraction:.0%} of existing"
+    )
+
+
 def solve_horizon(snakemake) -> int | None:
     """
     Planning horizon of a single-period solve from the {horizon} wildcard
@@ -614,6 +727,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # planning horizon of a single-period (myopic) solve, for the ETS scope of
     # EU-level links; multi-period models take each snapshot's period
     horizon = solve_horizon(snakemake)
+
+    # --- capped additions in the first period (2025 seed) ---
+    _add_first_horizon_build_cap(n, horizon)
 
     # --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---
     # Bounds the ETS-covered emissions (net of credited removals) of the solved
@@ -834,5 +950,35 @@ def custom_extra_functionality(n, snapshots, snakemake):
             )
             print(
                 f"NonEtsCap-{period}: bound non-ETS emissions at {float(cap_mt):.2f} Mt/yr",
+                flush=True,
+            )
+
+    # --- cap on ETS-covered carriers outside the ETS countries, multi-period
+    # solve (OUTSIDE_ETS_CAP_MT, JSON {"year": Mt/yr}) ---
+    # Stands in for the UK and Swiss ETS: gross emissions per period, no bank,
+    # no removal credit, one cap for all non-ETS countries together.
+    outside_caps = json.loads(os.environ.get("OUTSIDE_ETS_CAP_MT", "{}"))
+    if outside_caps:
+        rate = _outside_ets_rate_variable(n)
+        for p, cap_mt in outside_caps.items():
+            period = int(p)
+            if period not in n.investment_periods or rate is None:
+                continue
+            period_snapshots = n.snapshot_weightings.index[
+                n.snapshot_weightings.index.get_level_values("period") == period
+            ]
+            weighting = n.snapshot_weightings.generators.loc[period_snapshots]
+            rate_p = rate.sel(snapshot=period_snapshots)
+            w = xr.DataArray(
+                weighting.values,
+                dims="snapshot",
+                coords={"snapshot": rate_p.indexes["snapshot"]},
+            )
+            n.model.add_constraints(
+                (rate_p * w).sum() <= float(cap_mt) * 1e6 * weighting.sum() / 8760,
+                name=f"OutsideEtsCap-{period}",
+            )
+            print(
+                f"OutsideEtsCap-{period}: bound outside-ETS emissions at {float(cap_mt):.2f} Mt/yr",
                 flush=True,
             )
