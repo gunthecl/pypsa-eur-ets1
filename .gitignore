@@ -61,6 +61,19 @@ data/gas_network/scigrid-gas/
 data/costs_*.csv
 !/data/custom_costs.csv
 
+# hand-made inputs of the ETS industry version (deviations_from_pypsa_eur.md)
+!/data/existing_capacities/
+!/data/industry/
+!/data/max_scrap.csv
+!/data/costs/
+/data/costs/*
+!/data/costs/archive/
+/data/costs/archive/*
+!/data/costs/archive/v0.15.0/
+/data/costs/archive/v0.15.0/*
+!/data/costs/archive/v0.15.0/costs_2055.csv
+!/data/costs/archive/v0.15.0/costs_2060.csv
+
 dask-worker-space/
 publications.jrc.ec.europa.eu/
 d1gam3xoknrgr2.cloudfront.net/
@@ -96,11 +109,14 @@ dev/*
 
 # ai coding tools
 CLAUDE.md
-.claude/
+.claude/*
 .github/copilot-instructions.md
 CLAUDE.local.md
 .envrc
 AGENTS.md
+
+# private ETS documentation notes (LIMES-EU comparison), local only
+doc/ets/private/
 
 # generated DAGs for docs
 doc/img/dag_*.svg

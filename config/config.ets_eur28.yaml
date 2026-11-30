@@ -79,6 +79,10 @@ industry:
   sector_ratios_fraction_future:
     {2020: 0.0, 2025: 0.1, 2030: 0.3, 2035: 0.5, 2040: 0.7, 2045: 0.9, 2050: 1.0, 2055: 1.0, 2060: 1.0}
   oil_refining_emissions: 0
+  # process CO2 the sector ratios miss (lime; carbide, TiO2, soda ash; ferroalloys),
+  # national inventories 2024 (scripts/retrieve_eurostat_process_emissions.py)
+  additional_process_emissions: data/industry/additional_process_emissions.csv
+  additional_process_emissions_year: 2024
 
 # as the myopic pathway (and the 2025 seed solve): no phase-out lifetimes and no
 # gas boiler retrofit under perfect foresight
@@ -120,8 +124,12 @@ sector:
       ocgt: false
   co2_network: false
   co2_sequestration_cost: 10
+  # EU Industrial Carbon Management Strategy (COM(2024) 62): injection capacity
+  # of about 50 Mt/yr by 2030 (Net-Zero Industry Act target) and at least
+  # 250 Mt/yr by 2040 across the EEA; 2035 and 2045 interpolated, 400 Mt/yr
+  # from 2050 kept (previously 40/100/180/250 in 2030-2045)
   co2_sequestration_potential:
-    {2020: 0, 2025: 0, 2030: 40, 2035: 100, 2040: 180, 2045: 250, 2050: 400, 2055: 400, 2060: 400}
+    {2020: 0, 2025: 0, 2030: 50, 2035: 150, 2040: 250, 2045: 325, 2050: 400, 2055: 400, 2060: 400}
   regional_co2_sequestration_potential:
     enable: false
   gas_network: false
@@ -147,10 +155,12 @@ sector:
   v2g: false
   agriculture_machinery_electric_share: 0
   agriculture_machinery_oil_share: 1
+  # PyPSA-Eur default path (2025-2030 were 0.15 / 0.3: real BEV share of the
+  # EU car stock ~3 % at the end of 2025), extended to 2060
   land_transport_electric_share:
-    {2020: 0, 2025: 0.15, 2030: 0.3, 2035: 0.45, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
+    {2020: 0, 2025: 0.05, 2030: 0.2, 2035: 0.45, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
   land_transport_ice_share:
-    {2020: 1, 2025: 0.85, 2030: 0.7, 2035: 0.55, 2040: 0.3, 2045: 0.15, 2050: 0, 2055: 0, 2060: 0}
+    {2020: 1, 2025: 0.95, 2030: 0.8, 2035: 0.55, 2040: 0.3, 2045: 0.15, 2050: 0, 2055: 0, 2060: 0}
   shipping_methanol_share:
     {2020: 0, 2025: 0.15, 2030: 0.3, 2035: 0.5, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
   shipping_oil_share:

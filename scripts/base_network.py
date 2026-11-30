@@ -676,7 +676,6 @@ def base_network(
     config,
 ):
     base_network = config["electricity"].get("base_network")
-    base_network = "osm"
     osm_version = config["data"]["osm"]["version"]
     assert base_network in {"entsoegridkit", "osm", "tyndp"}, (
         f"base_network must be either 'entsoegridkit', 'osm' or 'tyndp', but got '{base_network}'"

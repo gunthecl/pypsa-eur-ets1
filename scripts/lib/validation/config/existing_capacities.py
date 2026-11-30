@@ -100,3 +100,83 @@ class ExistingCapacitiesConfig(ConfigModel):
         ],
         description="National policy phase-outs capping conventional asset lifetimes by carrier and country (applied in perfect foresight).",
     )
+    gas_calibration: str | None = Field(
+        None,
+        description="CSV (columns country, gas_mw) of the gas capacity installed in the base year per country. Existing CCGT/OCGT are matched to it: a shortfall is added as residual plants with half the CCGT lifetime of the cost data remaining (mean age of an evenly aged fleet), a surplus is removed oldest first. Countries not in the file are left as they are.",
+    )
+    plant_efficiencies: bool = Field(
+        False,
+        description="Existing gas, coal, lignite and oil plants get the electric efficiency of the power plant list (capacity-weighted per group; missing or implausible values filled with the mean of the same fuel and build decade) instead of the cost data, which stays for new plants.",
+    )
+    existing_chp: bool = Field(
+        False,
+        description="Fossil CHPs of the power plant list (Set CHP: gas, coal, lignite, oil) supply district heat as urban central CHPs, per node at most the peak district-heat demand minus the existing biomass CHP heat; the rest of their capacity stays power-only.",
+    )
+    district_heat_statistics: str | None = Field(
+        None,
+        description="CSV (columns country, item, fuel, year, twh) of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). With existing_chp, its CHP heat caps the district-heating CHPs per country and fuel (latest year / chp_full_load_hours), biomass CHPs included (countries without data: peak demand); its heat-only production by fuel becomes existing heat-only plants (latest year / heat_only_full_load_hours).",
+    )
+    chp_full_load_hours: float = Field(
+        4000,
+        description="Full-load hours converting the CHP heat of district_heat_statistics into heat capacity.",
+    )
+    existing_heat_only: bool = Field(
+        False,
+        description="Add the existing heat-only plants of district heating (gas, oil, coal, lignite, biomass boilers, air heat pumps) from the heat-only production of district_heat_statistics.",
+    )
+    heat_only_full_load_hours: float = Field(
+        2500,
+        description="Full-load hours converting the heat-only production of district_heat_statistics into heat capacity.",
+    )
+    existing_biomass_power: bool = Field(
+        False,
+        description="Existing solid-biomass power-only plants (carrier 'solid biomass power', not extendable) for the Eurostat solid-biomass electricity (gross electricity of primary solid biofuels, latest year) minus the electricity of the existing district-heating biomass CHPs at chp_full_load_hours; incl. industrial autoproducer CHPs (process heat not modelled). No CO2 (biogenic).",
+    )
+    biomass_power_full_load_hours: float = Field(
+        6000,
+        description="Full-load hours converting that electricity into the electric capacity of the existing solid-biomass power plants.",
+    )
+    biomass_power_efficiency: float = Field(
+        0.38,
+        description="Electric efficiency of the existing solid-biomass power plants (Eurostat 2024: electricity / input of electricity-only plants, model countries).",
+    )
+    renewable_flh_calibration: bool = Field(
+        False,
+        description="Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-1.3, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
+    )
+    renewable_flh_calibration_years: int = Field(
+        4,
+        description="Number of most recent years with data averaged for the observed full-load hours (renewable_flh_calibration).",
+    )
+    renewable_baseyear_additions_share: float = Field(
+        1.0,
+        description="Share of the wind and solar capacity added in the base year (IRENA) that is kept as existing; 0.5 dispatches the base year with its mid-year fleet, the rest is left to later horizons.",
+    )
+    nuclear_availability_calibration: bool = Field(
+        False,
+        description="Set the availability (p_max_pu) of all nuclear generators per country to the observed full-load hours / 8760: Eurostat gross nuclear production / average IRENA nuclear capacity of the year, mean of the last nuclear_availability_years years with data (capped at 0.95). Replaces the weather-year column of conventional.nuclear.p_max_pu.",
+    )
+    nuclear_availability_years: int = Field(
+        1,
+        description="Number of most recent years with data averaged for the nuclear availability (nuclear_availability_calibration).",
+    )
+    baseyear_renewables_fixed: bool = Field(
+        False,
+        description="No endogenous wind and solar builds in the base year: the base year's extendable wind and solar generators are limited to their installed capacity (p_nom_max = p_nom_min).",
+    )
+    existing_smr: bool = Field(
+        False,
+        description="Existing steam methane reformers for the existing ammonia (Haber-Bosch) plants (the existing methanol plants are gas based, carrier 'gas to methanol'): per H2 bus, hydrogen capacity = their hydrogen input, minimum part load as the ammonia plants (sector.min_part_load_hb), built base year - lifetime / 2, retiring with the last plant they supply; scaled down with those plants in later horizons.",
+    )
+    existing_biogas: bool = Field(
+        False,
+        description="Existing biogas plants for the base-year unsustainable biogas, split per country by its use in the Eurostat energy balance: biogas CHPs (electricity and sold heat to urban central heat, efficiencies from the balance) for the input of power and CHP plants, existing biogas upgrading for the rest. Biogas heat of district_heat_statistics then no longer counts as biomass.",
+    )
+    biogas_full_load_hours: float = Field(
+        7500,
+        description="Full-load hours converting the base-year biogas use into the input capacity of the existing biogas plants.",
+    )
+    nuclear_fleet: str | None = Field(
+        None,
+        description="CSV of nuclear reactors (country, name, capacity_mw, start_year, end_year: first and last full year of operation). Replaces the nuclear generators of add_electricity (no build year, unlimited lifetime) and the nuclear links of add_existing_baseyear by vintages active in the periods from start_year to end_year.",
+    )

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 250" width="640" height="250" role="img" aria-label="Iteration between optimisation and MSR simulation"><rect width="100%" height="100%" fill="#ffffff"/>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1f4e79"/></marker></defs>
+<g font-family="Segoe UI, Arial" font-size="11" fill="#1b1f24">
+<rect x="10" y="20" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="95" y="40" text-anchor="middle">First iteration:</text><text x="95" y="58" text-anchor="middle">supply = pool_cap_mt (A.15)</text>
+<rect x="235" y="20" width="170" height="52" rx="6" fill="#e8eef5" stroke="#1f4e79"/>
+<text x="320" y="40" text-anchor="middle" font-weight="600">Run PyPSA-Eur (LP)</text><text x="320" y="58" text-anchor="middle">banking (A.16)</text>
+<rect x="460" y="20" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="545" y="40" text-anchor="middle">net_real, TNAC_model per model year</text><text x="545" y="58" text-anchor="middle">→ annual values (A.31)</text>
+<rect x="460" y="120" width="170" height="52" rx="6" fill="#e8eef5" stroke="#1f4e79"/>
+<text x="545" y="140" text-anchor="middle" font-weight="600">Simulate MSR</text><text x="545" y="158" text-anchor="middle">(A.21)–(A.30), 2026 →</text>
+<rect x="235" y="120" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="320" y="140" text-anchor="middle">→ model years (A.32):</text><text x="320" y="158" text-anchor="middle">msr_supply, msr_tnac</text>
+<rect x="10" y="120" width="170" height="52" rx="6" fill="#fff" stroke="#1f4e79"/>
+<text x="95" y="140" text-anchor="middle">Converged? (A.34)</text><text x="95" y="158" text-anchor="middle">no → update (A.33)</text>
+<rect x="10" y="205" width="170" height="36" rx="6" fill="#f4f6f8" stroke="#1d6b3a"/>
+<text x="95" y="228" text-anchor="middle">yes → results / commit</text>
+<line x1="180" y1="46" x2="233" y2="46" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="405" y1="46" x2="458" y2="46" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="545" y1="72" x2="545" y2="118" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="460" y1="146" x2="407" y2="146" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="235" y1="146" x2="182" y2="146" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="95" y1="172" x2="95" y2="203" stroke="#1d6b3a" marker-end="url(#ar)"/>
+<path d="M120,120 L120,95 L300,95 L300,74" fill="none" stroke="#1f4e79" marker-end="url(#ar)"/>
+</g></svg>

@@ -30,11 +30,10 @@ def result(bank, supply, net, price):
     n1, n2 = len(YEARS[Y1]), len(YEARS[Y2])
     bank1 = bank + n1 * (supply[Y1] - net[Y1])
     bank2 = bank1 + n2 * (supply[Y2] - net[Y2])
-    s = r.SCOPE_SCALE
     return {
-        "net_model_mt": {p: s * v for p, v in net.items()},
+        "net_model_mt": dict(net),
         "price_eur_per_t": {Y1: price, Y2: price * GROWTH},
-        "bank_model_mt": {Y1: s * bank1, Y2: s * bank2},
+        "bank_model_mt": {Y1: bank1, Y2: bank2},
     }
 
 
@@ -74,8 +73,9 @@ def flat_price_model(start_tnac, share, price=52.0):
     return solve
 
 
-def run_window(solve, monkeypatch, max_iterations=20, jump=True):
+def run_window(solve, monkeypatch, max_iterations=20, jump=True, gap_tol=50.0):
     monkeypatch.setattr(r, "MAX_ITERATIONS", max_iterations)
+    monkeypatch.setattr(r, "GAP_TOL_MT", gap_tol)
     monkeypatch.setattr(r, "BAND_JUMP_AFTER", 3 if jump else 99)
     seed = msr.seed_state_from_published_tnac(r.LAST_HISTORIC_YEAR)
     steps = r.simulate_msr(seed, sorted(COMMITTED), COMMITTED)
@@ -91,78 +91,63 @@ def run_window(solve, monkeypatch, max_iterations=20, jump=True):
 
 
 def feed(update, tnacs):
-    """Feed P1/P2 TNAC pairs to a SupplyUpdate; return the (factor, target) pairs."""
+    """Feed P1/P2 TNAC pairs to a SupplyUpdate; return the band-jump targets."""
     return [update.next({Y1: t1, Y2: t2}, Y1) for t1, t2 in tnacs]
 
 
-def test_monotone_drift_keeps_the_full_step():
+def test_change_is_the_raw_tnac_change():
     update = r.SupplyUpdate()
-    out = feed(update, [(500, 100), (560, 90), (610, 80), (650, 70)])
-    assert [f for f, _ in out] == [1.0] * 4
-    assert update.relaxation == 1.0
-
-
-def test_sign_flip_halves_the_step_down_to_the_minimum():
-    update = r.SupplyUpdate()
-    out = feed(update, [(500, 0), (600, 0), (550, 0), (580, 0), (560, 0), (570, 0)])
-    assert [f for f, _ in out] == [1.0, 1.0, 0.5, 0.25, 0.25, 0.25]
-
-
-def test_change_is_scaled_by_a_damped_step():
-    update = r.SupplyUpdate()
-    feed(update, [(500, 0), (600, 0), (550, 0)])  # flip: next step 0.5
-    raw, scaled = update.change({Y1: 545, Y2: 0})
-    assert raw == pytest.approx(5)
-    assert scaled == pytest.approx(10)
+    feed(update, [(500, 0), (600, 0), (550, 0)])
+    assert update.change({Y1: 545, Y2: 0}) == pytest.approx(5)
 
 
 def test_band_jump_to_the_edge_when_the_drift_does_not_shrink():
     update = r.SupplyUpdate()
     out = feed(update, [(860, 0), (880, 0), (900, 0), (920, 0)])
-    assert out[-1] == (
-        1.0,
-        msr.SPECIAL_REGIME_UPPER_MT - r.BAND_EDGE_MARGIN_MT,
-    )
+    assert out[-1] == msr.SPECIAL_REGIME_UPPER_MT - r.BAND_EDGE_MARGIN_MT
     assert update.jumps == 1
 
 
 def test_band_jump_downwards_to_the_lower_edge():
     update = r.SupplyUpdate()
     out = feed(update, [(1050, 0), (1030, 0), (1010, 0), (990, 0)])
-    assert out[-1][1] == msr.UPPER_THRESHOLD_MT + r.BAND_EDGE_MARGIN_MT
+    assert out[-1] == msr.UPPER_THRESHOLD_MT + r.BAND_EDGE_MARGIN_MT
 
 
 def test_band_jump_to_the_extrapolated_fixed_point_when_the_drift_shrinks():
     update = r.SupplyUpdate()
     # changes 40, 32, 25.6 (q = 0.8): fixed point 900 + 25.6 * 4 = 1002.4
     out = feed(update, [(828, 0), (868, 0), (900, 0), (925.6, 0)])
-    assert out[-1][1] == pytest.approx(925.6 + 25.6 * 0.8 / 0.2)
+    assert out[-1] == pytest.approx(925.6 + 25.6 * 0.8 / 0.2)
 
 
 def test_no_band_jump_when_one_step_gets_there():
     update = r.SupplyUpdate()
     # changes 40, 20, 10 (q = 0.5): fixed point only 10 Mt ahead
     out = feed(update, [(840, 0), (880, 0), (900, 0), (910, 0)])
-    assert out[-1] == (1.0, None)
+    assert out[-1] is None
     assert update.jumps == 0
 
 
 def test_no_band_jump_outside_the_band():
     update = r.SupplyUpdate()
     out = feed(update, [(1200, 0), (1220, 0), (1240, 0), (1260, 0)])
-    assert all(target is None for _, target in out)
+    assert all(target is None for target in out)
 
 
-def test_no_damping_for_the_overshoot_of_a_jump():
+def test_drift_after_a_sign_flip_is_not_inflated():
+    # a sign flip restarts the drift; the next changes count at their raw size
+    update = r.SupplyUpdate()
+    out = feed(update, [(900, 0), (950, 0), (940, 0), (930, 0), (920, 0)])
+    assert update.drift == [-10, -10, -10]
+    assert out[-1] == msr.UPPER_THRESHOLD_MT + r.BAND_EDGE_MARGIN_MT
+
+
+def test_the_change_a_jump_causes_is_no_drift():
     update = r.SupplyUpdate()
     feed(update, [(860, 0), (880, 0), (900, 0), (920, 0)])  # jump
-    factor, _ = update.next({Y1: 1080, Y2: 0}, Y1)  # jump moved it up
-    assert factor == 1.0
-    factor, _ = update.next({Y1: 1070, Y2: 0}, Y1)  # overshoot comes back
-    assert factor == 1.0
-    assert update.relaxation == 1.0
-    factor, _ = update.next({Y1: 1080, Y2: 0}, Y1)  # a real oscillation
-    assert factor == 0.5
+    assert update.next({Y1: 1080, Y2: 0}, Y1) is None
+    assert update.drift == []
 
 
 def test_extend_to_target_hits_the_target():
@@ -187,23 +172,28 @@ def test_extend_to_target_stops_at_the_maximum():
     assert m == r.MAX_JUMP_FACTOR
 
 
+def test_uk_bank_in_the_seed_only_when_gb_is_linked(monkeypatch):
+    eu = msr.PUBLISHED_TNAC_MT[r.LAST_HISTORIC_YEAR]
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH"])
+    assert r.seed_state().tnac_mt == pytest.approx(eu)
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH", "GB"])
+    seed = r.seed_state()
+    assert seed.tnac_mt == pytest.approx(eu + 67.4)
+    assert seed.decision_mt == msr.PUBLISHED_INTAKE_DECISION_MT[r.LAST_HISTORIC_YEAR]
+
+
 def test_linear_model_converges_with_model_and_msr_consistent(monkeypatch):
     out = run_window(linear_model(900, 800, 3), monkeypatch, max_iterations=10)
     assert out.converged
 
 
-def test_drift_in_the_band_converges_only_with_the_jump(monkeypatch):
+def test_drift_in_the_band_converges_with_the_secant_step(monkeypatch):
+    # the secant step extrapolates the drift itself
     model = flat_price_model(start_tnac=1300, share=0.6)
-    without = run_window(model, monkeypatch, jump=False)
-    model = flat_price_model(start_tnac=1300, share=0.6)
-    with_jump = run_window(model, monkeypatch)
-    assert not without.converged
-    assert with_jump.converged and with_jump.jumps > 0
-    assert (
-        msr.SPECIAL_REGIME_UPPER_MT - 15
-        < with_jump.msr_tnac[Y1]
-        <= msr.SPECIAL_REGIME_UPPER_MT
-    )
+    out = run_window(model, monkeypatch)
+    assert out.converged and out.iterations <= 10
+    # the fixed point (about 1105 Mt, just above the band edge)
+    assert out.msr_tnac[Y1] == pytest.approx(1105, abs=10)
 
 
 @pytest.mark.parametrize("start_tnac, share", [(1200, 0.5), (1400, 0.4), (1600, 0.3)])
@@ -213,3 +203,60 @@ def test_jump_does_not_slow_down_a_converging_window(monkeypatch, start_tnac, sh
     assert without.converged and with_jump.converged
     assert with_jump.iterations <= without.iterations
     assert with_jump.msr_tnac[Y1] == pytest.approx(without.msr_tnac[Y1], abs=10)
+
+
+def test_secant_factor_extrapolates_a_geometric_approach():
+    # full steps with ratio q: f = 1 / (1 - q)
+    assert r.secant_factor(370.0, -0.7 * 48, 418.0, -48.0) == pytest.approx(1 / 0.3)
+    # slow enough to hit the bound
+    assert r.secant_factor(370.0, -0.9 * 48, 418.0, -48.0) == r.MAX_SECANT_FACTOR
+
+
+def test_secant_factor_damps_an_alternation():
+    assert r.secant_factor(370.0, 0.5 * 48, 418.0, -48.0) == pytest.approx(1 / 1.5)
+
+
+def test_secant_factor_falls_back_to_the_full_step():
+    assert r.secant_factor(370.0, -10.0, None, None) == 1.0
+    assert r.secant_factor(370.0, -10.0, 370.0, -12.0) == 1.0  # no move
+    assert r.secant_factor(370.0, -60.0, 418.0, -48.0) == 1.0  # residual grew
+
+
+def _swing_history(g1, g2, s2):
+    return [({2030: a, 2035: b}, {2030: 900.0, 2035: s}) for a, b, s in zip(g1, g2, s2)]
+
+
+def test_lookahead_swing_accepts_a_p2_swing_at_nearly_fixed_supply():
+    # gaps and P2 supplies of a 2030-2035 window that swung (iterations 6-9)
+    h = _swing_history(
+        [-26.0, 34.5, 24.3, -10.4], [-314.9, 76.8, -84.3, -88.3], [217.5, 278.5, 270.7, 276.3]
+    )
+    assert r.lookahead_swing(h, 2030, 2035, 50.0, 5)
+    # one iteration earlier the P2 supply still moved by 61 Mt/yr
+    assert not r.lookahead_swing(h[:-1], 2030, 2035, 50.0, 5)
+
+
+def test_lookahead_swing_needs_p1_within_the_gap_and_a_real_swing():
+    s2 = [280.0, 281.0, 279.0, 280.0]
+    swing = [-90.0, 80.0, -85.0, 75.0]
+    assert r.lookahead_swing(_swing_history([5, 5, 5, 5], swing, s2), 2030, 2035, 50.0, 5)
+    # P1 outside the gap in one of the last three iterations
+    assert not r.lookahead_swing(_swing_history([5, 60, 5, 5], swing, s2), 2030, 2035, 50.0, 5)
+    # P2 gap one-sided (a slow approach, not a swing)
+    one_sided = [-90.0, -80.0, -70.0, -60.0]
+    assert not r.lookahead_swing(_swing_history([5] * 4, one_sided, s2), 2030, 2035, 50.0, 5)
+    # too few iterations
+    assert not r.lookahead_swing(_swing_history([5] * 3, swing[:3], s2[:3]), 2030, 2035, 50.0, 5)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [lambda: linear_model(900, 800, 3), lambda: flat_price_model(1400, 0.4)],
+)
+def test_gap_rule_with_secant_closes_the_gap_in_both_periods(monkeypatch, model):
+    out = run_window(model(), monkeypatch)
+    assert out.converged and out.iterations <= 5
+    # the committed supply is the MSR's within the 50 Mt gap over 5 years
+    out_strict = run_window(model(), monkeypatch, gap_tol=1.0)
+    for p in (Y1, Y2):
+        assert out.supply_real[p] == pytest.approx(out_strict.supply_real[p], abs=10.0)

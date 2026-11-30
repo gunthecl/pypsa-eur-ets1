@@ -22,13 +22,12 @@ window moves on by one period. Within a window:
    emissions of earlier windows and this window's net emissions, and returns
    the allowances actually auctioned/allocated and the TNAC.
 4. New supply guess per period = the MSR's mean annual supply over that period,
-   undamped unless the TNAC change flips sign (then halved); a steady drift of
-   the TNAC inside the 833-1096 Mt band is shortened by a band jump (see
-   BAND_JUMP_AFTER). --warm-start takes the first guesses from the converged
-   supply of another run. Converged when
-   the simulated TNAC changes by less than 0.003 GtC (11 Mt) between two
-   iterations and the model's bank agrees with the MSR TNAC (see the
-   tolerances below), at the end of both periods.
+   by a secant step per period; a steady drift of the TNAC inside the
+   833-1096 Mt band is shortened by a band jump (see BAND_JUMP_AFTER).
+   --warm-start takes the first guesses from the converged supply of another
+   run. Converged when the model's bank and the MSR TNAC, both unfloored, agree
+   within GAP_TOL_MT (50 Mt, after the inherited gap) at the end of both
+   periods, at a fixed point, or on a look-ahead swing (see below).
 5. Commit: P1's capacities are written to committed/committed_<P1>.nc (the
    brownfield of the next window), P1's net emissions join the MSR history,
    and the model's own bank at the end of P1 is the next window's starting
@@ -40,10 +39,10 @@ the first window only dispatches it. The transmission grid follows the grid
 path (scripts/build_grid_path.py): existing grid in the first period, then the
 TYNDP/NEP projects.
 
-Units: the MSR simulation runs in real EU ETS1 units; model quantities are
-converted with SCOPE_SCALE (the model's share of real ETS1 emissions, see
-ets_workflow.py): emissions enter the MSR divided by it, supply and the
-starting bank leave it multiplied by it.
+Units: the model and the MSR simulation both work in real EU ETS1 units: the
+model covers the ETS scope (aviation and maritime, --ets-transport; refining
+and oil and gas production, config/config.fuelsupply.yaml; see
+ets_workflow.py for what stays outside).
 
 Periods (centred): a period's representative year t stands for
 t-2..t+2 (2030 -> 2028-2032), so the period's mean real cap is the cap of t.
@@ -55,7 +54,7 @@ decision (2/3 of it is withheld in 2026).
 
 Run from the repo root inside the pixi environment:
 
-    pixi run python scripts/run_rolling_msr.py --fixed-price-2025 73
+    pixi run python scripts/run_rolling_msr.py
 
 Results in results/<base>_<SUFFIX><tag>/: windows/window_<P1>_<P2>.nc,
 committed/committed_<P1>.nc, msr_state.csv, rolling_msr_summary.json.
@@ -73,10 +72,11 @@ import os
 import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pypsa
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -85,7 +85,6 @@ import build_grid_path  # noqa: E402
 import ets_workflow as w  # noqa: E402
 import msr_simulation as msr  # noqa: E402
 
-SCOPE_SCALE = w.SCOPE_SCALE
 DEFAULT_CONFIG = REPO_ROOT / "config" / "config.ets_eur28.yaml"
 
 # policy cap on credited carbon removals, real EU ETS Mt/yr per period
@@ -97,42 +96,241 @@ CREDIT_TAG = "_cr50to100"
 
 # stylised ETS cap of the myopic seed solve of the first period (model Mt/yr)
 SEED_CAP_MT = 1000.0
+# --ets-transport: aviation and maritime in the EU ETS (ETS_TRANSPORT_COVERAGE);
+# the seed cap grows by their covered emissions of the seed year: aviation
+# 62.0 + maritime 87.0 x 0.7 (phase-in 2025) Mt
+SEED_TRANSPORT_MT = 62.0 + 87.0 * 0.7
+# fuel supply in the model (_fs, config/config.fuelsupply.yaml): the seed cap
+# grows by its 2024 verified emissions in the EU ETS countries modelled
+# (refining 102.77 + 1.62 Mt NO, Norwegian oil and gas installations 10.94 Mt;
+# GB's fuel supply is in GB's cap, added with --uk-linked)
+SEED_FUEL_SUPPLY_MT = 102.77 + 1.62 + 10.94
 SEED_MARGIN = 0.01
 # power additions of the seed (2026-27) at most this share of the
 # existing capacity per country and technology
 SEED_BUILD_CAP = 0.25
 
+# --- policies outside the EU ETS (--non-ets-policy) ---
+# modelled countries with their own carbon market: the UK ETS is separate
+# (not linked), so GB's ETS sectors are capped on their own
+# (OUTSIDE_ETS_CAP_MT) from the seed year on, with the legislated caps through
+# 2030, scaled to the model's scope, and after 2030 a straight line to zero in
+# UK_NET_ZERO_YEAR (UK net zero target, Climate Change Act 2008 as amended
+# 2019; no cap legislated after 2030). The Swiss ETS is linked to the EU ETS
+# (one allowance pool): CH is an ETS country (custom_extra_functionality.
+# ETS_COUNTRIES) and its cap, on the EU cap's relative path after 2030, is
+# added to the pool's cap (pool_cap_mt).
+OUTSIDE_ETS_COUNTRIES = ["GB"]
+LINKED_ETS_COUNTRIES = ["CH"]
+UK_NET_ZERO_YEAR = 2050
+# Legislated caps (Mt/yr, real scope). UK ETS (installations and aviation, net
+# zero consistent cap, 936 M over 2021-2030): 2025 86.7 (ICAP; NAO: 87), 2026
+# 77.4 (ICAP), 2028-2030 53.5 / 50.9 / 49.3 (DESNZ); 2027 = second allocation
+# period 2027-2030 of 224 (ICAP) minus 2028-2030. Swiss ETS (stationary
+# installations): about 4 in 2025 (BAFU), 3.75 in 2026 (ICAP), then the EU
+# linear reduction factors (4.3 %, 4.4 % from 2028; ICAP), taken as the
+# 2025-2026 step of 0.25 Mt/yr.
+OUTSIDE_ETS_CAP_REAL_MT = {
+    "GB": {2025: 86.7, 2026: 77.4, 2027: 70.3, 2028: 53.5, 2029: 50.9, 2030: 49.3},
+    "CH": {2025: 4.0, 2026: 3.75, 2027: 3.5, 2028: 3.24, 2029: 2.98, 2030: 2.72},
+}
+# The caps count in full (real units, no scope share; the model covers the UK
+# ETS scope: industry, power, fuel supply with config/config.fuelsupply.yaml,
+# aviation with --ets-transport). --ets-transport: UK domestic maritime from
+# 1 July 2026 with the cap additions of the UK ETS Authority (9,323,546
+# allowances over 2026-2030; split per year from the response's table 3, read
+# from a summary of the page, not verbatim); CH: the aviation cap (1.06 Mt in
+# 2026, ICAP) on the relative path of the stationary cap.
+UK_MARITIME_CAP_ADDITION_MT = {2026: 1.00, 2027: 2.19, 2028: 2.12, 2029: 2.05, 2030: 1.96}
+CH_AVIATION_CAP_2026_MT = 1.06
+
+
+def outside_ets_cap_mt(country: str, year: int, transport: bool = False) -> float:
+    """
+    Cap of a carbon market other than the EU ETS (real Mt/yr): UK ETS
+    (installations and aviation), Swiss ETS (installations); with `transport`
+    the UK maritime and Swiss aviation additions. After 2030: GB on its own
+    (OUTSIDE_ETS_COUNTRIES) on a line to 0 in UK_NET_ZERO_YEAR, a linked system
+    on the EU cap's relative path. Linked GB (--uk-linked): the UK-EU linking
+    agreement (agreed 20 Nov 2026, aimed at 1 Jan 2028) bounds the UK cap from
+    above (2028-2030: 62.2 / 59.5 / 57.6 M with international maritime; from
+    2031 7.1 % of the EU cap for the jointly covered activities); the
+    legislated UK caps are below it.
+    """
+    caps = OUTSIDE_ETS_CAP_REAL_MT[country]
+    last = max(caps)
+
+    def legislated(y: int) -> float:
+        y = min(max(y, min(caps)), last)
+        cap = caps[y]
+        if transport and country == "GB":
+            cap += UK_MARITIME_CAP_ADDITION_MT.get(y, 0.0)
+        if transport and country == "CH":
+            cap += CH_AVIATION_CAP_2026_MT * caps[y] / caps[2026]
+        return cap
+
+    if year <= last:
+        return legislated(year)
+    if country in OUTSIDE_ETS_COUNTRIES:  # GB on its own: net zero line
+        return legislated(last) * max(UK_NET_ZERO_YEAR - year, 0) / (UK_NET_ZERO_YEAR - last)
+    return legislated(last) * msr.eu_ets_cap_mt(year) / msr.eu_ets_cap_mt(last)
+
+
+# UK ETS bank at the end of 2025 (Mt): UKAs issued minus emissions over
+# 2021-2025, 547.8 - 480.4. Issued: 467 over 2021-2024 (NAO, "UK Emissions
+# Trading Scheme", HC 950, June 2025, Figure 9, rounded) and 24.8 free + 56.0
+# auctioned in 2025; emissions: installations 442.80 + aviation 37.63
+# cumulative 2021-2025 (DESNZ, "Report on the functioning of the UK carbon
+# market for 2025", 2026). The UK publishes no TNAC; this is the surplus held
+# in accounts, as the EU TNAC (without the UK reserve pots). With --uk-linked
+# it is added to the pool's TNAC at the end of 2025 (run suffix _ukb). The
+# Swiss bank is not added (small, not published).
+UK_BANK_END_2025_MT = 547.8 - 480.4
+
+
+def seed_state() -> msr.MsrState:
+    """
+    MSR state at the end of LAST_HISTORIC_YEAR: the published EU TNAC and
+    intake decision, plus the UK bank when GB is in the pool.
+    """
+    seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
+    if "GB" in LINKED_ETS_COUNTRIES:
+        seed = replace(seed, tnac_mt=seed.tnac_mt + UK_BANK_END_2025_MT)
+    return seed
+
+
+def link_gb() -> None:
+    """--uk-linked: GB in the pool with CH, no separate UK ETS cap."""
+    global OUTSIDE_ETS_COUNTRIES, LINKED_ETS_COUNTRIES
+    OUTSIDE_ETS_COUNTRIES = []
+    LINKED_ETS_COUNTRIES = ["CH", "GB"]
+
+
+# --ets-transport: the linked caps include their aviation (set in
+# apply_policy_options)
+LINKED_TRANSPORT = False
+
+
+def pool_cap_mt(year: int) -> float:
+    """
+    Cap of the allowance pool (real Mt/yr): the EU ETS cap plus the caps of the
+    linked systems (LINKED_ETS_COUNTRIES). The MSR runs on the pool; the Swiss
+    part (about 0.5 %) follows the EU rules, a simplification (the EU MSR only
+    counts EU allowances). With --ets-transport (aviation in the model's ETS
+    scope) the EU aviation allowances count too (run suffix _av).
+    """
+    aviation = msr.eu_aviation_cap_mt(year) if LINKED_TRANSPORT else 0.0
+    return msr.eu_ets_cap_mt(year) + aviation + sum(
+        outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES
+    )
+
+
+# Effort Sharing (ESR_CAP_MT): emissions relative to 2005. 2025 about -20 %
+# (EEA: -19.8 % in 2023, broadly unchanged in 2024), target -40 % in 2030; no
+# legislation after 2030, so the 2025-2030 pace continues (-4 % of 2005 per
+# year, zero in 2045). The cap is the model's seed-year level in this scope
+# scaled with the path.
+ESR_LEVEL_2025 = 0.80
+ESR_LEVEL_2030 = 0.60
+
+
+def esr_level(year: int) -> float:
+    """Effort Sharing emissions relative to 2005 (path of ESR_CAP_MT)."""
+    pace = (ESR_LEVEL_2025 - ESR_LEVEL_2030) / 5
+    return max(ESR_LEVEL_2025 - pace * (year - 2025), 0.0)
+
+
 # _cr<N>: credit cap
 # _cov: ETS coverage revision (process emissions + steam cracker process share in
-# ETS_CO2_PORTS, SCOPE_SCALE from EEA activity data without refining/coke)
+# ETS_CO2_PORTS)
 # _crk: cracker furnace CC (HVC process emissions bus) + steel BOF CC cost fix
 # _tg: grid = existing in 2025, then TYNDP/NEP projects (GRID_PATH_FILE)
 # _lh: handover of the model's bank - the next window starts from it, the MSR is
-# simulated again from history each iteration, TNAC-change convergence criterion
+# simulated again from history each iteration
 # _li: annual emissions interpolated linearly within each period for the MSR
-# _dc: damping when a window does not settle, committed only when both tests pass
+# _dc: damping when a window does not settle
 # _bj: damping only on a sign flip, band jump for a drift in the 833-1096 Mt band
-SUFFIX = "rolling_msrc" + CREDIT_TAG + "_cov_crk_tg_lh_li_dc_bj"
+# _rt: MSR release spread over 12 months from September
+# _ns: no scope scale, model and cap in real units
+# _av: EU aviation allowances in the pool cap with --ets-transport
+SUFFIX = "rolling_msrc" + CREDIT_TAG + "_cov_crk_tg_lh_li_dc_bj_rt_ns_av"
 LAST_HISTORIC_YEAR = max(msr.PUBLISHED_TNAC_MT)  # end-2025 TNAC is published
-# A window converges when BOTH hold at the end of both periods:
-# - the simulated TNAC changes by less than 0.003 GtC
-#   (= 11 Mt CO2) between two iterations (scaled by the step, see below);
-# - model and MSR agree: |model TNAC - MSR TNAC - inherited gap| <= 5 % x
-#   max(MSR TNAC, 220 Mt), both without the floor at zero, so a deficit the MSR
-#   floor hides still counts; the inherited gap is the one handed on by an
-#   earlier unconverged window (zero otherwise). The 220 Mt floor makes the
-#   smallest tolerance 11 Mt, as the TNAC criterion (with 50 Mt: 2.5 Mt at an
-#   empty bank at the end of P2, which alone kept windows iterating)
-TNAC_ITERATION_TOL_MT = 0.003 * 1000 * 44 / 12
-CONSISTENCY_TOLERANCE = 0.05
-TNAC_REF_FLOOR_MT = 220.0
+# Convergence: a window converges when |model TNAC - MSR TNAC - inherited gap|
+# <= GAP_TOL_MT (absolute, Mt, --gap-tol, run suffix _gt<tol>swr) at the end of
+# BOTH periods, unfloored, or at a fixed point; the inherited gap is the one
+# handed on by earlier windows (the window cannot close it). The gap equals the
+# cumulative supply change the next update would make (model TNAC uses the
+# solved supply, MSR TNAC the MSR supply for the same emissions), so it tests
+# the fixed point directly. P2 must be tested too: the model empties its bank
+# at the window end, so both floored TNACs are 0 there whatever the P2 supply,
+# while the P1 price follows the P2 supply through banking. Only the unfloored
+# MSR TNAC (a deficit below zero) sees a P2 supply that is still too high; it
+# is a test quantity only, the model bank (LP variable, lower bound 0) and the
+# MSR simulation stay floored. The PF driver tests the same gap in every period
+# (no inherited gap there)
+GAP_TOL_MT = 50.0
+# the supply update is a secant step per period on the residual
+# r = MSR supply - supply guess: x + f r with f = dx / (r_prev - r) (Aitken for a
+# geometric approach: f = 1 / (1 - q)), bounded to [MIN_RELAXATION,
+# MAX_SECANT_FACTOR]. A slow one-directional approach (q ~ 0.75) is
+# extrapolated, an alternation (q < 0) damped (f ~ 1 / (1 + |q|)). A
+# non-positive f (residual grew in the direction moved) falls back to f = 1
+MAX_SECANT_FACTOR = 4.0
+# look-ahead swing (run suffix sw): a window is also accepted when the
+# committed period P1 meets the gap test in the last SWING_P1_ITERATIONS
+# iterations while the P2 gap keeps changing sign (at least SWING_SIGN_CHANGES
+# changes over the last SWING_SIGN_CHANGES + 2 gaps) for P2 supply guesses
+# within 2 x GAP_TOL_MT / |Y_P2| Mt/yr of each other (last SWING_P1_ITERATIONS
+# guesses). The P2 gap then jumps across the tolerance band: the MSR intake is
+# discontinuous at the bank thresholds (1096 Mt: 263 -> 131.5 Mt after 2030;
+# 933 Mt: 100 Mt -> 0), so a tiny P2 supply change moves a threshold crossing
+# by a year, and the P1 price varies with the stopping iteration within the
+# swing
+SWING_P1_ITERATIONS = 3
+SWING_SIGN_CHANGES = 2
+
+
+def lookahead_swing(
+    history: list[tuple[dict[int, float], dict[int, float]]],
+    y1: int,
+    y2: int,
+    tol: float,
+    p2_years: int,
+) -> bool:
+    """
+    True when P1 meets the gap test in the last SWING_P1_ITERATIONS iterations
+    and the P2 gap swings in sign for nearly unchanged P2 supply guesses.
+    `history` holds (gap, supply guess) per iteration, oldest first.
+    """
+    n_sign = SWING_SIGN_CHANGES + 2
+    if len(history) < max(SWING_P1_ITERATIONS, n_sign):
+        return False
+    recent = history[-SWING_P1_ITERATIONS:]
+    if any(abs(gap[y1]) > tol for gap, _ in recent):
+        return False
+    supplies = [supply[y2] for _, supply in recent]
+    if max(supplies) - min(supplies) > 2 * tol / p2_years:
+        return False
+    signs = [gap[y2] > 0 for gap, _ in history[-n_sign:]]
+    changes = sum(a != b for a, b in zip(signs, signs[1:]))
+    return changes >= SWING_SIGN_CHANGES
+
+
 # a slow drift in the 833-1096 Mt band needs 11-13 iterations with the band jump
 MAX_ITERATIONS = 15
-# weight of the MSR supply in the updated guess: undamped (1), halved (down to
-# MIN_RELAXATION) only when the TNAC change flips sign (oscillation); a
-# one-directional drift keeps the full step. Damping cannot fake convergence:
-# the change is scaled by the step and the consistency test must hold too
-SUPPLY_RELAXATION = 1.0
+# limit cycle: at an MSR threshold the TNAC can alternate between two values
+# for a change of net emissions below 1 Mt, so no fixed point exists. Stop once
+# the unfloored TNAC has repeated the value of two iterations before (within
+# CYCLE_TOL_MT = 0.003 GtC = 11 Mt) CYCLE_REPEATS times in a row; the window is
+# then committed as after MAX_ITERATIONS (not converged, the gap is handed on as
+# inherited)
+CYCLE_TOL_MT = 0.003 * 1000 * 44 / 12
+CYCLE_REPEATS = 2
+# a solve whose MSR supply equals the supply it was solved with is a fixed point: the
+# next solve would have the same inputs and repeat it, so the window is
+# converged after it
+FIXED_POINT_TOL_MT = 0.01
+# lower bound of the secant step factor
 MIN_RELAXATION = 0.25
 # band jump: in the 833-1096 Mt band the intake is TNAC - 833, so the TNAC at the
 # end of P1 feeds back almost one to one and drifts by nearly the same amount
@@ -145,19 +343,11 @@ MIN_RELAXATION = 0.25
 # drops from 263 to 131.5 Mt (12 % rate after 2030), a jump across it bounces
 # back; if the fixed point lies beyond the edge, the normal steps continue from
 # there. The model's last change of net emissions is extended (at most
-# MAX_JUMP_FACTOR times) until the
-# simulated TNAC reaches the target; the next supply guess is the MSR's supply
+# MAX_JUMP_FACTOR times) until the simulated TNAC reaches the target; the next supply guess is the MSR's supply
 # for these emissions. No jump when one normal step gets as far.
 BAND_JUMP_AFTER = 3
 BAND_EDGE_MARGIN_MT = 5.0
 MAX_JUMP_FACTOR = 10.0
-
-
-# --fixed-price-2025: periods with a fixed allowance price instead of the bank
-# balance (for history-near years); the bank then starts after them from
-# the MSR TNAC of their last year. First guess of their net emissions (real Mt/yr):
-FIXED_PRICE: dict[int, float] = {}
-FIXED_PRICE_FIRST_GUESS_MT = 1200.0
 
 
 def credit_max_real_mt(period: int) -> float:
@@ -183,11 +373,18 @@ def credit_env(horizons) -> dict[str, str]:
     zero_cap = [y for y in horizons if msr.eu_ets_cap_mt(y) <= 0.0]
     if not zero_cap:  # runs ending before the cap reaches 0
         return {}
+    # --uk-linked: GB's removals count in the pool's credit, which grows by
+    # GB's share as its own credit did (UK 2030 cap relative to the EU's)
+    factor = 1.0 + (
+        outside_ets_cap_mt("GB", 2030, LINKED_TRANSPORT) / msr.eu_ets_cap_mt(2030)
+        if "GB" in LINKED_ETS_COUNTRIES
+        else 0.0
+    )
     return {
         "ETS_CREDIT_REMOVALS": "1",
         "ETS_CREDIT_REMOVALS_FROM_YEAR": str(min(zero_cap)),
         "ETS_CREDIT_MAX_MT": json.dumps(
-            {str(p): SCOPE_SCALE * credit_max_real_mt(p) for p in horizons}
+            {str(p): credit_max_real_mt(p) * factor for p in horizons}
         ),
     }
 
@@ -200,16 +397,16 @@ def period_years(period: int) -> list[int]:
 def check_bank(period: int, bank_real: float, bank_model_mt: float | None) -> None:
     """
     The bank implied by supply and measured net emissions must match the
-    model's own EtsBank variable; a mismatch means the solve counted emissions
-    differently from the driver (e.g. a stale constraint module).
+    model's own TNAC_model variable (the bank); a mismatch means the solve
+    counted emissions differently from the driver (e.g. a stale constraint
+    module).
     """
     if bank_model_mt is None:
         return
-    model_real = bank_model_mt / SCOPE_SCALE
-    if abs(model_real - bank_real) > max(5.0, 0.01 * abs(model_real)):
+    if abs(bank_model_mt - bank_real) > max(5.0, 0.01 * abs(bank_model_mt)):
         raise RuntimeError(
-            f"bank mismatch in {period}: driver {bank_real:.1f} Mt vs model EtsBank "
-            f"{model_real:.1f} Mt (real units) - emissions accounting differs"
+            f"bank mismatch in {period}: driver {bank_real:.1f} Mt vs model TNAC_model "
+            f"{bank_model_mt:.1f} Mt (real units) - emissions accounting differs"
         )
 
 
@@ -232,7 +429,7 @@ def simulate_msr(state, years, net_real_by_year):
     for year in years:
         result = msr.step(
             prev_state=state,
-            cap_mt=msr.eu_ets_cap_mt(year),
+            cap_mt=pool_cap_mt(year),
             emissions_mt=net_real_by_year[year],
         )
         steps.append(result)
@@ -240,60 +437,58 @@ def simulate_msr(state, years, net_real_by_year):
     return steps
 
 
+def secant_factor(
+    x: float, r: float, x_prev: float | None, r_prev: float | None
+) -> float:
+    """
+    Weight f of the residual r = msr_supply - x in the next guess x + f r: the
+    root of the line through (x_prev, r_prev) and (x, r), bounded to
+    [MIN_RELAXATION, MAX_SECANT_FACTOR]; 1 without a previous point, without
+    a move, or if the residual grew in the direction moved.
+    """
+    if x_prev is None or r_prev is None:
+        return 1.0
+    dx, dr = x - x_prev, r_prev - r
+    if abs(dx) < 1e-6:
+        return 1.0
+    if abs(dr) < 1e-9:  # the move did not change the residual: go further
+        return MAX_SECANT_FACTOR
+    f = dx / dr
+    if f <= 0:
+        return 1.0
+    return min(max(f, MIN_RELAXATION), MAX_SECANT_FACTOR)
+
+
 class SupplyUpdate:
     """
-    Update rule of a window's supply guess: x_next = x + factor * (x_msr - x)
-    for the supply of both periods (and the TNAC guess of a priced period), or
-    a band jump (see BAND_JUMP_AFTER).
+    Band jump of a window (see BAND_JUMP_AFTER): tracks the change of the MSR
+    TNAC between iterations and returns a TNAC target when it drifts in the band.
+    The supply itself moves by the secant step (secant_factor).
     """
 
     def __init__(self):
-        self.relaxation = SUPPLY_RELAXATION
-        self.step = 1.0  # factor of the update that produced the current guess
         self.previous_tnac: dict[int, float] | None = None
-        self.previous_signed: dict[int, float] | None = None
-        self.previous_from_jump = False  # previous_signed is a jump's own move
-        # same-sign changes of the P1 TNAC inside the band, per unit step
+        # same-sign changes of the P1 TNAC inside the band
         self.drift: list[float] = []
         self.jumps = 0
-        self.kind = "step"
+        self.jumped = False  # the current guess comes from a band jump
 
-    def change(self, msr_tnac: dict[int, float]) -> tuple[float, float]:
-        """
-        Largest change of the MSR TNAC since the last iteration, raw and scaled
-        by the step: a damped update moves the TNAC only by that fraction.
-        """
+    def change(self, msr_tnac: dict[int, float]) -> float:
+        """Largest change of the MSR TNAC since the last iteration."""
         if self.previous_tnac is None:
-            return math.inf, math.inf
-        raw = max(abs(msr_tnac[p] - self.previous_tnac[p]) for p in msr_tnac)
-        return raw, raw / self.step
+            return math.inf
+        return max(abs(msr_tnac[p] - self.previous_tnac[p]) for p in msr_tnac)
 
-    def next(self, msr_tnac: dict[int, float], y1: int) -> tuple[float, float | None]:
+    def next(self, msr_tnac: dict[int, float], y1: int) -> float | None:
         """
-        Record this iteration's MSR TNAC; return the weight of the MSR supply in
-        the next guess and, for a band jump, the TNAC target at the end of P1.
+        Record this iteration's MSR TNAC; return the TNAC target at the end of
+        P1 for a band jump, or None.
         """
-        signed = (
-            {p: msr_tnac[p] - self.previous_tnac[p] for p in msr_tnac}
-            if self.previous_tnac is not None
-            else None
-        )
-        jumped = self.kind == "band jump"
-        factor, target, self.kind = self.relaxation, None, "step"
-        if signed is not None:
-            # the jump's own move and the reversal right after it (an
-            # overshoot) are no oscillation of the iteration: no damping
-            if (
-                self.previous_signed is not None
-                and not jumped
-                and not self.previous_from_jump
-            ):
-                p = max(signed, key=lambda q: abs(signed[q]))
-                if signed[p] * self.previous_signed[p] < 0:  # oscillation
-                    self.relaxation = max(MIN_RELAXATION, self.relaxation / 2)
-                    factor, self.kind = self.relaxation, "damped step"
+        jumped, self.jumped = self.jumped, False
+        target = None
+        if self.previous_tnac is not None:
             lower, upper = msr.UPPER_THRESHOLD_MT, msr.SPECIAL_REGIME_UPPER_MT
-            rate = signed[y1] / self.step
+            rate = msr_tnac[y1] - self.previous_tnac[y1]
             if jumped or not lower < msr_tnac[y1] <= upper or rate == 0:
                 # the change a jump causes says nothing about the drift
                 self.drift = []
@@ -312,12 +507,10 @@ class SupplyUpdate:
                 estimate = msr_tnac[y1] + rate * q / (1 - q) if q < 1 else edge
                 goal = min(estimate, edge) if rate > 0 else max(estimate, edge)
                 if abs(goal - msr_tnac[y1]) > abs(rate):
-                    target, factor, self.kind = goal, 1.0, "band jump"
+                    target, self.jumped = goal, True
                     self.jumps += 1
-        self.previous_tnac, self.previous_signed = msr_tnac, signed
-        self.previous_from_jump = jumped
-        self.step = factor
-        return factor, target
+        self.previous_tnac = msr_tnac
+        return target
 
 
 def extend_to_target(
@@ -366,7 +559,6 @@ class WindowResult:
     steps: list
     msr_tnac: dict[int, float]
     model_tnac: dict[int, float]
-    jumps: int
 
 
 def iterate_window(
@@ -378,16 +570,16 @@ def iterate_window(
     committed_net: dict[int, float],
     seed,
     supply_real: dict[int, float],
-    tnac_guess: float | None = None,
     log: Callable[[str], None] = lambda m: print(m, flush=True),
+    guess_msr_tnac: dict[int, float] | None = None,
 ) -> WindowResult:
     """
     MSR fixed-point loop of one window. `solve(start, supply_real)` solves the
-    window from the bank (or, for a priced P1, the TNAC guess) `start` and
-    returns the result dict of RollingRun.solve_window; `tnac_guess` is given
-    for a window whose P1 has a fixed price.
+    window from the bank `start` and returns the result dict of
+    RollingRun.solve_window. `guess_msr_tnac` is the MSR TNAC per period that
+    produced `supply_real` (a converged warm start): the first iteration's
+    TNAC change is then measured against it.
     """
-    priced = tnac_guess is not None
     window_years = years[y1] + years[y2]
 
     def msr_at(net_real: dict[int, float]):
@@ -407,15 +599,21 @@ def iterate_window(
         return tnac, supply
 
     update = SupplyUpdate()
+    if guess_msr_tnac is not None:
+        update.previous_tnac = dict(guess_msr_tnac)
     converged = False
     previous_net = None
+    tnac_history: list[dict[int, float]] = []
+    repeats = 0
+    secant_prev = None  # (supply guess, residual) per period of the last iteration
+    gap_history: list[tuple[dict[int, float], dict[int, float]]] = []
     for iteration in range(1, MAX_ITERATIONS + 1):
         log(
             f"[rolling-msr] window {y1}-{y2} iter {iteration}: bank={bank_real:.1f} "
             f"supply={ {p: round(s, 1) for p, s in supply_real.items()} } (real Mt/yr)"
         )
-        res = solve(tnac_guess if priced else bank_real, supply_real)
-        net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in (y1, y2)}
+        res = solve(bank_real, supply_real)
+        net_real = {p: res["net_model_mt"][p] for p in (y1, y2)}
         annual = window_annual(net_real, years, committed_net)
         net_by_year = {**committed_net, **annual}
         all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
@@ -428,18 +626,15 @@ def iterate_window(
             unfloored[s.year] = running
         # gap the window starts with: the model bank handed on vs the MSR at the
         # end of the committed years (non-zero after an unconverged window); the
-        # window cannot close it, so the consistency test measures the gap on top
+        # window cannot close it, so the gap test measures the gap on top
         inherited = bank_real - (
             unfloored[max(committed_net)] if committed_net else seed.tnac_mt
         )
         model_tnac, msr_tnac, msr_supply, model_raw, msr_raw = {}, {}, {}, {}, {}
         cum, offset = bank_real, 0
         for p in (y1, y2):
-            if priced and p == y1:
-                cum = tnac_guess  # no bank in the priced period: the model starts from this TNAC
-            else:
-                cum += len(years[p]) * (supply_real[p] - net_real[p])
-                check_bank(p, cum, res["bank_model_mt"][p])
+            cum += len(years[p]) * (supply_real[p] - net_real[p])
+            check_bank(p, cum, res["bank_model_mt"][p])
             model_tnac[p] = max(cum, 0.0)
             model_raw[p], msr_raw[p] = cum, unfloored[years[p][-1]]
             period_steps = steps[offset : offset + len(years[p])]
@@ -448,26 +643,60 @@ def iterate_window(
             msr_supply[p] = sum(
                 s.auctioned_mt + s.free_allocated_mt for s in period_steps
             ) / len(years[p])
-        raw_change, change = update.change(msr_tnac)
+        change = update.change(msr_tnac)
         log(
             f"[rolling-msr] window {y1}-{y2} iter {iteration}: net={ {p: round(v, 1) for p, v in net_real.items()} } "
             f"price={res['price_eur_per_t']} model_tnac={ {p: round(v, 1) for p, v in model_tnac.items()} } "
             f"msr_tnac={ {p: round(v, 1) for p, v in msr_tnac.items()} } "
             f"model-msr={ {p: round(model_tnac[p] - msr_tnac[p], 1) for p in (y1, y2)} } "
             f"unfloored model-msr={ {p: round(model_raw[p] - msr_raw[p], 1) for p in (y1, y2)} } "
-            f"inherited={inherited:.1f} msr_tnac_change={raw_change:.1f} Mt (/step {update.step:g} = {change:.1f})"
+            f"inherited={inherited:.1f} msr_tnac_change={change:.1f} Mt"
         )
-        consistent = all(
-            abs(model_raw[p] - msr_raw[p] - inherited)
-            <= CONSISTENCY_TOLERANCE * max(abs(msr_raw[p]), TNAC_REF_FLOOR_MT)
-            for p in (y1, y2)
+        fixed_point = all(
+            abs(msr_supply[p] - supply_real[p]) <= FIXED_POINT_TOL_MT for p in (y1, y2)
         )
-        if change <= TNAC_ITERATION_TOL_MT and consistent:
+        gap = {p: model_raw[p] - msr_raw[p] - inherited for p in (y1, y2)}
+        # both periods: the P2 supply sets the P1 price through banking
+        if fixed_point or all(abs(g) <= GAP_TOL_MT for g in gap.values()):
+            log(
+                f"[rolling-msr] window {y1}-{y2}: model-MSR gap "
+                f"{ {p: round(g, 1) for p, g in gap.items()} } Mt within "
+                f"{GAP_TOL_MT:g} Mt{' (fixed point)' if fixed_point else ''} - "
+                f"converged after {iteration} iterations"
+            )
+            converged = True
+            break
+        gap_history.append((gap, dict(supply_real)))
+        if lookahead_swing(gap_history, y1, y2, GAP_TOL_MT, len(years[y2])):
+            recent = [s[y2] for _, s in gap_history[-SWING_P1_ITERATIONS:]]
+            log(
+                f"[rolling-msr] window {y1}-{y2}: model-MSR gap "
+                f"{ {p: round(g, 1) for p, g in gap.items()} } Mt; {y1} within "
+                f"{GAP_TOL_MT:g} Mt, {y2} swinging (signs "
+                f"{ [round(g[y2], 1) for g, _ in gap_history[-SWING_SIGN_CHANGES - 2:]] } Mt "
+                f"for {y2} supply {min(recent):.1f}-{max(recent):.1f} Mt/yr) - "
+                f"accepted (look-ahead swing) after {iteration} iterations"
+            )
             converged = True
             break
         if iteration == MAX_ITERATIONS:
             break
-        factor, target = update.next(msr_tnac, y1)
+        tnac_history.append(dict(msr_raw))  # unfloored: an empty P2 bank is no cycle
+        if len(tnac_history) >= 3 and all(
+            abs(tnac_history[-1][p] - tnac_history[-3][p]) <= CYCLE_TOL_MT
+            for p in (y1, y2)
+        ):
+            repeats += 1
+        else:
+            repeats = 0
+        if repeats >= CYCLE_REPEATS:
+            log(
+                f"[rolling-msr] window {y1}-{y2}: limit cycle of the MSR TNAC "
+                f"({tnac_history[-2][y1]:.1f} <-> {tnac_history[-1][y1]:.1f} Mt), "
+                f"stopped after {iteration} iterations"
+            )
+            break
+        target = update.next(msr_tnac, y1)
         if target is not None and previous_net is not None:
             m, jump_tnac, jump_supply = extend_to_target(
                 msr_at, net_real, previous_net, y1, target
@@ -478,20 +707,26 @@ def iterate_window(
                 f"{m:.2f} x the last change of net emissions"
             )
             supply_real = jump_supply
-            if priced:
-                tnac_guess = jump_tnac[y1]
+            secant_prev = None  # a jump is no step along the residual
         else:
-            if update.kind != "step":
-                log(
-                    f"[rolling-msr] window {y1}-{y2}: {update.kind} with factor {factor:.2f} "
-                    f"(TNAC end of {years[y1][-1]} {msr_tnac[y1]:.1f} Mt)"
+            residual = {p: msr_supply[p] - supply_real[p] for p in (y1, y2)}
+            factors = {
+                p: secant_factor(
+                    supply_real[p],
+                    residual[p],
+                    *(secant_prev[p] if secant_prev else (None, None)),
                 )
-            supply_real = {
-                p: supply_real[p] + factor * (msr_supply[p] - supply_real[p])
                 for p in (y1, y2)
             }
-            if priced:
-                tnac_guess += factor * (msr_tnac[y1] - tnac_guess)
+            secant_prev = {p: (supply_real[p], residual[p]) for p in (y1, y2)}
+            log(
+                f"[rolling-msr] window {y1}-{y2}: secant step, residual "
+                f"{ {p: round(v, 1) for p, v in residual.items()} } Mt/yr, factor "
+                f"{ {p: round(f, 2) for p, f in factors.items()} }"
+            )
+            supply_real = {
+                p: supply_real[p] + factors[p] * residual[p] for p in (y1, y2)
+            }
         previous_net = net_real
     if not converged:
         log(
@@ -507,7 +742,6 @@ def iterate_window(
         steps,
         msr_tnac,
         model_tnac,
-        update.jumps,
     )
 
 
@@ -523,8 +757,45 @@ class RollingRun:
         self.base = config["run"]["name"]
         self.horizons = [int(y) for y in config["planning_horizons"]]
         self.windows = list(zip(self.horizons[:-1], self.horizons[1:]))
-        self.run = f"{self.base}_{suffix}{args.tag}"
-        self.seed_run = f"{self.base}_seed{self.horizons[0]}{getattr(args, 'seed_tag', '')}"
+        self.efuel_zero_rating = bool(getattr(args, "efuel_zero_rating", False))
+        # _ef: e-fuels from DAC/biogenic CO2 zero-rated in the ETS
+        ef = "_ef" if self.efuel_zero_rating else ""
+        # _fc: fossil CO2 captured but not stored charged at the source
+        self.fossil_ccu_charge = bool(getattr(args, "fossil_ccu_charge", False))
+        ef += "_fc" if self.fossil_ccu_charge else ""
+        # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
+        self.uk_linked = bool(getattr(args, "uk_linked", False))
+        ef += "_ukl" if self.uk_linked else ""
+        # _fs: refining and oil and gas production emissions in the model
+        # (industry.oil_refining_emissions and gas_upstream_emissions), so the
+        # ETS scope covers them (needed without a scope scale)
+        industry = config.get("industry", {})
+        self.fuel_supply = (
+            industry.get("oil_refining_emissions", 0) > 0
+            and industry.get("gas_upstream_emissions", 0) > 0
+        )
+        ef += "_fs" if self.fuel_supply else ""
+        # _gt<tol>swr: gap rule with secant step, look-ahead swing and band
+        # jump on the raw TNAC drift (rolling);
+        # _gt<tol>: the same gap test in the PF driver (run only, the seed is
+        # the same)
+        gap_tol = getattr(args, "gap_tol", None)
+        conv = ""
+        if gap_tol is not None:
+            conv = f"_gt{gap_tol:g}" + ("swr" if suffix == SUFFIX else "")
+        # _ukb: linked GB brings its end-2025 bank into the pool (run only)
+        conv += "_ukb" if self.uk_linked else ""
+        self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
+        self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
+        self.ets_transport = bool(getattr(args, "ets_transport", False))
+        self.seed_run = (
+            f"{self.base}_seed{self.horizons[0]}{getattr(args, 'seed_tag', '')}"
+            + ("_uk" if self.non_ets_policy else "")
+            + ("_avm" if self.ets_transport else "")
+            + ef
+            # _ns: seed cap in real units (no scope scale)
+            + "_ns"
+        )
         self.shared = REPO_ROOT / "resources" / self.base
         self.results = REPO_ROOT / "results" / self.run
         self.cores = args.cores
@@ -543,6 +814,10 @@ class RollingRun:
             limits = {int(y): float(v) for y, v in json.loads(args.seq_limit).items()}
             self.extra["sector"] = {"co2_sequestration_potential": limits}
             print(f"[ets] CO2 sequestration limits: {limits} Mt/yr", flush=True)
+        # shared resources built per run on top of PER_RUN (windows only, not
+        # the seed): snapshot_weightings for a run at another temporal
+        # resolution than the base (coarse pass of --warm-start)
+        self.extra_exclude = list(getattr(args, "extra_exclude", None) or [])
         self.env = {}
 
     def snakemake(self, overlay: Path, targets, env: dict, rebuild: bool | None = True):
@@ -619,15 +894,38 @@ class RollingRun:
             ),
         )
         env = self.common_env()
-        env["ETS_CAP_MT"] = str(SEED_CAP_MT)
+        env["ETS_CAP_MT"] = str(
+            SEED_CAP_MT
+            + (SEED_TRANSPORT_MT if self.ets_transport else 0.0)
+            # --uk-linked: GB's seed-year UK ETS cap in model scope
+            + (outside_ets_cap_mt("GB", y0, self.ets_transport) if self.uk_linked else 0.0)
+            + (SEED_FUEL_SUPPLY_MT if self.fuel_supply else 0.0)
+        )
         env["FIRST_HORIZON_BUILD_CAP"] = str(SEED_BUILD_CAP)
+        if self.non_ets_policy:
+            env.update(self.outside_ets_env([y0]))
         self.snakemake(overlay, solved, env, rebuild=False)
         emissions_json = solved.parent.parent / f"emissions_{y0}.json"
-        if not emissions_json.exists():
+        stored = (
+            json.loads(emissions_json.read_text()) if emissions_json.exists() else {}
+        )
+        if not stored or (self.non_ets_policy and "esr_mt" not in stored):
             n = pypsa.Network(str(solved))
             total = w.atmosphere_emissions_mt(n)
-            ets = w.ets_emissions_mt(n, y0)
+            # net of zero-rated e-fuels (single-year solve: Mt over one year)
+            ets = (
+                w.ets_emissions_mt(n, y0)
+                - n.meta.get("ets_efuel_zero_rating_mt", {}).get("EtsEfuelZeroRating", 0.0)
+                + n.meta.get("ets_fossil_ccu_charge_mt", {}).get("EtsFossilCcuCharge", 0.0)
+            )
             emissions = {"total_mt": total, "ets_mt": ets, "non_ets_mt": total - ets}
+            if self.non_ets_policy:
+                emissions["esr_mt"] = w.esr_emissions_mt(n)
+            if self.non_ets_policy and OUTSIDE_ETS_COUNTRIES:
+                shares = w.country_shares(self.shared, [y0], OUTSIDE_ETS_COUNTRIES)
+                emissions["outside_ets_mt"] = w.outside_ets_emissions_mt(
+                    n, y0, OUTSIDE_ETS_COUNTRIES, shares
+                )
             w.dump_json(emissions_json, emissions)
             print(
                 f"[rolling-msr] seed {y0}: ETS price "
@@ -658,6 +956,76 @@ class RollingRun:
         )
         return caps
 
+    def outside_ets_env(self, years) -> dict[str, str]:
+        """
+        OUTSIDE_ETS_CAP_MT for `years`: per country in OUTSIDE_ETS_COUNTRIES,
+        outside_ets_cap_mt (legislated cap in model scope), with
+        OUTSIDE_ETS_COUNTRY_SHARE for the EU-level links.
+        """
+        if not OUTSIDE_ETS_COUNTRIES:  # --uk-linked: no separate cap left
+            return {}
+        caps = {
+            str(y): {
+                c: outside_ets_cap_mt(c, y, self.ets_transport) for c in OUTSIDE_ETS_COUNTRIES
+            }
+            for y in years
+        }
+        print(
+            f"[rolling-msr] UK ETS cap (Mt/yr, model scope): "
+            f"{ {y: {c: round(v, 1) for c, v in cap.items()} for y, cap in caps.items()} }",
+            flush=True,
+        )
+        # removal credit as for the EU ETS, from the year the EU cap reaches 0:
+        # the EU credit cap scaled by the country's 2030 cap relative to the
+        # EU 2030 cap (model scope)
+        credit_years = [int(y) for y in years if msr.eu_ets_cap_mt(int(y)) <= 0.0]
+        credit = {
+            str(y): {
+                c: credit_max_real_mt(y)
+                * outside_ets_cap_mt(c, 2030, self.ets_transport)
+                / msr.eu_ets_cap_mt(2030)
+                for c in OUTSIDE_ETS_COUNTRIES
+            }
+            for y in credit_years
+        }
+        if credit:
+            print(
+                f"[rolling-msr] UK removal credit cap (Mt/yr, model scope): "
+                f"{ {y: {c: round(v, 2) for c, v in m.items()} for y, m in credit.items()} }",
+                flush=True,
+            )
+        return {
+            "OUTSIDE_ETS_CAP_MT": json.dumps(caps),
+            "OUTSIDE_ETS_COUNTRY_SHARE": json.dumps(
+                w.country_shares(self.shared, self.horizons, OUTSIDE_ETS_COUNTRIES)
+            ),
+            "OUTSIDE_ETS_CREDIT_MAX_MT": json.dumps(credit),
+        }
+
+    def non_ets_policy_env(self) -> dict[str, str]:
+        """
+        Caps of --non-ets-policy for the solves after the seed:
+        - OUTSIDE_ETS_CAP_MT: UK and Swiss ETS sectors per country, every
+          horizon incl. the seed year's period of the first window;
+        - ESR_CAP_MT: emissions in the Effort Sharing-like scope (all countries,
+          one pool) of the seed x esr_level(year) / esr_level(seed year).
+        """
+        y0 = self.horizons[0]
+        seed = json.loads(
+            (REPO_ROOT / "results" / self.seed_run / f"emissions_{y0}.json").read_text()
+        )
+        esr = {
+            str(y): seed["esr_mt"] * esr_level(y) / esr_level(y0)
+            for y in self.horizons
+            if y > y0
+        }
+        print(
+            f"[rolling-msr] ESR cap (Mt/yr, {y0} level {seed['esr_mt']:.1f}): "
+            f"{ {y: round(c, 1) for y, c in esr.items()} }",
+            flush=True,
+        )
+        return {**self.outside_ets_env(self.horizons), "ESR_CAP_MT": json.dumps(esr)}
+
     def window_file(self, y1: int, y2: int) -> Path:
         return self.results / "windows" / f"window_{y1}_{y2}.nc"
 
@@ -687,6 +1055,7 @@ class RollingRun:
             years,
             brownfield,
             extra,
+            self.extra_exclude,
         )
 
     def clear_composed(self, years) -> None:
@@ -708,26 +1077,55 @@ class RollingRun:
         env["GRID_PATH_IDLE_FIX"] = "1"  # no capacity for links not yet active
         env["ETS_TNAC_WINDOW"] = json.dumps(
             {
-                "initial_tnac_mt": SCOPE_SCALE * bank_real,
-                "supply_by_year": {
-                    str(y): SCOPE_SCALE * supply_real[y]
-                    for y in years
-                    if y not in FIXED_PRICE
-                },
+                "initial_tnac_mt": bank_real,
+                "supply_by_year": {str(y): supply_real[y] for y in years},
             }
-        )
-        env["ETS_FIXED_PRICE"] = json.dumps(
-            {str(y): FIXED_PRICE[y] for y in years if y in FIXED_PRICE}
         )
         env["PF_PERIOD_YEARS"] = json.dumps({str(p): period_years(p) for p in years})
         target = self.results / "networks" / f"solved_{years[1]}.nc"
         self.snakemake(overlay, target, env)
         n = pypsa.Network(str(target))
+        # solve_network stores the ETS results (prices, credit, bank) only for
+        # an optimal solve: a sub-optimal barrier stop is solved once more with
+        # the homogeneous barrier, and never committed
+        if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
+            retry = overlay.with_name(overlay.stem + "_retry.yaml")
+            w.write_overlay(
+                retry,
+                w.merge(
+                    yaml.safe_load(overlay.read_text(encoding="utf-8")),
+                    {
+                        "solving": {
+                            "solver_options": {
+                                self.solver_options: {"BarHomogeneous": 1}
+                            }
+                        }
+                    },
+                ),
+            )
+            print(
+                f"[rolling-msr] window {years[0]}-{years[1]}: not solved to optimality, "
+                "solving again with BarHomogeneous=1",
+                flush=True,
+            )
+            self.snakemake(retry, target, env)
+            n = pypsa.Network(str(target))
+            if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
+                raise RuntimeError(
+                    f"window {years[0]}-{years[1]} not solved to optimality "
+                    "(no ETS results in the solved network)"
+                )
         gross = w.ets_emissions_by_period_mt(n)
         total = w.atmosphere_emissions_by_period_mt(n)
         credit = n.meta.get("ets_removal_credit_mt", {})
+        zero_rated = n.meta.get("ets_efuel_zero_rating_mt", {})
+        charged = n.meta.get("ets_fossil_ccu_charge_mt", {})
         net_model = {
-            y: gross[y] - credit.get(f"EtsRemovalCredit-{y}", 0.0) for y in years
+            y: gross[y]
+            - credit.get(f"EtsRemovalCredit-{y}", 0.0)
+            - zero_rated.get(f"EtsEfuelZeroRating-{y}", 0.0)
+            + charged.get(f"EtsFossilCcuCharge-{y}", 0.0)
+            for y in years
         }
         out = {
             "net_model_mt": net_model,
@@ -767,7 +1165,7 @@ class RollingRun:
         years = {y for y1, _ in windows for y in period_years(y1)}
         summary = {k: v for k, v in progress["summary"].items() if k in keep}
         last_y1 = windows[-1][0]
-        bank_real = summary[keep[-1]]["bank_model_mt"][str(last_y1)] / SCOPE_SCALE
+        bank_real = summary[keep[-1]]["bank_model_mt"][str(last_y1)]
         w.dump_json(
             self.results / "rolling_msr_progress.json",
             {
@@ -840,10 +1238,49 @@ def parse_args():
         "(sensitivity variants of a base run; same fixed point, fewer iterations)",
     )
     parser.add_argument(
-        "--fixed-price-2025",
-        type=float,
+        "--extra-exclude",
+        nargs="*",
         default=None,
-        help="fixed allowance price (EUR/t) for the 2025 period instead of the bank (test _p25)",
+        help="shared resources the windows build per run (e.g. snapshot_weightings "
+        "for a coarse pass at another temporal resolution than the base)",
+    )
+    parser.add_argument(
+        "--ets-transport",
+        action="store_true",
+        help="aviation (intra-EEA) and maritime (with the 2024-2025 phase-in) in the EU "
+        "ETS: coverage shares ETS_TRANSPORT_COVERAGE, seed cap + their covered 2025 "
+        "emissions (required: the cap counts them; needs "
+        "sector.transport_emission_buses; seed run <seed>_avm)",
+    )
+    parser.add_argument(
+        "--efuel-zero-rating",
+        action="store_true",
+        help="zero-rate e-fuels made from CO2 of direct air capture or biogenic capture "
+        "in the EU ETS (ETS_EFUEL_ZERO_RATING), jointly bounded with the removal "
+        "credits so no captured tonne counts twice (run and seed suffix _ef)",
+    )
+    parser.add_argument(
+        "--fossil-ccu-charge",
+        action="store_true",
+        help="charge fossil CO2 captured but not stored at its source in the EU ETS "
+        "(ETS_FOSSIL_CCU_CHARGE), with e-fuels made from it zero-rated; replaces "
+        "the ban on fossil CO2 in fuels (run and seed suffix _fc)",
+    )
+    parser.add_argument(
+        "--non-ets-policy",
+        action="store_true",
+        help="policies outside the EU ETS: UK and Swiss ETS sectors capped per country "
+        "from the seed year on (legislated caps to 2030 in model scope, then the EU "
+        "ETS cap's relative reduction; seed run <seed>_uk), and after the seed year "
+        "an Effort Sharing cap (-40 %% vs 2005 in 2030, the 2025-2030 pace after) on "
+        "all non-ETS emissions without aviation, shipping and cracker plastics carbon",
+    )
+    parser.add_argument(
+        "--uk-linked",
+        action="store_true",
+        help="GB's UK ETS linked to the EU ETS over the whole horizon (UK-EU linking "
+        "agreement): one allowance pool with the UK cap (pool_cap_mt), GB emitters "
+        "in the ETS like CH, no separate UK cap (run and seed suffix _ukl)",
     )
     parser.add_argument(
         "--non-ets-reduction",
@@ -853,6 +1290,16 @@ def parse_args():
         "(myopic 2025 optimum of the seed run) by this fraction until 2050, then flat",
     )
     parser.add_argument(
+        "--gap-tol",
+        type=float,
+        default=GAP_TOL_MT,
+        help="convergence tolerance in Mt (default 50): commit a window when |model TNAC - MSR TNAC - inherited gap| <= this "
+        "many Mt at the end of both periods, unfloored (or at a fixed point); supply "
+        "update by a secant step per period; also accepted when "
+        "the committed period meets it and the look-ahead gap swings in sign for nearly "
+        "unchanged look-ahead supply (run suffix _gt<tol>swr)",
+    )
+    parser.add_argument(
         "--grid-path",
         default=None,
         help="transmission path CSV instead of the one built from the shared resources",
@@ -860,28 +1307,71 @@ def parse_args():
     return parser.parse_args()
 
 
+def apply_policy_options(rr: RollingRun, args) -> None:
+    """
+    Scope and environment of --ets-transport, --efuel-zero-rating and
+    --fossil-ccu-charge (also used by cluster/run_perfect_msr_2060.py, which
+    reads pool_cap_mt from this module). Before rr.seed().
+    """
+    global LINKED_TRANSPORT
+    # no scope scale: the real cap only fits a model that covers the whole ETS
+    # scope, aviation and maritime included and the fuel supply
+    if not args.ets_transport or not rr.fuel_supply:
+        raise SystemExit(
+            "the real ETS cap needs the whole ETS scope in the model: run with "
+            "--ets-transport and config/config.fuelsupply.yaml "
+            "(industry.oil_refining_emissions and gas_upstream_emissions > 0)"
+        )
+    if rr.uk_linked:
+        link_gb()
+        # the driver's own emission accounting (ets_workflow) reads it too
+        rr.env["ETS_LINKED_EXTRA_COUNTRIES"] = json.dumps(["GB"])
+        os.environ["ETS_LINKED_EXTRA_COUNTRIES"] = rr.env["ETS_LINKED_EXTRA_COUNTRIES"]
+    if args.ets_transport:
+        # aviation and maritime in the EU ETS: every solve counts their
+        # coverage share
+        LINKED_TRANSPORT = True
+        rr.env["ETS_TRANSPORT_COVERAGE"] = json.dumps(w.transport_coverage(rr.horizons))
+        # UK and Swiss ETS aviation and maritime (used with --non-ets-policy)
+        rr.env["OUTSIDE_ETS_TRANSPORT_COVERAGE"] = json.dumps(
+            w.outside_transport_coverage(rr.horizons)
+        )
+        # the driver's own emission accounting (ets_workflow) reads them too
+        for key in ["ETS_TRANSPORT_COVERAGE", "OUTSIDE_ETS_TRANSPORT_COVERAGE"]:
+            os.environ[key] = rr.env[key]
+    if rr.efuel_zero_rating:
+        rr.env["ETS_EFUEL_ZERO_RATING"] = "1"
+    if rr.fossil_ccu_charge:
+        rr.env["ETS_FOSSIL_CCU_CHARGE"] = "1"
+
+
 def main() -> None:
+    global GAP_TOL_MT
     args = parse_args()
+    GAP_TOL_MT = args.gap_tol
     rr = RollingRun(args)
-    if args.fixed_price_2025 is not None:
-        FIXED_PRICE[rr.horizons[0]] = args.fixed_price_2025
+    apply_policy_options(rr, args)
 
     rr.prepare()
     seed_network = rr.seed()
     rr.env.update(credit_env(rr.horizons))
+    if args.non_ets_reduction is not None and args.non_ets_policy:
+        raise SystemExit("--non-ets-reduction and --non-ets-policy exclude each other")
     if args.non_ets_reduction is not None:
         rr.env["NON_ETS_CAP_MT"] = json.dumps(rr.non_ets_caps(args.non_ets_reduction))
+    if args.non_ets_policy:
+        rr.env.update(rr.non_ets_policy_env())
 
     out_csv = rr.results / "msr_state.csv"
     summary_path = rr.results / "rolling_msr_summary.json"
     progress_path = rr.results / "rolling_msr_progress.json"
-    print(f"[rolling-msr] run={rr.run} scope scale={SCOPE_SCALE:.4f}", flush=True)
+    print(f"[rolling-msr] run={rr.run}", flush=True)
     if args.resume_from and not progress_path.exists():
-        source = rr.run[: -len(SUFFIX + args.tag)] + args.resume_from
+        source = f"{rr.base}_{args.resume_from}"
         rr.resume_from(source, args.resume_windows)
     warm = {}
     if args.warm_start:
-        source = rr.run[: -len(SUFFIX + args.tag)] + args.warm_start
+        source = f"{rr.base}_{args.warm_start}"
         warm = json.loads(
             (REPO_ROOT / "results" / source / "rolling_msr_summary.json").read_text()
         )
@@ -890,7 +1380,7 @@ def main() -> None:
     # the next window starts from the model's own bank at the end of the
     # committed period, and in every iteration the MSR is simulated again from
     # history (end-2025) over all committed years and the window's years
-    seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
+    seed = seed_state()
     bank_real = seed.tnac_mt
     committed_net = {}  # calendar year -> committed net ETS emissions (real Mt/yr)
     rows, summary, committed_windows = [], {}, []
@@ -914,22 +1404,9 @@ def main() -> None:
         rr.clear_composed((y1, y2))
 
         years = {y1: period_years(y1), y2: period_years(y2)}
-        priced = y1 in FIXED_PRICE
-        if priced:  # the bank starts after y1: TNAC at the end of y1 from the MSR
-            guess = window_annual(
-                {y1: FIXED_PRICE_FIRST_GUESS_MT}, {y1: years[y1]}, committed_net
-            )
-            tnac_guess = simulate_msr(
-                seed, sorted({**committed_net, **guess}), {**committed_net, **guess}
-            )[-1].state.tnac_mt
-            print(
-                f"[rolling-msr] window {y1}-{y2}: {y1} at a fixed price of {FIXED_PRICE[y1]:g} EUR/t, "
-                f"bank from the end of {years[y1][-1]} (first guess {tnac_guess:.1f} Mt)",
-                flush=True,
-            )
         window_years = years[y1] + years[y2]
         supply_real = {
-            p: sum(msr.eu_ets_cap_mt(y) for y in ys) / len(ys)
+            p: sum(pool_cap_mt(y) for y in ys) / len(ys)
             for p, ys in years.items()
         }
         # better first guess (same fixed point): the MSR's supply for the
@@ -942,7 +1419,7 @@ def main() -> None:
             else None
         )
         if previous in summary:
-            estimate = summary[previous]["net_model_mt"][str(y1)] / SCOPE_SCALE
+            estimate = summary[previous]["net_model_mt"][str(y1)]
             guess_net = {
                 **committed_net,
                 **window_annual({y1: estimate, y2: estimate}, years, committed_net),
@@ -962,11 +1439,11 @@ def main() -> None:
                 f"(previous window's {y1})",
                 flush=True,
             )
+        guess_msr_tnac = None
         if f"{y1}-{y2}" in warm:
             base = warm[f"{y1}-{y2}"]
             supply_real = {p: base["supply_real_mt"][str(p)] for p in (y1, y2)}
-            if priced:
-                tnac_guess = base["msr_tnac_real_mt"][str(y1)]
+            guess_msr_tnac = {p: base["msr_tnac_real_mt"][str(p)] for p in (y1, y2)}
             print(
                 f"[rolling-msr] window {y1}-{y2}: first supply guess from the warm start "
                 f"{ {p: round(v, 1) for p, v in supply_real.items()} }",
@@ -974,10 +1451,7 @@ def main() -> None:
             )
 
         def solve(start: float, supply: dict[int, float]) -> dict:
-            res = rr.solve_window(overlay, (y1, y2), start, supply)
-            if priced:
-                res["price_eur_per_t"][y1] = FIXED_PRICE[y1]
-            return res
+            return rr.solve_window(overlay, (y1, y2), start, supply)
 
         out = iterate_window(
             solve,
@@ -988,7 +1462,7 @@ def main() -> None:
             committed_net,
             seed,
             supply_real,
-            tnac_guess if priced else None,
+            guess_msr_tnac=guess_msr_tnac,
         )
         iteration, res, supply_real = out.iterations, out.res, out.supply_real
         annual, steps, msr_tnac, model_tnac = (
@@ -1023,7 +1497,7 @@ def main() -> None:
                     "period": period,
                     "window": f"{y1}-{y2}",
                     "iterations": iteration,
-                    "real_cap_mt": msr.eu_ets_cap_mt(year),
+                    "real_cap_mt": pool_cap_mt(year),
                     "supply_guess_real_mt": supply_real[period],
                     "net_emissions_real_mt": annual[year],
                     "price_eur_per_t": res["price_eur_per_t"][period],
@@ -1040,12 +1514,7 @@ def main() -> None:
                 }
             )
         bank_model = res["bank_model_mt"].get(y1)
-        if priced:  # no model bank in a priced period: hand on the MSR TNAC
-            bank_real = msr_tnac[y1]
-        else:
-            bank_real = (
-                bank_model / SCOPE_SCALE if bank_model is not None else model_tnac[y1]
-            )
+        bank_real = bank_model if bank_model is not None else model_tnac[y1]
         with open(out_csv, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()

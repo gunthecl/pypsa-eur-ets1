@@ -16,13 +16,15 @@ Per iteration:
    year through 2026-2062 with the solve's net emissions and the real cap.
 3. New supply guess per period = the MSR's mean annual supply over the period
    undamped unless the gap stops shrinking (then halved). Converged when the
-   solve's and the MSR's TNAC agree within 5 % at the end of every period.
+   solve's and the MSR's TNAC, both without the floor at zero, agree within
+   50 Mt (--gap-tol) at the end of every period, or at a fixed point - the
+   same test as the rolling driver.
 Intermediate iterations use BarConvTol 1e-4; after convergence one final solve
 with the converged supply uses 1e-5.
 
 Same setup as the rolling runs (scripts/run_rolling_msr.py): shared resources
 of the base config, 2025 fleet fixed at the seed optimum, grid path, real cap
-scaled to the model's coverage (SCOPE_SCALE, see scripts/ets_workflow.py).
+in real units (the model covers the ETS scope, see scripts/ets_workflow.py).
 Centred periods: t stands for t-2..t+2 (2030 -> 2028-2032); the 2025 period
 only covers its future years 2026-2027 (history up to the published end-2025
 TNAC), in the ETS balance, its discount weight and the price conversion
@@ -37,8 +39,10 @@ iteration.
 Options for shorter test runs (e.g. on the laptop): --end-year truncates the
 horizon (2025..end-year), --initial-guess rolling:<rolling_msr_summary.json>
 starts from the converged supply of a rolling-window MSR run instead of the
-cap, --no-tunnel skips the cluster licence tunnel, --skip-final skips the final
-tight solve. Each combination gets its own run name.
+cap, --initial-guess pf:<pfmsr_state.json> from another PF run (coarse then
+fine: 200-segment PF first, then 730 segments), --no-tunnel skips the cluster
+licence tunnel, --skip-final skips the final tight solve. Each combination gets
+its own run name.
 """
 
 import argparse
@@ -68,26 +72,24 @@ from gurobi_hpc import (  # noqa: E402
 # through the licence proxy)
 pypsa.options.general.allow_network_requests = False
 
-SCOPE_SCALE = w.SCOPE_SCALE
 # _cov: ETS coverage revision, _crk: cracker CC + BOF CC cost fix, _tg: TYNDP
-# grid path, _li: annual emissions interpolated within each period
-SUFFIX = "pfmsrc" + rolling.CREDIT_TAG + "_cov_crk_tg_li"
-LAST_HISTORIC_YEAR = max(msr.PUBLISHED_TNAC_MT)  # end-2025 TNAC is published
-# converged when |model TNAC - MSR TNAC| <= 5 % x max(MSR TNAC, 220 Mt) in every
-# period: relative above 220 Mt, at least 11 Mt near an empty bank (as the
-# TNAC criterion of the rolling driver), no jump
-CONVERGENCE_TOLERANCE = 0.05
-TNAC_REF_FLOOR_MT = rolling.TNAC_REF_FLOOR_MT
+# grid path, _li: annual emissions interpolated within each period,
+# _rt: MSR release spread over 12 months from September, _ns: model and cap in
+# real units (no scope scale), _av: aviation cap
+SUFFIX = "pfmsrc" + rolling.CREDIT_TAG + "_cov_crk_tg_li_rt_ns_av"
+# converged (same test as the rolling driver) when |model TNAC - MSR TNAC| <=
+# --gap-tol (Mt, run suffix _gt<tol>) at the end of every period, both without
+# the floor at zero, or at a fixed point (MSR supply = supply guess within
+# FIXED_POINT_TOL_MT in every period). Unfloored: the model empties its bank by
+# 2060, so both floored TNACs are 0 there whatever the late supply. No
+# inherited gap (one horizon) and no look-ahead swing (no committed period)
+GAP_TOL_MT = rolling.GAP_TOL_MT
+FIXED_POINT_TOL_MT = rolling.FIXED_POINT_TOL_MT
 MAX_ITERATIONS = rolling.MAX_ITERATIONS
 SUPPLY_RELAXATION = 1.0  # weight of the MSR supply in the updated guess (halved if the gap does not shrink)
 MIN_RELAXATION = 0.25
 
 period_years = rolling.period_years
-
-
-def rel_error(model_tnac: float, msr_tnac: float) -> float:
-    """TNAC gap relative to the MSR TNAC, but never to less than TNAC_REF_FLOOR_MT."""
-    return abs(model_tnac - msr_tnac) / max(abs(msr_tnac), TNAC_REF_FLOOR_MT)
 
 
 class PerfectRun:
@@ -129,6 +131,7 @@ class PerfectRun:
             self.horizons,
             None,
             extra,
+            rr.extra_exclude,
         )
 
     def solve(
@@ -137,13 +140,8 @@ class PerfectRun:
         supply_real: dict[int, float],
         bank_real: float,
         keep_as: Path,
-        fixed_price: dict[int, float],
     ) -> dict:
-        """
-        One solve over all periods. Periods in fixed_price have that
-        allowance price instead of the bank balance; the bank then starts
-        after them at bank_real (the TNAC guess at their end).
-        """
+        """One solve over all periods, the bank starting at bank_real."""
         rr, horizons = self.rr, self.horizons
         env = rr.common_env()
         env["PYPSA_SKIP_IIS"] = "1"  # infeasible: fail at once, no IIS
@@ -152,31 +150,39 @@ class PerfectRun:
         )
         env["ETS_TNAC_WINDOW"] = json.dumps(
             {
-                "initial_tnac_mt": SCOPE_SCALE * bank_real,
-                "supply_by_year": {
-                    str(p): SCOPE_SCALE * supply_real[p]
-                    for p in horizons
-                    if p not in fixed_price
-                },
+                "initial_tnac_mt": bank_real,
+                "supply_by_year": {str(p): supply_real[p] for p in horizons},
             }
         )
-        env["ETS_FIXED_PRICE"] = json.dumps({str(p): v for p, v in fixed_price.items()})
         env["PF_PERIOD_YEARS"] = json.dumps({str(p): period_years(p) for p in horizons})
         target = rr.results / "networks" / f"solved_{horizons[-1]}.nc"
         rr.snakemake(overlay, target, env)
-        shutil.copy2(target, keep_as)
         n = pypsa.Network(str(target))
+        if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
+            retry = overlay.with_name(overlay.stem + "_retry.yaml")
+            w.write_overlay(retry, w.merge(yaml.safe_load(overlay.read_text(encoding="utf-8")),
+                {"solving": {"solver_options": {rr.solver_options: {"BarHomogeneous": 1}}}}))
+            print("[pfmsr] not solved to optimality, solving again with BarHomogeneous=1", flush=True)
+            rr.snakemake(retry, target, env)
+            n = pypsa.Network(str(target))
+            if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
+                raise RuntimeError("not solved to optimality (no ETS results in the solved network)")
+        shutil.copy2(target, keep_as)
         gross = w.ets_emissions_by_period_mt(n)
         credit = n.meta.get("ets_removal_credit_mt", {})
+        zero_rated = n.meta.get("ets_efuel_zero_rating_mt", {})
+        charged = n.meta.get("ets_fossil_ccu_charge_mt", {})
         out = {
             "net_model_mt": {
-                p: gross[p] - credit.get(f"EtsRemovalCredit-{p}", 0.0) for p in horizons
+                p: gross[p]
+                - credit.get(f"EtsRemovalCredit-{p}", 0.0)
+                - zero_rated.get(f"EtsEfuelZeroRating-{p}", 0.0)
+                + charged.get(f"EtsFossilCcuCharge-{p}", 0.0)
+                for p in horizons
             },
             "gross_model_mt": {p: gross[p] for p in horizons},
             "price_eur_per_t": {
-                p: fixed_price.get(
-                    p, n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
-                )
+                p: n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
                 for p in horizons
             },
             "bank_model_mt": {
@@ -189,53 +195,82 @@ class PerfectRun:
 
 def msr_response(
     net_real: dict[int, float], horizons: list[int]
-) -> tuple[dict, dict, list]:
+) -> tuple[dict, dict, list, dict]:
     """
     Step the MSR through the periods' years (2026-2062); return TNAC at the
-    end of each period, mean annual supply per period and the yearly steps
-    (real units).
+    end of each period, mean annual supply per period, the yearly steps and
+    the TNAC at the end of each period without the floor at zero (real units).
     """
-    state = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
+    state = rolling.seed_state()  # with the UK bank when GB is linked
     # annual emissions interpolated within each period (period means kept)
     annual = msr.interpolate_period_emissions(
         net_real, {p: period_years(p) for p in horizons}
     )
-    tnac, supply, steps = {}, {}, []
+    tnac, supply, steps, unfloored = {}, {}, [], {}
+    running = state.tnac_mt
     for p in horizons:
         period_steps = []
         for year in period_years(p):
             result = msr.step(
                 prev_state=state,
-                cap_mt=msr.eu_ets_cap_mt(year),
+                cap_mt=rolling.pool_cap_mt(year),
                 emissions_mt=annual[year],
             )
             period_steps.append(result)
             state = result.state
+            # the same flows without the floor (a deficit stays visible)
+            running += result.auctioned_mt + result.free_allocated_mt - annual[year]
         tnac[p] = period_steps[-1].state.tnac_mt
+        unfloored[p] = running
         supply[p] = sum(
             s.auctioned_mt + s.free_allocated_mt for s in period_steps
         ) / len(period_steps)
         steps += period_steps
-    return tnac, supply, steps
+    return tnac, supply, steps, unfloored
 
 
-def initial_supply(guess: str, horizons: list[int]) -> tuple[dict[int, float], str]:
+def initial_label(guess: str) -> str:
+    """Label of the first supply guess for the run name."""
+    if guess == "cap":
+        return "capguess"
+    if guess.startswith("rolling:"):
+        return "rollguess"
+    if guess.startswith("pf:"):
+        return "pfguess"
+    raise ValueError(f"unknown initial guess {guess}")
+
+
+def initial_supply(guess: str, horizons: list[int]) -> dict[int, float]:
     """
-    First supply guess (real Mt/yr) and a label for the run name: the real
+    First supply guess (real Mt/yr): the pool's real
     cap averaged over each period ("cap"), or the converged supply of a
     rolling-window MSR run ("rolling:<summary json>"), taken from the window in
     which the period was committed (its first period; for the last period
     covered, the second period of the last window). Periods the rolling run
     does not cover fall back to the cap.
+
+    "pf:<pfmsr_state.json>": the supply of another perfect-foresight run, e.g. a
+    converged coarse (200-segment) run as the start of the 730-segment run
+    (coarse then fine): the converged supply, or the next guess if that run
+    stopped unconverged. Periods it does not cover fall back to the cap.
     """
     cap = {
-        p: sum(msr.eu_ets_cap_mt(y) for y in period_years(p)) / len(period_years(p))
+        p: sum(rolling.pool_cap_mt(y) for y in period_years(p)) / len(period_years(p))
         for p in horizons
     }
     if guess == "cap":
-        return cap, "capguess"
-    if not guess.startswith("rolling:"):
-        raise ValueError(f"unknown initial guess {guess}")
+        return cap
+    if guess.startswith("pf:"):
+        source = json.loads(Path(guess.removeprefix("pf:")).read_text())
+        pf_supply = {int(p): v for p, v in source["supply_real"].items()}
+        print(
+            f"[pfmsr] PF guess ({'converged' if source.get('converged') else 'NOT converged'}"
+            f" after {source.get('iteration')} iterations) for "
+            f"{sorted(p for p in horizons if p in pf_supply)}, "
+            f"cap guess for {[p for p in horizons if p not in pf_supply]}",
+            flush=True,
+        )
+        return {p: pf_supply.get(p, cap[p]) for p in horizons}
     windows = json.loads(Path(guess.removeprefix("rolling:")).read_text())
     rolling_supply = {}
     for key in sorted(windows, key=lambda k: int(k.split("-")[0])):
@@ -249,7 +284,7 @@ def initial_supply(guess: str, horizons: list[int]) -> tuple[dict[int, float], s
         f"cap guess for {[p for p in horizons if p not in rolling_supply]}",
         flush=True,
     )
-    return {p: rolling_supply.get(p, cap[p]) for p in horizons}, "rollguess"
+    return {p: rolling_supply.get(p, cap[p]) for p in horizons}
 
 
 def gurobi_value(value: str) -> int | float | str:
@@ -262,45 +297,26 @@ def gurobi_value(value: str) -> int | float | str:
     return value
 
 
-def initial_tnac(guess: str, horizons: list[int]) -> float:
-    """
-    First guess of the TNAC at the end of the fixed-price first period (real
-    Mt): the MSR TNAC of the rolling run's first window if it covers that
-    period, otherwise the MSR response to a flat first-guess emission path.
-    """
-    y0 = horizons[0]
-    if guess.startswith("rolling:"):
-        windows = json.loads(Path(guess.removeprefix("rolling:")).read_text())
-        for key, window in windows.items():
-            if int(key.split("-")[0]) == y0:
-                tnac = window["msr_tnac_real_mt"][str(y0)]
-                print(f"[pfmsr] TNAC guess end of {period_years(y0)[-1]} from rolling: {tnac:.1f} Mt", flush=True)
-                return tnac
-    first = {p: rolling.FIXED_PRICE_FIRST_GUESS_MT for p in horizons}
-    return msr_response(first, horizons)[0][y0]
-
-
 def run(args) -> None:
     config = w.load_config([Path(f).resolve() for f in args.configfile])
     all_horizons = [int(y) for y in config["planning_horizons"]]
     horizons = [y for y in all_horizons if args.end_year is None or y <= args.end_year]
-    supply0, label = initial_supply(args.initial_guess, horizons)
+    label = initial_label(args.initial_guess)
     pr = PerfectRun(args, horizons, label)
     rr = pr.rr
+    rolling.apply_policy_options(rr, args)  # before the pool cap is read
+    supply0 = initial_supply(args.initial_guess, horizons)
     rr.prepare()
     seed = rr.seed()
     if not args.no_credit:
         rr.env.update(rolling.credit_env(all_horizons))
+    if args.non_ets_policy:
+        rr.env.update(rr.non_ets_policy_env())
     networks = rr.results / "networks"
     networks.mkdir(parents=True, exist_ok=True)
     state_file = rr.results / "pfmsr_state.json"
 
-    bank_real = msr.PUBLISHED_TNAC_MT[LAST_HISTORIC_YEAR]
-    # --fixed-price-2025: the first period at a fixed allowance price (as the
-    # rolling runs' _p25); the bank starts after it from the MSR TNAC at its
-    # end, which is iterated like the supply
-    y0 = horizons[0]
-    fixed_price = {} if args.fixed_price_2025 is None else {y0: args.fixed_price_2025}
+    bank_real = rolling.seed_state().tnac_mt
     if state_file.exists():
         state = json.loads(state_file.read_text())
         print(f"[pfmsr] resuming after iteration {state['iteration']}", flush=True)
@@ -314,49 +330,40 @@ def run(args) -> None:
             "relaxation": SUPPLY_RELAXATION,
             "history": [],
         }
-        if fixed_price:
-            state["tnac_guess"] = initial_tnac(args.initial_guess, horizons)
     loose = pr.overlay(seed, 1.0e-4)
     tight = pr.overlay(seed, 1.0e-5)
     print(
-        f"[pfmsr] run={rr.run} scope scale={SCOPE_SCALE:.4f} bank start={bank_real:.1f} Mt (real)",
+        f"[pfmsr] run={rr.run} bank start={bank_real:.1f} Mt (real)",
         flush=True,
     )
 
     while not state["converged"] and state["iteration"] < args.max_iterations:
         k = state["iteration"] + 1
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
-        start = state["tnac_guess"] if fixed_price else bank_real
         print(
-            f"[pfmsr] iteration {k}: supply (real Mt/yr) { {p: round(s, 1) for p, s in supply_real.items()} }"
-            + (
-                f", {y0} at {fixed_price[y0]:g} EUR/t, bank from the end of "
-                f"{period_years(y0)[-1]}: {start:.1f} Mt"
-                if fixed_price
-                else ""
-            ),
+            f"[pfmsr] iteration {k}: supply (real Mt/yr) { {p: round(s, 1) for p, s in supply_real.items()} }",
             flush=True,
         )
-        res = pr.solve(
-            loose, supply_real, start, networks / f"iteration_{k:02d}.nc", fixed_price
-        )
-        net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in horizons}
-        msr_tnac, msr_supply, _ = msr_response(net_real, horizons)
-        cum, model_tnac, errors = bank_real, {}, {}
+        res = pr.solve(loose, supply_real, bank_real, networks / f"iteration_{k:02d}.nc")
+        net_real = {p: res["net_model_mt"][p] for p in horizons}
+        msr_tnac, msr_supply, _, msr_raw = msr_response(net_real, horizons)
+        cum, model_tnac, gap = bank_real, {}, {}
         for p in horizons:
-            if p in fixed_price:  # no bank in the priced period
-                cum = start
-            else:
-                cum += len(period_years(p)) * (supply_real[p] - net_real[p])
-                rolling.check_bank(p, cum, res["bank_model_mt"][p])
+            cum += len(period_years(p)) * (supply_real[p] - net_real[p])
+            rolling.check_bank(p, cum, res["bank_model_mt"][p])
             model_tnac[p] = max(cum, 0.0)
-            errors[p] = rel_error(model_tnac[p], msr_tnac[p])
-        worst = max(errors.values())
+            gap[p] = cum - msr_raw[p]  # both unfloored
+        worst = max(abs(g) for g in gap.values())
+        fixed_point = all(
+            abs(msr_supply[p] - supply_real[p]) <= FIXED_POINT_TOL_MT for p in horizons
+        )
         print(
             f"[pfmsr] iteration {k}: net { {p: round(v, 1) for p, v in net_real.items()} }\n"
             f"        price { {p: (round(v, 1) if v is not None else None) for p, v in res['price_eur_per_t'].items()} }\n"
             f"        model TNAC { {p: round(v, 1) for p, v in model_tnac.items()} }\n"
-            f"        MSR TNAC   { {p: round(v, 1) for p, v in msr_tnac.items()} }  max rel error {worst:.3f}",
+            f"        MSR TNAC   { {p: round(v, 1) for p, v in msr_tnac.items()} }\n"
+            f"        gap (unfloored) { {p: round(g, 1) for p, g in gap.items()} } Mt, "
+            f"max {worst:.1f} Mt (tolerance {args.gap_tol:g}){' fixed point' if fixed_point else ''}",
             flush=True,
         )
         state["history"].append(
@@ -369,16 +376,15 @@ def run(args) -> None:
                 },
                 "model_tnac_real": {str(p): v for p, v in model_tnac.items()},
                 "msr_tnac_real": {str(p): v for p, v in msr_tnac.items()},
-                "max_rel_error": worst,
-                "max_gap_mt": max(abs(model_tnac[p] - msr_tnac[p]) for p in horizons),
+                "gap_mt": {str(p): g for p, g in gap.items()},
+                "max_gap_mt": worst,
             }
         )
         state["iteration"] = k
-        if worst <= CONVERGENCE_TOLERANCE:
+        if worst <= args.gap_tol or fixed_point:
             state["converged"] = True
         else:
-            # progress by the largest absolute TNAC gap (Mt): the relative error
-            # is inf whenever the MSR TNAC is ~0 and would read as "not shrinking"
+            # halve the step when the largest gap stops shrinking
             if len(state["history"]) > 1 and state["history"][-1][
                 "max_gap_mt"
             ] >= state["history"][-2].get("max_gap_mt", float("inf")):
@@ -389,8 +395,6 @@ def run(args) -> None:
             state["supply_real"] = {
                 str(p): (1 - r) * supply_real[p] + r * msr_supply[p] for p in horizons
             }
-            if fixed_price:
-                state["tnac_guess"] = (1 - r) * start + r * msr_tnac[y0]
         w.dump_json(state_file, state)
 
     if not state["converged"]:
@@ -406,11 +410,10 @@ def run(args) -> None:
         return
     if not state["final_done"]:
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
-        start = state["tnac_guess"] if fixed_price else bank_real
         print("[pfmsr] final solve with BarConvTol 1e-5", flush=True)
-        res = pr.solve(tight, supply_real, start, networks / "final.nc", fixed_price)
-        net_real = {p: res["net_model_mt"][p] / SCOPE_SCALE for p in horizons}
-        msr_tnac, _, steps = msr_response(net_real, horizons)
+        res = pr.solve(tight, supply_real, bank_real, networks / "final.nc")
+        net_real = {p: res["net_model_mt"][p] for p in horizons}
+        msr_tnac, _, steps, _ = msr_response(net_real, horizons)
         state["final"] = {
             "price_eur_per_t": {str(p): v for p, v in res["price_eur_per_t"].items()},
             "net_real": {str(p): v for p, v in net_real.items()},
@@ -460,13 +463,6 @@ def main() -> None:
         "--end-year", type=int, default=None, help="last planning horizon (testing)"
     )
     parser.add_argument(
-        "--fixed-price-2025",
-        type=float,
-        default=None,
-        help="fixed allowance price (EUR/t) for the first period instead of the bank "
-        "(as the rolling runs' --fixed-price-2025; use with --tag _p25)",
-    )
-    parser.add_argument(
         "--max-iterations",
         type=int,
         default=MAX_ITERATIONS,
@@ -475,10 +471,19 @@ def main() -> None:
     parser.add_argument(
         "--initial-guess",
         default="cap",
-        help='"cap" or "rolling:<rolling_msr_summary.json>"',
+        help='"cap", "rolling:<rolling_msr_summary.json>" or "pf:<pfmsr_state.json>" '
+        "(e.g. a converged 200-segment PF run: coarse then fine, run name _pfguess)",
     )
     parser.add_argument(
         "--no-tunnel", action="store_true", help="local run: no licence tunnel"
+    )
+    parser.add_argument(
+        "--gap-tol",
+        type=float,
+        default=GAP_TOL_MT,
+        help="convergence tolerance in Mt (default 50): |model TNAC - MSR TNAC| at the "
+        "end of every period, both unfloored, or a fixed point; same test as the "
+        "rolling driver (run suffix _gt<tol>)",
     )
     parser.add_argument(
         "--skip-final", action="store_true", help="skip the final BarConvTol 1e-5 solve"
@@ -519,6 +524,18 @@ def main() -> None:
         "--grid-path",
         default=None,
         help="transmission path CSV instead of the one built from the shared resources",
+    )
+    # policies of the rolling runs (see scripts/run_rolling_msr.py)
+    parser.add_argument("--ets-transport", action="store_true")
+    parser.add_argument("--non-ets-policy", action="store_true")
+    parser.add_argument("--uk-linked", action="store_true")
+    parser.add_argument("--efuel-zero-rating", action="store_true")
+    parser.add_argument("--fossil-ccu-charge", action="store_true")
+    parser.add_argument(
+        "--extra-exclude",
+        nargs="*",
+        default=[],
+        help="resources built for this run instead of shared, e.g. snapshot_weightings",
     )
     args = parser.parse_args()
     if args.cores is None:

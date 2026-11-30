@@ -200,6 +200,14 @@ class IndustryConfig(ConfigModel):
         False,
         description="Locate industrial sites without valid locations based on city and countries.",
     )
+    production_calibration: str | None = Field(
+        None,
+        description="CSV (columns product, country, year, mt; country EU27 for the EU27 total) of the real production of the endogenous industry products (steel, cement, ammonia, hvc, methanol) in a base year (scripts/build_industry_production_calibration.py). Production per country = base-year value x the scenario's change since the base year; EU27 countries without a value share the rest of the EU27 total by capacity, others produce at the average utilisation. Without it, the scenario's EU27 total is split by capacity.",
+    )
+    biogas_as_gas: bool = Field(
+        False,
+        description="Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
+    )
     reference_year: int = Field(
         2023,
         description="The year used as the baseline for industrial energy demand and production. Data extracted from `JRC-IDEES 2015 <https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001>`_.",
@@ -207,4 +215,16 @@ class IndustryConfig(ConfigModel):
     oil_refining_emissions: float = Field(
         0.013,
         description="The emissions from oil fuel processing (e.g. oil in petrochemical refinieries). The default value of 0.013 tCO2/MWh is based on DE statistics for 2019; the EU value is very similar.",
+    )
+    gas_upstream_emissions: float = Field(
+        0.0,
+        description="Emissions of fossil gas supply before use (combustion at oil and gas production installations, e.g. Norwegian offshore platforms), tCO2 per MWh of fossil gas supplied: the gas supply then passes a 'gas upstream' link from a 'gas primary' bus, as oil passes 'oil refining'. 0 switches it off.",
+    )
+    additional_process_emissions: str | None = Field(
+        None,
+        description="CSV (columns country, category, year, mt) of process CO2 emissions that the industry sector ratios do not cover (lime; carbide, titanium dioxide, soda ash; ferroalloys; from the national inventories, scripts/retrieve_eurostat_process_emissions.py). Each category gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector.",
+    )
+    additional_process_emissions_year: int = Field(
+        2024,
+        description="Inventory year of additional_process_emissions used for the base year.",
     )

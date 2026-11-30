@@ -497,7 +497,16 @@ def add_carrier_buses(
     if options["fossil_fuels"] and carrier in fossils:
         suffix = ""
 
-        if carrier == "oil" and cf_industry["oil_refining_emissions"] > 0:
+        # emissions of the fuel supply before use: oil refining and, for gas,
+        # the production installations (industry.gas_upstream_emissions); the
+        # supply then passes a link from a "<carrier> primary" bus that vents
+        # them and uses up the energy of the carbon emitted
+        supply_emissions = {
+            "oil": ("refining", (cf_industry or {}).get("oil_refining_emissions", 0.0)),
+            "gas": ("upstream", (cf_industry or {}).get("gas_upstream_emissions", 0.0)),
+        }
+        step, factor = supply_emissions.get(carrier, (None, 0.0))
+        if factor > 0:
             n.add(
                 "Bus",
                 nodes + " primary",
@@ -508,19 +517,15 @@ def add_carrier_buses(
 
             n.add(
                 "Link",
-                nodes + " refining",
+                nodes + " " + step,
                 bus0=nodes + " primary",
                 bus1=nodes,
                 bus2="co2 atmosphere",
                 location=location,
-                carrier=carrier + " refining",
+                carrier=carrier + " " + step,
                 p_nom=1e6,
-                efficiency=1
-                - (
-                    cf_industry["oil_refining_emissions"]
-                    / costs.at[carrier, "CO2 intensity"]
-                ),
-                efficiency2=cf_industry["oil_refining_emissions"],
+                efficiency=1 - (factor / costs.at[carrier, "CO2 intensity"]),
+                efficiency2=factor,
             )
 
             suffix = " primary"
@@ -1952,6 +1957,11 @@ def add_h2_gas_infrastructure(
         # production, LNG terminal, nor entry-point beyond system scope
 
         unique = gas_input_nodes.index.unique()
+        if (n.generators.carrier == "gas primary").any():
+            raise NotImplementedError(
+                "industry.gas_upstream_emissions with sector.gas_network: the "
+                "entry-point capacities expect the gas generators at the gas buses"
+            )
         gas_i = n.generators.carrier == "gas"
         internal_i = ~n.generators.bus.map(n.buses.location).isin(unique)
 
@@ -2746,6 +2756,190 @@ def build_heat_demand(
     return heat_demand
 
 
+def apply_monthly_fuel_prices(n, prices: pd.DataFrame, investment_year: int) -> None:
+    """
+    Monthly fuel prices of the investment year (columns carrier, year, month,
+    eur_per_mwh): the supply generators of a carrier (at a bus of that carrier)
+    get the price of the snapshot's month as marginal cost. Horizons without
+    data keep the annual price.
+    """
+    prices = prices[prices.year == investment_year]
+    month = pd.Series(n.snapshots.month, index=n.snapshots)
+    for carrier, df in prices.groupby("carrier"):
+        # also behind a refining/upstream step ("<carrier> primary")
+        supply = [carrier, carrier + " primary"]
+        gens = n.generators.index[
+            n.generators.carrier.isin(supply)
+            & n.generators.bus.map(n.buses.carrier).isin(supply)
+        ]
+        if gens.empty:
+            continue
+        price = month.map(df.set_index("month").eur_per_mwh)
+        if price.isna().any():
+            raise ValueError(f"Monthly {carrier} prices of {investment_year} incomplete")
+        for gen in gens:
+            n.generators_t.marginal_cost[gen] = price.values
+        logger.info(
+            f"Monthly {carrier} prices of {investment_year} for {list(gens)}: "
+            f"{price.min():.1f}-{price.max():.1f} EUR/MWh, mean {price.mean():.1f}"
+        )
+
+
+def latest_statistics(statistics: pd.DataFrame) -> pd.DataFrame:
+    """Rows of each country's latest year of the district heating statistics."""
+    return statistics[statistics.year == statistics.groupby("country").year.transform("max")]
+
+
+# tCO2 per MWh of the fossil fraction of waste (IPCC 2006, vol. 5, ch. 5:
+# fossil carbon of municipal solid waste, about 91.7 kgCO2/GJ)
+WASTE_FOSSIL_CO2 = 0.330
+WASTE_BOILER_EFFICIENCY = 0.85
+
+
+def add_existing_waste_incineration(n, statistics, costs):
+    """
+    Waste incineration of district heating, from the CHP and heat-only waste
+    heat per country of the latest year of ``statistics`` (Eurostat), constant
+    over the horizons (waste keeps being burnt).
+
+    Per node with district heating: a free "waste for district heating"
+    supply with the annual fuel as constant availability (fuel = heat / heat
+    efficiency: cost data "waste CHP", heat-only 0.85), split over a
+    country's nodes by district-heat demand, feeding an "urban central waste
+    CHP" (power, heat) and an "urban central waste boiler". CO2 = fossil share
+    of the waste heat x WASTE_FOSSIL_CO2; municipal waste incineration is
+    outside ETS1, so these carriers are not ETS-covered.
+    """
+    data = latest_statistics(statistics)
+    data = data[data.item.isin(["chp", "heat_only"])]
+    waste = data[data.fuel == "waste"].pivot_table(index="country", columns="item", values="twh")
+    fossil = data[data.fuel == "waste_fossil"].groupby("country").twh.sum()
+    waste = waste.reindex(columns=["chp", "heat_only"]).fillna(0)
+    fossil_share = (fossil / waste.sum(axis=1)).clip(upper=1).fillna(0)
+
+    dh = n.buses[n.buses.carrier == "urban central heat"]
+    loads = n.loads[n.loads.bus.isin(dh.index)]
+    demand = (
+        n.loads_t.p_set.reindex(columns=loads.index)
+        .fillna(loads.p_set)
+        .mul(n.snapshot_weightings.generators, axis=0)
+        .sum()
+        .groupby(loads.bus)
+        .sum()
+        .reindex(dh.index)
+        .fillna(0)
+    )
+    nodes = dh.location
+    country = nodes.str[:2]
+    share = demand / demand.groupby(country).transform("sum")
+    eff_el = costs.at["waste CHP", "efficiency"]
+    eff_heat = costs.at["waste CHP", "efficiency-heat"]
+    fuel_chp = (country.map(waste.chp) * share * 1e6 / eff_heat / 8760).fillna(0)  # MW
+    fuel_boiler = (
+        country.map(waste.heat_only) * share * 1e6 / WASTE_BOILER_EFFICIENCY / 8760
+    ).fillna(0)
+    keep = (fuel_chp + fuel_boiler) > 1
+    if not keep.any():
+        return
+    nodes, fuel_chp, fuel_boiler = nodes[keep], fuel_chp[keep], fuel_boiler[keep]
+    co2 = country[keep].map(fossil_share).fillna(0) * WASTE_FOSSIL_CO2
+    supply = nodes + " waste for district heating"
+
+    n.add("Carrier", ["waste for district heating", "urban central waste CHP", "urban central waste boiler"])
+    n.add("Bus", supply.values, location=nodes.values, carrier="waste for district heating", unit="MWh_th")
+    n.add(
+        "Generator",
+        supply.values,
+        bus=supply.values,
+        carrier="waste for district heating",
+        p_nom=(fuel_chp + fuel_boiler).values,
+    )
+    n.add(
+        "Link",
+        (nodes + " urban central waste CHP").values,
+        bus0=supply.values,
+        bus1=nodes.values,
+        bus2=(nodes + " urban central heat").values,
+        bus3="co2 atmosphere",
+        carrier="urban central waste CHP",
+        p_nom=fuel_chp.values,
+        efficiency=eff_el,
+        efficiency2=eff_heat,
+        efficiency3=co2.values,
+        marginal_cost=costs.at["waste CHP", "VOM"] * eff_el,
+    )
+    n.add(
+        "Link",
+        (nodes + " urban central waste boiler").values,
+        bus0=supply.values,
+        bus1=(nodes + " urban central heat").values,
+        bus2="co2 atmosphere",
+        carrier="urban central waste boiler",
+        p_nom=fuel_boiler.values,
+        efficiency=WASTE_BOILER_EFFICIENCY,
+        efficiency2=co2.values,
+    )
+    logger.info(
+        f"Existing waste incineration: {(fuel_chp * eff_heat).sum() / 1e3:.1f} GW heat "
+        f"in CHPs, {(fuel_boiler * WASTE_BOILER_EFFICIENCY).sum() / 1e3:.1f} GW in boilers"
+    )
+
+
+def calibrate_district_heat_share(
+    n,
+    heat_demand,
+    dist_fraction,
+    urban_fraction,
+    statistics,
+    dh_options,
+    investment_year,
+    space_reduction=0.0,
+):
+    """
+    District heat share calibrated to the delivered district heat of the latest
+    year of ``statistics`` (Eurostat: households and services).
+
+    Today's share of a country = delivered district heat / annual building heat
+    demand of its nodes (the same share at each node), with the space heat
+    reduced by ``space_reduction`` (the exogenous reduction of the first
+    planning horizon: the statistics already reflect today's buildings); from
+    there the share grows towards the potential with the progress of the
+    investment year, as in build_district_heat_share. Countries without data
+    keep their share.
+    """
+    data = latest_statistics(statistics)
+    data = data[(data.item == "consumption") & (data.fuel == "households_services")]
+    target = data.set_index("country").twh * 1e6  # MWh
+    today = heat_demand.copy()
+    space = [c for c in today.columns if c[0].endswith(" space")]
+    today[space] *= 1 - space_reduction
+    annual = (
+        today.T.groupby(level=1)
+        .sum()
+        .T.mul(n.snapshot_weightings.generators, axis=0)
+        .sum()
+        .reindex(dist_fraction.index)
+    )
+    country = pd.Series(dist_fraction.index.str[:2], index=dist_fraction.index)
+    base = country.map(target) / annual.groupby(country).transform("sum")
+    calibrated = base.notna()
+
+    potential = dh_options["potential"]
+    if isinstance(potential, dict):
+        potential = country.map(potential).fillna(potential.get("default", 0.0))
+    urban = pd.concat([urban_fraction, base], axis=1).max(axis=1)
+    progress = get(dh_options["progress"], investment_year)
+    share = base + (urban * potential - base).clip(lower=0) * progress
+
+    dist_fraction = dist_fraction.where(~calibrated, share)
+    urban_fraction = urban_fraction.where(~calibrated, urban)
+    logger.info(
+        f"District heat share calibrated to statistics for {calibrated.sum()} nodes; "
+        f"progress {progress:.0%}, mean share {dist_fraction.mean():.2%}"
+    )
+    return dist_fraction, urban_fraction
+
+
 def add_heat(
     n: pypsa.Network,
     costs: pd.DataFrame,
@@ -2864,6 +3058,22 @@ def add_heat(
     district_heat_info = pd.read_csv(district_heat_share_file, index_col=0)
     dist_fraction = district_heat_info["district fraction of node"]
     urban_fraction = district_heat_info["urban fraction"]
+    if options["district_heating"].get("statistics"):
+        dist_fraction, urban_fraction = calibrate_district_heat_share(
+            n,
+            heat_demand,
+            dist_fraction,
+            urban_fraction,
+            pd.read_csv(options["district_heating"]["statistics"], comment="#"),
+            options["district_heating"],
+            investment_year,
+            space_reduction=get(
+                options["reduce_space_heat_exogenously_factor"],
+                min(options["reduce_space_heat_exogenously_factor"], key=lambda y: abs(int(y) - 2025)),
+            )
+            if options["reduce_space_heat_exogenously"]
+            else 0.0,
+        )
 
     # NB: must add costs of central heating afterwards (EUR 400 / kWpeak, 50a, 1% FOM from Fraunhofer ISE)
 
@@ -4487,6 +4697,86 @@ def add_biomass(
         )
 
 
+# categories of industry.additional_process_emissions -> subsector whose
+# production scales them (industrial production per node vs. today's per country)
+ADDITIONAL_PROCESS_EMISSIONS = {
+    "lime": "Ceramics & other NMM",
+    "chemicals": "Other chemicals",
+    "ferroalloys": "Other non-ferrous metals",
+}
+
+
+def add_additional_process_emissions(n, costs, inputs, options, spatial, cf_industry):
+    """
+    Process CO2 that the industry sector ratios do not cover (lime, other
+    chemical processes, ferroalloys), from the national inventories.
+
+    Per category and node: a "<category> process emissions" bus fed by the
+    inventory emissions of the country in industry.additional_process_emissions_year,
+    scaled with the production of a related subsector (ADDITIONAL_PROCESS_EMISSIONS)
+    and split over the country's nodes by it; vented to the atmosphere or
+    captured as the other process emissions. Each category keeps its own
+    carriers, so it can be followed in the results and the ETS.
+    """
+    if not options["co2_spatial"]:
+        raise NotImplementedError("additional_process_emissions needs co2_spatial")
+    data = pd.read_csv(cf_industry["additional_process_emissions"], comment="#")
+    data = data[data.year == cf_industry["additional_process_emissions_year"]]
+    production = pd.read_csv(inputs.industrial_production, index_col=0)
+    today = pd.read_csv(inputs.industrial_production_per_country, index_col=0)
+    nodes = production.index
+    country = pd.Series(nodes.str[:2], index=nodes)
+    nhours = n.snapshot_weightings.generators.sum()
+    capture_rate = costs.at["cement capture", "capture_rate"]
+    electricity = (
+        costs.at["cement capture", "electricity-input"]
+        + costs.at["cement capture", "compression-electricity-input"]
+    )
+    for category, sector in ADDITIONAL_PROCESS_EMISSIONS.items():
+        mt = data[data.category == category].set_index("country").mt
+        scale = production[sector] / country.map(today[sector]).replace(0, float("nan"))
+        # countries without today's production: split evenly over their nodes
+        even = 1 / country.map(country.value_counts())
+        emissions = country.map(mt).fillna(0) * scale.fillna(even)
+        carrier = f"{category} process emissions"
+        buses = nodes + f" {carrier}"
+        n.add("Carrier", [carrier, f"{carrier} CC"])
+        n.add("Bus", buses, location=nodes, carrier=carrier, unit="t_co2")
+        n.add(
+            "Load",
+            buses,
+            bus=buses,
+            carrier=carrier,
+            p_set=-emissions.values * 1e6 / nhours,
+        )
+        n.add(
+            "Link",
+            buses,
+            bus0=buses,
+            bus1="co2 atmosphere",
+            carrier=carrier,
+            p_nom_extendable=True,
+        )
+        n.add(
+            "Link",
+            buses,
+            suffix=" CC",
+            bus0=buses,
+            bus1="co2 atmosphere",
+            bus2=nodes + " co2 stored",
+            bus3=nodes,
+            carrier=f"{carrier} CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["cement capture", "capital_cost"]
+            * options["cc_capital_cost_factor"]["cement"],
+            efficiency=1 - capture_rate,
+            efficiency2=capture_rate,
+            efficiency3=-electricity,
+            lifetime=costs.at["cement capture", "lifetime"],
+        )
+        logger.info(f"Additional process emissions, {category}: {emissions.sum():.2f} Mt/yr")
+
+
 def add_industry(
     n: pypsa.Network,
     costs: pd.DataFrame,
@@ -5341,6 +5631,60 @@ def eu27_production_share(capacities: pd.Series) -> pd.Series:
     return capacities / eu27_capacity
 
 
+def production_share(
+    capacities: pd.Series,
+    product: str,
+    scenario_data: pd.DataFrame,
+    scenario: str,
+    inputs,
+) -> pd.Series:
+    """
+    Production per node as a multiple of the EU27 scenario total of the
+    planning horizon (production = share x scenario total).
+
+    Without ``inputs.production_calibration``: eu27_production_share. With it
+    (industry.production_calibration; scripts/build_industry_production_
+    calibration.py): the real production P of the calibration year per country
+    grows with the scenario, P x S(year) / S(calibration year), i.e. share =
+    P / S(calibration year). Countries without a value: in the EU27 they share
+    the rest of the EU27 total by capacity, otherwise (or without an EU27
+    total) they produce at the average utilisation of the listed countries.
+    Within a country, the nodes split it by capacity (equally if none).
+    """
+    path = inputs.get("production_calibration")
+    data = pd.read_csv(path, comment="#") if path else pd.DataFrame()
+    data = data[data["product"] == product] if not data.empty else data
+    if data.empty:
+        return eu27_production_share(capacities)
+
+    year = int(data.year.iloc[0])
+    country = capacities.index.str[:2]
+    cap = capacities.groupby(country).sum()
+    values = data.set_index("country").mt
+    production = values.drop("EU27", errors="ignore").reindex(cap.index)
+    eu = cap.index.isin(EU27)
+    if "EU27" in values.index:
+        missing = eu & production.isna()
+        rest = max(values["EU27"] - production[eu].sum(), 0.0)
+        if cap[missing].sum() > 0:
+            production[missing] = rest * cap[missing] / cap[missing].sum()
+    listed = production.notna() & (cap > 0)
+    utilisation = production[listed].sum() / cap[listed].sum()
+    production = production.fillna(cap * utilisation)
+
+    node_share = capacities / capacities.groupby(country).transform("sum")
+    equal = 1 / capacities.groupby(country).transform("size")
+    node_share = node_share.where(np.isfinite(node_share), equal)
+    share = production.reindex(country).values * node_share / scenario_data.loc[year, scenario]
+    logger.info(
+        f"{product} production calibrated to {year}: EU27 "
+        f"{production[eu].sum():.1f}, total {production.sum():.1f} (scenario EU27 "
+        f"{scenario_data.loc[year, scenario]:.1f}); per country "
+        + ", ".join(f"{c} {v:.1f}" for c, v in production.sort_values().tail(6).items())
+    )
+    return share
+
+
 def add_steel_industry(
     n, investment_year, steel_data, options, *, costs, spatial, pop_layout, inputs
 ):
@@ -5360,7 +5704,7 @@ def add_steel_industry(
     capacities = capacities.sum(axis=1)
 
     # Share of steel production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = eu27_production_share(capacities)
+    cap_share = production_share(capacities, "steel", steel_data, scenario, inputs)
     p_set = cap_share * hourly_steel_production
 
     if options["endo_industry"]["regional_steel_demand"]:
@@ -5754,6 +6098,25 @@ def add_steel_industry(
     # min_part_load_electrolysis = 0
 
 
+def cement_plant_flows(costs: pd.DataFrame) -> tuple[float, float]:
+    """
+    Gas input and CO2 output of a cement plant per t limestone.
+
+    The plant's output is cement (the demand is in t cement), of which clinker
+    is about 74 % (EU average clinker-to-cement ratio, GCCA "Getting the
+    Numbers Right"); fuel and calcination CO2 arise for the clinker only.
+    Per t clinker: kiln fuel 3420.1 MJ (https://www.sciencedirect.com/science/article/pii/S2214157X22005974),
+    calcination 500 kg CO2; 1.28 t limestone per t output.
+    CO2 to the cement process-emissions bus: calcination plus the CO2 of the
+    burned gas, so that both are vented or captured there and count in the ETS.
+    About 0.51 tCO2/t cement.
+    """
+    clinker_ratio = 0.74  # t clinker / t cement
+    gas = 3420.1 / 3.6 / 1e3 * (1 / 1.28) * clinker_ratio  # MWh gas / t limestone
+    calcination = 500 / 1e3 * (1 / 1.28) * clinker_ratio  # tCO2 / t limestone
+    return gas, calcination + gas * costs.at["gas", "CO2 intensity"]
+
+
 def add_cement_industry(
     n, investment_year, cement_data, options, *, costs, spatial, pop_layout, inputs
 ):
@@ -5771,7 +6134,7 @@ def add_cement_industry(
     # hourly_cement_production.index = hourly_cement_production.index + ' cement'
 
     # Share of cement production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = eu27_production_share(capacities)
+    cap_share = production_share(capacities, "cement", cement_data, scenario, inputs)
     p_set = cap_share * hourly_cement_production
 
     if options["endo_industry"]["regional_cement_demand"]:
@@ -5850,6 +6213,7 @@ def add_cement_industry(
     )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement (2010 euros)
     # * 8760 h/a (?)
     min_part_load_cement = options["min_part_load_cement"]
+    gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
 
     n.add(
         "Link",
@@ -5865,12 +6229,8 @@ def add_cement_industry(
         capital_cost=capex_cement,
         efficiency=1
         / 1.28,  # kt limestone/ kt clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974
-        efficiency2=-3420.1
-        / 3.6
-        * (1 / 1.28)
-        / 0.5
-        / 1e3,  # MWh/t clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974 divided by 0.5 because I don't have heat
-        efficiency3=500 / 1e3 * (1 / 1.28),  # tCO2/t limestone
+        efficiency2=-gas_per_limestone,
+        efficiency3=co2_per_limestone,
         lifetime=lifetime_cement,
     )
 
@@ -5969,7 +6329,7 @@ def add_ammonia_load(
     # industrial_production = pd.read_csv(inputs.industrial_production, index_col=0)  # Ammonia production is in ktNH3/yr
 
     # Share of ammonia production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = eu27_production_share(capacities)
+    cap_share = production_share(capacities, "ammonia", ammonia_data, scenario, inputs)
     p_set = cap_share * hourly_ammonia_production * cf_industry["MWh_NH3_per_tNH3"]
     p_set.index = p_set.index + " NH3"
 
@@ -6043,7 +6403,9 @@ def add_methanol_load(
     # industrial_production = pd.read_csv(inputs.industrial_production, index_col=0)  # Methnol production is in ktMeOH/yr
 
     # Share of methanol production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = eu27_production_share(capacities)
+    cap_share = production_share(
+        capacities, "methanol", methanol_data, scenario, inputs
+    )
     p_set = cap_share * hourly_methanol_production * cf_industry["MWh_MeOH_per_tMeOH"]
     # To check with regional methanol
     p_set.index = p_set.index + " industry methanol"
@@ -6103,7 +6465,7 @@ def add_hvc(
     )  # t HVC/h
 
     # Share of HVC production capacities -> assumption: keep producing the same share in the country, changing technology
-    cap_share = eu27_production_share(capacities)
+    cap_share = production_share(capacities, "hvc", hvc_data, scenario, inputs)
     p_set = cap_share * hourly_hvc_production
 
     if options["endo_industry"]["regional_hvc"]:
@@ -6111,10 +6473,15 @@ def add_hvc(
     else:
         p_set = p_set.sum()
 
-    # Remove the previous HVC load, bus and link, which is based on a different quantification of energy demand
-    n.loads.drop(n.loads.index[n.loads.carrier == "naphtha for industry"], inplace=True)
-    n.buses.drop(n.buses.index[n.buses.carrier == "naphtha for industry"], inplace=True)
-    n.links.drop(n.links.index[n.links.carrier == "naphtha for industry"], inplace=True)
+    # The "naphtha for industry" load of add_industry is kept: with endo_industry
+    # it holds the liquid fuels of the non-HVC subsectors (PyPSA-Eur maps
+    # "liquid" to naphtha), burned at the plants, so its CO2 is emitted at use
+    # like gas for industry instead of through the non-sequestered HVC stock.
+    naphtha = n.links.index[n.links.carrier == "naphtha for industry"]
+    n.links.loc[naphtha, "bus2"] = "co2 atmosphere"
+    n.links.loc[naphtha, "efficiency2"] = costs.at["oil", "CO2 intensity"]
+    hvc_stock = n.stores.index[n.stores.carrier == "non-sequestered HVC"]
+    n.stores.loc[hvc_stock, ["e_nom", "e_initial"]] = 0.0
 
     # Add the new HVC load to the network
     n.add("Carrier", "HVC")
@@ -6220,6 +6587,8 @@ def add_hvc(
         lifetime=30,
     )
 
+    add_biogenic_naphtha(n, nodes, spatial, process_emis)
+
     if options["industrial_flexibility"]:
         n.add(
             "Store",
@@ -6228,6 +6597,120 @@ def add_hvc(
             carrier="HVC",
             e_nom_extendable=True,
             e_cyclic=True,
+        )
+
+
+def add_biogenic_naphtha(n, nodes, spatial, process_emis):
+    """
+    Zero-rate the cracker furnace CO2 of biomass-based naphtha, as the EU ETS
+    does for sustainable biomass (mass balance).
+
+    Biomass-to-liquid (with and without CC) delivers to an "EU biogenic oil"
+    bus, from where it reaches the oil bus either directly or through a
+    "bio naphtha for cracker" link per node. That link also moves the furnace
+    CO2 of the same amount of oil from the node's ETS-covered "HVC process
+    emissions" bus directly to the atmosphere (outside the ETS); the bus
+    balance limits it to the naphtha the node's crackers use. Synthetic
+    (Fischer-Tropsch) naphtha is not zero-rated: its CO2 was already deducted
+    from the ETS where it was captured.
+    """
+    btl = n.links.index[n.links.carrier.isin(["biomass to liquid", "biomass to liquid CC"])]
+    if btl.empty:
+        return
+    if len(spatial.oil.nodes) != 1:
+        raise NotImplementedError("add_biogenic_naphtha assumes a single EU oil bus")
+    bus = "EU biogenic oil"
+    n.add("Carrier", ["biogenic oil", "bio naphtha for cracker"])
+    n.add("Bus", bus, location="EU", carrier="biogenic oil", unit="MWh_LHV")
+    n.links.loc[btl, "bus1"] = bus
+    n.add(
+        "Link",
+        bus + " to oil",
+        bus0=bus,
+        bus1=spatial.oil.nodes[0],
+        carrier="biogenic oil",
+        p_nom_extendable=True,
+    )
+    n.add(
+        "Link",
+        nodes,
+        suffix=" bio naphtha for cracker",
+        bus0=bus,
+        bus1=spatial.oil.nodes[0],
+        bus2=nodes + " HVC process emissions",
+        bus3="co2 atmosphere",
+        carrier="bio naphtha for cracker",
+        efficiency2=-process_emis,
+        efficiency3=process_emis,
+        p_nom_extendable=True,
+    )
+
+
+# fuel link carrier -> (emissions bus/vent carrier, zero-rating link carrier)
+TRANSPORT_EMISSIONS = {
+    "kerosene for aviation": ("aviation emissions", "bio kerosene for aviation"),
+    "shipping oil": ("shipping emissions", "bio shipping oil"),
+    # endogenous shipping fuel choice (sector.shipping_endogenous): own
+    # emissions buses, so the e-fuel zero-rating can tell the fuels apart;
+    # no biogenic methanol or LNG route is zero-rated
+    "shipping methanol": ("shipping methanol emissions", None),
+    "shipping LNG": ("shipping LNG emissions", None),
+}
+
+
+def add_transport_emission_buses(n: pypsa.Network, costs: pd.DataFrame) -> None:
+    """
+    Route the CO2 of aviation and shipping oil through a bus per demand location,
+    so the EU ETS can count it (ETS_CO2_PORTS, with the coverage share of
+    ETS_TRANSPORT_COVERAGE) and zero-rate its biogenic share.
+
+    The fuel links ("kerosene for aviation", "shipping oil") send their CO2 to
+    "<location> aviation emissions" / "<location> shipping emissions"; a vent
+    link of the same carrier passes it on to the atmosphere. Where the "EU
+    biogenic oil" bus exists (biomass-to-liquid, add_biogenic_naphtha), a
+    "bio kerosene for aviation" / "bio shipping oil" link per location moves
+    biogenic oil to the oil bus and the CO2 of the same amount of oil from the
+    emissions bus directly to the atmosphere (outside the ETS): the ETS
+    zero-rating of sustainable biofuels (mass balance), at most the location's
+    own use (bus balance). Synthetic (Fischer-Tropsch) fuel is not zero-rated:
+    its CO2 was deducted where it was captured (as for bio-naphtha).
+    """
+    co2 = costs.at["oil", "CO2 intensity"]
+    biogenic = "EU biogenic oil" in n.buses.index
+    for fuel, (emissions, bio) in TRANSPORT_EMISSIONS.items():
+        links = n.links[(n.links.carrier == fuel) & (n.links.bus2 == "co2 atmosphere")]
+        if links.empty:
+            continue
+        location = links.bus1.map(n.buses.location).fillna("EU")
+        buses = (location + f" {emissions}").values
+        n.add("Carrier", [emissions, bio] if biogenic and bio else [emissions])
+        n.add("Bus", buses, location=location.values, carrier=emissions, unit="t_co2")
+        n.links.loc[links.index, "bus2"] = buses
+        n.add(
+            "Link",
+            buses,
+            bus0=buses,
+            bus1="co2 atmosphere",
+            carrier=emissions,
+            p_nom_extendable=True,
+            efficiency=1.0,
+        )
+        if biogenic and bio:
+            n.add(
+                "Link",
+                (location + f" {bio}").values,
+                bus0="EU biogenic oil",
+                bus1=links.bus0.values,
+                bus2=buses,
+                bus3="co2 atmosphere",
+                carrier=bio,
+                p_nom_extendable=True,
+                efficiency2=-co2,
+                efficiency3=co2,
+            )
+        logger.info(
+            f"{fuel}: CO2 via {len(buses)} '{emissions}' buses"
+            + (" with zero-rating of biogenic oil" if biogenic and bio else "")
         )
 
 
@@ -6362,6 +6845,10 @@ def add_shipping(
     all_navigation = domestic_navigation + international_navigation
     p_set = all_navigation * 1e6 / nhours
 
+    if options.get("shipping_endogenous", {}).get("enable"):
+        add_shipping_endogenous(n, costs, p_set, options, spatial)
+        return
+
     if shipping_hydrogen_share:
         oil_efficiency = options.get(
             "shipping_oil_efficiency", options.get("shipping_average_efficiency", 0.4)
@@ -6483,6 +6970,223 @@ def add_shipping(
             carrier="shipping oil",
             p_nom_extendable=True,
             efficiency2=costs.at["oil", "CO2 intensity"],
+        )
+
+
+# endogenous shipping fuel choice: fuel -> (DEA ship type, fuel spatial namespace)
+SHIPPING_FUELS = {
+    "methanol": ("Container, methanol", "methanol"),
+    "LNG": (None, "gas"),
+    "ammonia": ("Container, ammonia", "ammonia"),
+}
+SHIPPING_REFERENCE_SHIP = "Container, diesel"
+# t CH4 per MWh of LNG (LHV 50 MJ/kg)
+T_CH4_PER_MWH = 3.6 / 50.0
+
+
+def lng_slip_co2eq(cfg: dict, fleet: str) -> float:
+    """
+    Methane slip of LNG ships in tCO2eq per MWh of LNG: FuelEU Maritime
+    default slip per engine type, weighted by the engine mix of the "new" or
+    "existing" fleet, times the methane GWP100.
+    """
+    mix = cfg[f"LNG_engine_mix_{fleet}"]
+    if abs(sum(mix.values()) - 1) > 1e-6:
+        raise ValueError(f"LNG_engine_mix_{fleet} must sum to 1, got {mix}")
+    slip = sum(share * cfg["LNG_engine_slip"][engine] for engine, share in mix.items())
+    return slip * T_CH4_PER_MWH * float(cfg["methane_gwp100"])
+
+
+def add_shipping_endogenous(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    p_set: pd.Series,
+    options: dict,
+    spatial: SimpleNamespace,
+) -> None:
+    """
+    Shipping with an endogenous fuel choice (sector.shipping_endogenous).
+
+    One demand bus per node ("<node> shipping", MWh of fuel oil the reference
+    diesel ship would burn). Any ship can run on oil (fossil, biogenic or
+    Fischer-Tropsch), so the "shipping oil" link has no capacity cost.
+    Methanol, LNG and ammonia need ships built for them: the extra investment
+    over the diesel ship from the Danish Energy Agency maritime data sheets
+    (container ship, technology-data; LNG has no data sheet: a premium share
+    of the diesel ship from the config), per MW of average fuel use (annual
+    distance from the config), and their fuel use relative to the diesel
+    ship. They feed a "<node> shipping alternative" bus whose fleet link
+    limits the new alternative-fuel ships per horizon to the fleet renewal
+    (newbuild share per year x period_years x demand).
+    LNG ships emit their methane slip as CO2-equivalent (GWP100), as the EU
+    ETS covers ship CH4 from 2026.
+    """
+    cfg = options["shipping_endogenous"]
+    if not options["regional_oil_demand"]:
+        raise ValueError("sector.shipping_endogenous needs regional_oil_demand")
+    nodes = p_set.index
+    demand = nodes + " shipping"
+    alternative = nodes + " shipping alternative"
+    lifetime = float(cfg["lifetime"])
+
+    n.add("Carrier", ["shipping", "shipping alternative", "shipping alternative fleet"])
+    n.add("Bus", demand, location=nodes, carrier="shipping", unit="MWh_LHV")
+    n.add("Load", demand, bus=demand, carrier="shipping", p_set=p_set.values)
+
+    # every ship can burn oil: no capacity cost, no vintage
+    n.add(
+        "Link",
+        nodes + " shipping oil",
+        bus0=spatial.oil.nodes[0],
+        bus1=demand,
+        bus2="co2 atmosphere",
+        carrier="shipping oil",
+        p_nom_extendable=True,
+        efficiency2=costs.at["oil", "CO2 intensity"],
+    )
+
+    # fleet renewal: new alternative-fuel ships of this horizon (horizons
+    # period_years apart; the base year has none, add_existing_shipping_fleet)
+    years = float(cfg["period_years"])
+    n.add(
+        "Bus", alternative, location=nodes, carrier="shipping alternative", unit="MWh_LHV"
+    )
+    n.add(
+        "Link",
+        alternative + " fleet",
+        bus0=alternative,
+        bus1=demand,
+        carrier="shipping alternative fleet",
+        p_nom_extendable=True,
+        p_nom_max=(float(cfg["newbuild_share_per_year"]) * years * p_set).values,
+        lifetime=lifetime,
+    )
+
+    reference = costs.loc[SHIPPING_REFERENCE_SHIP]
+    # average fuel use of one reference ship, MW
+    reference_mw = reference["efficiency"] * float(cfg["annual_distance_km"]) / 8760
+    fuel_buses = {
+        "methanol": pd.Series(spatial.methanol.nodes[0], index=nodes),
+        "gas": pd.Series(spatial.gas.nodes[0], index=nodes)
+        if len(spatial.gas.nodes) == 1
+        else pd.Series(spatial.gas.df.loc[nodes, "nodes"].values, index=nodes),
+    }
+    if options["ammonia"]:
+        fuel_buses["ammonia"] = (
+            pd.Series(spatial.ammonia.nodes[0], index=nodes)
+            if len(spatial.ammonia.nodes) == 1
+            else pd.Series(spatial.ammonia.df.loc[nodes, "nodes"].values, index=nodes)
+        )
+    for fuel in cfg["fuels"]:
+        ship, bus_attr = SHIPPING_FUELS[fuel]
+        if bus_attr not in fuel_buses:
+            raise ValueError(f"shipping {fuel} needs sector.{bus_attr}")
+        if ship is None:  # LNG
+            premium = float(cfg["LNG_capex_premium"]) * reference["capital_cost"]
+            fuel_ratio = 1.0
+        else:
+            premium = costs.at[ship, "capital_cost"] - reference["capital_cost"]
+            fuel_ratio = costs.at[ship, "efficiency"] / reference["efficiency"]
+        efficiency = 1 / fuel_ratio  # MWh oil-equivalent per MWh of fuel
+        # EUR/yr per MW of fuel input (the link's p_nom is on bus0)
+        capital_cost = premium / reference_mw * efficiency
+        attrs = dict(
+            bus0=fuel_buses[bus_attr].values,
+            bus1=alternative,
+            carrier=f"shipping {fuel}",
+            efficiency=efficiency,
+            capital_cost=capital_cost,
+            p_nom_extendable=True,
+            lifetime=lifetime,
+        )
+        if fuel == "methanol":
+            attrs.update(
+                bus2="co2 atmosphere",
+                efficiency2=costs.at["methanolisation", "carbondioxide-input"],
+            )
+        elif fuel == "LNG":
+            slip = lng_slip_co2eq(cfg, "new")
+            attrs.update(
+                bus2="co2 atmosphere",
+                efficiency2=costs.at["gas", "CO2 intensity"] + slip,
+            )
+        n.add("Link", nodes + f" shipping {fuel}", **attrs)
+        logger.info(
+            f"shipping {fuel}: fuel use x{fuel_ratio:.3f} of the diesel ship, extra "
+            f"capital cost {capital_cost / 8760:.2f} EUR/MWh of fuel at full use"
+        )
+    logger.info(
+        "Shipping fuel choice endogenous (oil, "
+        + ", ".join(cfg["fuels"])
+        + f"); new alternative-fuel ships at most "
+        f"{float(cfg['newbuild_share_per_year']) * years:.0%} of the demand this horizon"
+    )
+
+
+def add_existing_shipping_fleet(n: pypsa.Network, options: dict, baseyear: int) -> None:
+    """
+    Base year (sector.shipping_endogenous): the alternative-fuel ships in
+    service (existing_shares: share of the shipping demand per fuel, built in
+    existing_build_year), and no new alternative-fuel ships in the base year
+    itself, which is history.
+    """
+    cfg = options.get("shipping_endogenous", {})
+    if not cfg.get("enable"):
+        return
+    demand = n.loads.loc[n.loads.carrier == "shipping", "p_set"]
+    demand.index = demand.index.str.removesuffix(" shipping")
+    fleet = n.links.index[n.links.carrier == "shipping alternative fleet"]
+    n.links.loc[fleet, "p_nom_max"] = 0.0
+    build_year = int(cfg["existing_build_year"])
+    total = pd.Series(0.0, index=demand.index)
+    for fuel, share in cfg.get("existing_shares", {}).items():
+        new = n.links.index[
+            (n.links.carrier == f"shipping {fuel}") & n.links.p_nom_extendable
+        ]
+        if new.empty or not share:
+            continue
+        template = n.links.loc[new]
+        node = template.bus1.str.removesuffix(" shipping alternative")
+        out = demand.reindex(node).values * float(share)
+        names = template.index.str.replace(rf"-{baseyear}$", "", regex=True)
+        efficiency2 = template.efficiency2.values
+        if fuel == "LNG":  # engine mix of the ships in service
+            efficiency2 = (
+                efficiency2 - lng_slip_co2eq(cfg, "new") + lng_slip_co2eq(cfg, "existing")
+            )
+        n.add(
+            "Link",
+            names + f"-{build_year}",
+            bus0=template.bus0.values,
+            bus1=template.bus1.values,
+            bus2=template.bus2.values,
+            carrier=f"shipping {fuel}",
+            efficiency=template.efficiency.values,
+            efficiency2=efficiency2,
+            p_nom=out / template.efficiency.values,
+            p_nom_extendable=False,
+            lifetime=template.lifetime.values,
+            build_year=build_year,
+        )
+        total += pd.Series(out, index=node.values).reindex(total.index).fillna(0.0)
+        logger.info(
+            f"Existing {fuel} ships: {float(share):.1%} of the shipping demand "
+            f"({out.sum() * 8.76 / 1e3:.1f} TWh/yr of oil equivalent)"
+        )
+    if total.sum() > 0:
+        template = n.links.loc[fleet]
+        node = template.bus0.str.removesuffix(" shipping alternative")
+        n.add(
+            "Link",
+            template.index.str.replace(rf"-{baseyear}$", "", regex=True)
+            + f"-{build_year}",
+            bus0=template.bus0.values,
+            bus1=template.bus1.values,
+            carrier="shipping alternative fleet",
+            p_nom=total.reindex(node).values,
+            p_nom_extendable=False,
+            lifetime=template.lifetime.values,
+            build_year=build_year,
         )
 
 
@@ -7797,6 +8501,11 @@ def main(
             options=options,
             investment_year=current_horizon,
         )
+        dh_statistics = options["district_heating"].get("statistics")
+        if dh_statistics and options["district_heating"].get("existing_waste"):
+            add_existing_waste_incineration(
+                n, pd.read_csv(dh_statistics, comment="#"), costs
+            )
 
     if options["biomass"]:
         add_biomass(
@@ -7826,6 +8535,10 @@ def main(
             cf_industry=cf_industry,
             investment_year=current_horizon,
         )
+        if cf_industry.get("additional_process_emissions"):
+            add_additional_process_emissions(
+                n, costs, inputs, options, spatial, cf_industry
+            )
 
     if options["shipping"]:
         add_shipping(
@@ -7959,6 +8672,9 @@ def main(
     if options["dac"]:
         add_dac(n, costs, spatial)
 
+    if options.get("transport_emission_buses"):
+        add_transport_emission_buses(n, costs)
+
     if not options["electricity_transmission_grid"]:
         decentral(n)
 
@@ -8033,5 +8749,12 @@ def main(
 
     if options["endo_industry"]["enable"]:
         correct_co2_carriers(n)
+
+    if options.get("monthly_fuel_prices"):
+        apply_monthly_fuel_prices(
+            n,
+            pd.read_csv(options["monthly_fuel_prices"], comment="#"),
+            current_horizon,
+        )
 
     logger.info("Completed sector components")

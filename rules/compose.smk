@@ -198,6 +198,47 @@ def get_compose_inputs(w):
     if grid_path_file:
         inputs["grid_path_file"] = grid_path_file
 
+    # existing gas matched to a base-year statistic, nuclear policy fleet
+    # (scripts/add_existing_baseyear.py)
+    for key in ["gas_calibration", "nuclear_fleet", "district_heat_statistics"]:
+        if cfg["existing_capacities"].get(key):
+            inputs[key] = cfg["existing_capacities"][key]
+    # existing biogas plants and solid-biomass power from the Eurostat balances
+    if (
+        sector_enabled
+        and (
+            cfg["existing_capacities"].get("existing_biogas")
+            or cfg["existing_capacities"].get("existing_biomass_power")
+        )
+    ) or any(
+        cfg["existing_capacities"].get(key)
+        for key in ["renewable_flh_calibration", "nuclear_availability_calibration"]
+    ):
+        inputs["eurostat_balances"] = resources("eurostat_energy_balances.csv")
+
+    # district heating statistics (prepare_sector_network.py, demand and waste)
+    if sector_enabled and cfg["sector"]["district_heating"].get("statistics"):
+        inputs["district_heating_statistics"] = cfg["sector"]["district_heating"][
+            "statistics"
+        ]
+
+    # monthly fuel prices (prepare_sector_network.py)
+    if sector_enabled and cfg["sector"].get("monthly_fuel_prices"):
+        inputs["monthly_fuel_prices"] = cfg["sector"]["monthly_fuel_prices"]
+
+    # endogenous industry production calibrated to a base year (prepare_sector_network.py)
+    if sector_enabled and cfg["industry"].get("production_calibration"):
+        inputs["production_calibration"] = cfg["industry"]["production_calibration"]
+
+    # process emissions not covered by the sector ratios (prepare_sector_network.py)
+    if sector_enabled and cfg["industry"].get("additional_process_emissions"):
+        inputs["additional_process_emissions"] = cfg["industry"][
+            "additional_process_emissions"
+        ]
+        inputs["industrial_production_per_country"] = resources(
+            "industrial_production_per_country.csv"
+        )
+
     # imported by compose_network.py; listed so code changes trigger reruns
     inputs["code_dependencies"] = [
         "scripts/add_electricity.py",

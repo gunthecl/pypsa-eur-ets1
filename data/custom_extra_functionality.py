@@ -19,10 +19,21 @@ Each block is switched on by an environment variable set by the drivers
                         (multi-period solves)
     ETS_TNAC_WINDOW     TnacBalance-<period>: allowance bank (TNAC) over the
                         periods, supply per period given, bank >= 0
-    ETS_FIXED_PRICE     fixed allowance price for periods outside the bank
     NON_ETS_CAP_MT      NonEtsCap-<period>: cap on all non-ETS emissions
-    OUTSIDE_ETS_CAP_MT  OutsideEtsCap-<period>: cap on the emissions of the
-                        ETS-covered carriers outside the ETS countries
+    OUTSIDE_ETS_CAP_MT  OutsideEtsCap-<period> (or -<country>-<period>): cap on
+                        the emissions of the ETS-covered carriers outside the
+                        ETS countries (UK, Swiss ETS), jointly or per country
+                        (OUTSIDE_ETS_COUNTRY_SHARE: their share of EU-level links)
+    OUTSIDE_ETS_CREDIT_MAX_MT
+                        OutsideEtsCredit-<country>-<period>: removals located in
+                        the country credited against its OutsideEtsCap, at most
+                        this (JSON {"year": {"<country>": Mt/yr}})
+    ETS_LINKED_EXTRA_COUNTRIES
+                        further countries linked to the EU ETS (JSON list,
+                        e.g. ["GB"]), added to ETS_COUNTRIES
+    ESR_CAP_MT          EsrCap-<period>: Effort Sharing-like cap (all countries
+                        in one pool, without the ETS-covered carriers, aviation,
+                        shipping and the cracker plastics carbon)
     ETS_CREDIT_REMOVALS removals (DAC, BECCS) credited against the ETS, from
                         ETS_CREDIT_REMOVALS_FROM_YEAR, at most ETS_CREDIT_MAX_MT
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
@@ -34,8 +45,7 @@ Each block is switched on by an environment variable set by the drivers
 
 Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
-the bank balance), ETS_CAP_SLACK_EUR (diagnostic: the cap may be exceeded at
-this penalty). Quantities in model units (Mt/yr of the modelled coverage).
+the bank balance). Quantities in model units (Mt/yr of the modelled coverage).
 """
 
 import json
@@ -43,6 +53,7 @@ import logging
 import os
 import re
 
+import numpy as np
 import pandas as pd
 import pypsa
 import xarray as xr
@@ -55,8 +66,12 @@ INDUSTRY_CO2_PORTS = {
     "steel process emissions": ("bus1", "efficiency"),
     "cement process emissions": ("bus1", "efficiency"),
     "cement process emissions CC": ("bus1", "efficiency"),
-    "HVC to air": ("bus1", "efficiency"),
+    # "HVC to air" (end-of-life plastics, waste incineration) is outside ETS1:
+    # only emissions at the installation count, not carbon leaving in products
+    # liquid fuels of the non-endogenous subsectors (prepare_sector_network.add_hvc)
+    "naphtha for industry": ("bus2", "efficiency2"),
     "gas for industry": ("bus2", "efficiency2"),
+    "gas for industry CC": ("bus2", "efficiency2"),
     "coal for industry": ("bus2", "efficiency2"),
     # solid biomass for industry has no co2 port (treated carbon-neutral) - excluded
 }
@@ -85,6 +100,16 @@ ETS_CO2_PORTS = {
     "coal CC": ("bus2", "efficiency2"),
     "urban central gas CHP": ("bus3", "efficiency3"),
     "urban central gas CHP CC": ("bus3", "efficiency3"),
+    # district-heating heat-only boilers (> 20 MW: ETS1 combustion installations);
+    # existing coal, lignite and oil boilers: add_existing_baseyear.add_existing_heat_only_plants
+    "urban central gas boiler": ("bus2", "efficiency2"),
+    "urban central oil boiler": ("bus2", "efficiency2"),
+    "urban central coal boiler": ("bus2", "efficiency2"),
+    "urban central lignite boiler": ("bus2", "efficiency2"),
+    # existing fossil CHPs (add_existing_baseyear.split_existing_chp)
+    "urban central coal CHP": ("bus3", "efficiency3"),
+    "urban central lignite CHP": ("bus3", "efficiency3"),
+    "urban central oil CHP": ("bus3", "efficiency3"),
     "micro gas CHP": ("bus3", "efficiency3"),
     # hydrogen production is ETS1-covered (Directive 2003/87/EC Annex I, > 25 t
     # H2/day); SMR vents its CO2 via bus2, SMR CC only the uncaptured residual
@@ -92,10 +117,25 @@ ETS_CO2_PORTS = {
     # removal-credit permanence constraint)
     "SMR": ("bus2", "efficiency2"),
     "SMR CC": ("bus2", "efficiency2"),
+    # existing gas-based methanol plants (add_existing_baseyear): the gas carbon
+    # not bound in the methanol (ETS1 activity "bulk organic chemicals")
+    "gas to methanol": ("bus3", "efficiency3"),
+    # fuel supply (industry.oil_refining_emissions, gas_upstream_emissions):
+    # refineries (ETS1 activity 21) and oil and gas production installations
+    # (combustion, activity 20, e.g. Norwegian offshore); EU-level links
+    "oil refining": ("bus2", "efficiency2"),
+    "gas upstream": ("bus2", "efficiency2"),
     # remaining industrial process emissions (chemicals, lime, glass, ceramics,
     # non-ferrous metals, ...), ETS1 activities 25-44
     "process emissions": ("bus1", "efficiency"),
     "process emissions CC": ("bus1", "efficiency"),
+    # process emissions from the inventories (industry.additional_process_emissions)
+    "lime process emissions": ("bus1", "efficiency"),
+    "lime process emissions CC": ("bus1", "efficiency"),
+    "chemicals process emissions": ("bus1", "efficiency"),
+    "chemicals process emissions CC": ("bus1", "efficiency"),
+    "ferroalloys process emissions": ("bus1", "efficiency"),
+    "ferroalloys process emissions CC": ("bus1", "efficiency"),
     # steam cracker: only the furnace (process) emissions are ETS (activity 42),
     # 0.819 tCO2/t HVC; the crackers route them to an "HVC process emissions"
     # bus, from where they are vented or captured (prepare_sector_network.py,
@@ -103,13 +143,32 @@ ETS_CO2_PORTS = {
     # vented by the cracker itself and stays outside the ETS.
     "HVC process emissions": ("bus1", "efficiency"),
     "HVC process emissions CC": ("bus1", "efficiency"),
+    # aviation and shipping (vent links of prepare_sector_network.
+    # add_transport_emission_buses): only their EU ETS coverage share
+    # (ETS_TRANSPORT_COVERAGE, ets_scope), in EU ETS countries; in GB and CH
+    # with their own UK/Swiss ETS coverage (OUTSIDE_ETS_TRANSPORT_COVERAGE,
+    # per-country caps only)
+    "aviation emissions": ("bus1", "efficiency"),
+    "shipping emissions": ("bus1", "efficiency"),
+    # methanol and LNG ships (sector.shipping_endogenous), maritime coverage
+    "shipping methanol emissions": ("bus1", "efficiency"),
+    "shipping LNG emissions": ("bus1", "efficiency"),
 }
+SHIPPING_ETS_CARRIERS = {
+    "shipping emissions",
+    "shipping methanol emissions",
+    "shipping LNG emissions",
+}
+TRANSPORT_ETS_CARRIERS = {"aviation emissions"} | SHIPPING_ETS_CARRIERS
 
 
 # EU ETS1 countries: the EU member states and, via the EEA agreement, Norway
-# (Iceland and Liechtenstein are not modelled). Only emitters located in these
-# countries count in the ETS. Emitters of the other modelled countries (e.g. CH
-# with its own linked ETS, GB with the UK ETS) fall under the non-ETS cap
+# (Iceland and Liechtenstein are not modelled), and Switzerland, whose ETS is
+# linked to the EU ETS since 1 January 2020 (mutual recognition of
+# allowances, one allowance pool; the Swiss cap is added to the pool's cap
+# in run_rolling_msr.pool_cap_mt). Only emitters located in these
+# countries count in the ETS. Emitters of the other modelled countries (GB
+# with the UK ETS) fall under the non-ETS cap
 # (NON_ETS_CAP_MT); EU-level links (one link serving every country, e.g. gas for
 # industry, process emissions) count with the ETS countries' share of the demand
 # they serve.
@@ -117,6 +176,7 @@ ETS_COUNTRIES = {
     "AT",
     "BE",
     "BG",
+    "CH",
     "CY",
     "CZ",
     "DE",
@@ -142,7 +202,12 @@ ETS_COUNTRIES = {
     "SE",
     "SI",
     "SK",
-}
+} | set(json.loads(os.environ.get("ETS_LINKED_EXTRA_COUNTRIES", "[]")))
+# ETS_LINKED_EXTRA_COUNTRIES (JSON list, e.g. ["GB"]): further countries whose
+# carbon market is linked to the EU ETS (one allowance pool, run_rolling_msr
+# --uk-linked). They count in the ETS like CH, with their own aviation and
+# maritime coverage (OUTSIDE_ETS_TRANSPORT_COVERAGE), and leave the
+# per-country caps of OUTSIDE_ETS_CAP_MT.
 
 
 def link_countries(n, links):
@@ -160,6 +225,34 @@ def link_countries(n, links):
     return country
 
 
+def _apply_transport_coverage(scope, links, periods, country):
+    """
+    Aviation and shipping (TRANSPORT_ETS_CARRIERS) count only with their EU ETS
+    coverage share per year, ETS_TRANSPORT_COVERAGE (JSON {"year": {carrier:
+    share}}): intra-EEA flights, intra-EU and half of the extra-EU voyages with
+    the maritime phase-in. Without the variable they are not covered (0).
+    ETS countries with their own linked system (CH) use their own coverage
+    from OUTSIDE_ETS_TRANSPORT_COVERAGE (JSON {"<country>": {"year": {carrier:
+    share}}}) instead.
+    """
+    transport = links.index[links.carrier.isin(TRANSPORT_ETS_CARRIERS)]
+    if transport.empty:
+        return
+    coverage = json.loads(os.environ.get("ETS_TRANSPORT_COVERAGE", "{}"))
+    own = json.loads(os.environ.get("OUTSIDE_ETS_TRANSPORT_COVERAGE", "{}"))
+    linked = [c for c in own if c in ETS_COUNTRIES]
+    carriers = links.loc[transport, "carrier"]
+    location = country.reindex(transport)
+    for period in periods:
+        shares = coverage.get(str(period), {})
+        factor = carriers.map(lambda c: float(shares.get(c, 0.0)))
+        for c in linked:
+            local = own[c].get(str(period), {})
+            sel = location.eq(c).fillna(False)
+            factor[sel] = carriers[sel].map(lambda k: float(local.get(k, 0.0)))
+        scope.loc[period, transport] = scope.loc[period, transport] * factor.values
+
+
 def ets_scope(n, links, periods):
     """
     Share of each link's emissions that is ETS-covered, per period (DataFrame
@@ -173,12 +266,17 @@ def ets_scope(n, links, periods):
         [country.isin(ETS_COUNTRIES).astype(float)] * len(periods), index=list(periods)
     )
     eu_level = country.index[country.isna()]
-    if eu_level.empty:
-        return scope
     modelled = set(n.buses.country.replace("", pd.NA).dropna())
-    if modelled <= ETS_COUNTRIES:
+    if not eu_level.empty and modelled <= ETS_COUNTRIES:
         scope[eu_level] = 1.0
-        return scope
+    elif not eu_level.empty:
+        _apply_eu_level_shares(scope, links, periods, eu_level)
+    # last, so that EU-level aviation and shipping keep their coverage share
+    _apply_transport_coverage(scope, links, periods, country)
+    return scope
+
+
+def _apply_eu_level_shares(scope, links, periods, eu_level):
     shares = json.loads(os.environ.get("ETS_EU_LEVEL_SHARE", "{}"))
     for period in periods:
         if str(period) not in shares:
@@ -192,7 +290,6 @@ def ets_scope(n, links, periods):
                     f"ETS_EU_LEVEL_SHARE has no share for EU-level carrier '{carrier}' ({link})"
                 )
             scope.at[period, link] = shares[str(period)][carrier]
-    return scope
 
 
 def _scope_array(n, links, snapshot_index, horizon=None):
@@ -215,13 +312,8 @@ def _scope_array(n, links, snapshot_index, horizon=None):
 
 
 def port_efficiency(links, eff_col):
-    """
-    CO2 per unit of link flow at an ETS port: the link's efficiency column,
-    or a fixed factor (tCO2/MWh) where only part of a port's CO2 is ETS.
-    """
-    if isinstance(eff_col, str):
-        return links[eff_col]
-    return pd.Series(float(eff_col), index=links.index)
+    """CO2 per unit of link flow at an ETS port (tCO2/MWh): the efficiency column."""
+    return links[eff_col]
 
 
 def _sparse_emissions_enabled():
@@ -289,6 +381,8 @@ def _outside_ets_rate_variable(n):
         return n.model[name]
     terms = []
     for carrier, (bus_col, eff_col) in ETS_CO2_PORTS.items():
+        if carrier in TRANSPORT_ETS_CARRIERS:  # EU ETS only
+            continue
         links = n.links[n.links.carrier == carrier]
         links = links[links[bus_col].map(n.buses.carrier) == "co2"]
         if links.empty:
@@ -404,6 +498,12 @@ def _is_removal(links):
     )
 
 
+def _is_fossil_capture(links):
+    # every other link feeding "co2 stored": fossil (and process) CO2 captured
+    # at its source
+    return ~_is_removal(links) & (links.carrier != "co2 sequestered")
+
+
 def _removal_credit(n, snapshots, name, horizon=None):
     """
     Carbon removals credited against an ETS cap, as a non-negative variable
@@ -445,19 +545,22 @@ def _removal_credit(n, snapshots, name, horizon=None):
         if seq_links.any()
         else None
     )
-    fossil_capture = _co2_port_flows(
-        n,
-        snapshots,
-        lambda L: ~_is_removal(L) & (L.carrier != "co2 sequestered"),
-        "co2 stored",
-        1,
-        rate_name="FossilCaptureRate",
+    # with the fossil CCU source charge (ETS_FOSSIL_CCU_CHARGE), fossil CO2
+    # captured but not stored is charged instead (_fossil_ccu_constraints);
+    # without it, it may not leave storage at all (no fossil CO2 in fuels)
+    fossil_capture = (
+        None
+        if _fossil_ccu_charge_enabled()
+        else _co2_port_flows(
+            n,
+            snapshots,
+            _is_fossil_capture,
+            "co2 stored",
+            1,
+            rate_name="FossilCaptureRate",
+        )
     )
     credit = n.model.add_variables(lower=0, name=name)
-    # tiny cost so only the credit actually needed is taken (otherwise any
-    # value up to the bound is optimal whenever the cap does not bind, and the
-    # reported net emissions would be arbitrary)
-    n.model.objective = n.model.objective + 0.01 * credit
     n.model.add_constraints(credit - removals <= 0, name=f"{name}-removals")
     # optional policy cap on credited removals (ETS_CREDIT_MAX_MT, model Mt/yr):
     # one number for every period, or JSON {"period": Mt/yr} (period = the
@@ -476,6 +579,339 @@ def _removal_credit(n, snapshots, name, horizon=None):
             lhs = lhs + fossil_capture
         n.model.add_constraints(lhs <= 0, name=f"{name}-permanence")
     return credit
+
+
+def _outside_removal_credit(n, country, period, snapshots):
+    """
+    Carbon removals (DAC, BECCS) located in `country` credited against its
+    outside-ETS cap (UK/Swiss ETS) in `period`, as for the EU ETS: a
+    non-negative variable OutsideEtsCredit-<country>-<period> (tCO2 over the
+    snapshots), at most the country's removals and OUTSIDE_ETS_CREDIT_MAX_MT
+    (JSON {"year": {"<country>": Mt/yr}}). None if the period has no credit
+    (no entry) or the country no removal links. Permanence is checked jointly
+    with the EU ETS credit (_outside_credit_permanence). Removals in non-ETS
+    countries are outside the EU ETS scope, so no tonne is credited twice.
+    """
+    max_mt = (
+        json.loads(os.environ.get("OUTSIDE_ETS_CREDIT_MAX_MT", "{}"))
+        .get(str(period), {})
+        .get(country)
+    )
+    if max_mt is None:
+        return None
+    name = f"OutsideEtsCredit-{country}-{period}"
+    if name in n.model.variables:
+        return n.model[name]
+    location = link_countries(n, n.links)
+    removals = _co2_port_rate(
+        n,
+        snapshots,
+        lambda L: _is_removal(L)
+        & location.reindex(L.index).astype(object).fillna("").eq(country),
+        "co2",
+        -1,
+        False,
+        None,
+    )
+    if removals is None:
+        return None
+    weighting = n.snapshot_weightings.generators.loc[snapshots]
+    w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": snapshots})
+    credit = n.model.add_variables(lower=0, name=name)
+    n.model.add_constraints(credit - (removals * w).sum() <= 0, name=f"{name}-removals")
+    nyears = weighting.sum() / 8760
+    n.model.add_constraints(credit <= float(max_mt) * 1e6 * nyears, name=f"{name}-max")
+    return credit
+
+
+def _outside_credit_permanence(n, period, snapshots, credits):
+    """
+    All credited removals of `period` (EU ETS credit and the outside-ETS
+    credits) plus fossil CO2 captured into storage at most the CO2
+    sequestered: the shared storage backs every credit only once.
+    """
+    seq = _co2_port_flows(
+        n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
+    )
+    if seq is None:
+        return
+    lhs = sum(credits) - seq
+    if not _fossil_ccu_charge_enabled():
+        fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
+        if fossil is not None:
+            lhs = lhs + fossil
+    eu = f"EtsRemovalCredit-{period}"
+    if eu in n.model.variables:
+        lhs = lhs + n.model[eu]
+    n.model.add_constraints(lhs <= 0, name=f"OutsideEtsCredit-permanence-{period}")
+
+
+# E-fuel zero-rating (ETS_EFUEL_ZERO_RATING=1): synthetic fuel pool ->
+# (synthesis links drawing CO2 from "co2 stored", ETS-covered carriers burning
+# that pool's fuel). RFNBOs are zero-rated in the EU ETS (MRR as amended by
+# Implementing Regulation (EU) 2024/2493); the CO2 they are made from is
+# counted where it was captured. Here only fuel made from CO2 of direct air
+# capture or biogenic capture is zero-rated: fossil CO2 captured for e-fuels
+# is already deducted at the capturing installation (it leaves via "co2
+# stored"), so zero-rating its fuel as well would count it twice.
+EFUEL_POOLS = {
+    "oil": (
+        ["Fischer-Tropsch"],
+        [
+            "aviation emissions",
+            "shipping emissions",
+            "naphtha for industry",
+            "oil",
+            "urban central oil boiler",
+            "urban central oil CHP",
+        ],
+    ),
+    "gas": (
+        ["Sabatier"],
+        [
+            "CCGT",
+            "OCGT",
+            "urban central gas CHP",
+            "urban central gas CHP CC",
+            "urban central gas boiler",
+            "micro gas CHP",
+            "gas for industry",
+            "gas for industry CC",
+            "SMR",
+            "SMR CC",
+            "gas to methanol",
+            "shipping LNG emissions",
+        ],
+    ),
+    "methanol": (["methanolisation"], ["shipping methanol emissions"]),
+}
+
+
+def _efuel_zero_rating_enabled():
+    return os.environ.get("ETS_EFUEL_ZERO_RATING") == "1"
+
+
+def _efuel_zero_rating(n, snapshots, name, horizon=None):
+    """
+    ETS emissions of e-fuels zero-rated in the snapshots (tCO2), a
+    non-negative variable `name` (EtsEfuelZeroRating[-<period>]) = sum over
+    the fuel pools (EFUEL_POOLS) of one variable per pool, each at most
+      - the CO2 the pool's synthesis links took from "co2 stored" (what went
+        into the fuel), and
+      - the ETS-covered emissions (ets_scope) of the carriers burning that
+        pool's fuel (mass balance: the zero-rated fuel is claimed by ETS
+        users; biogenic oil is already zero-rated on its own links).
+    The joint bound with the removal credits - zero-rated tonnes plus
+    credited removals at most the CO2 captured by DAC and BECCS, so no tonne
+    counts both as removal and as e-fuel - is added once all credits exist
+    (_efuel_origin_constraints). None if no pool has synthesis links.
+    """
+    if name in n.model.variables:
+        return n.model[name]
+    weighting = n.snapshot_weightings.generators.loc[snapshots]
+    w = None
+    pools = []
+    for pool, (synthesis, users) in EFUEL_POOLS.items():
+        ccu = _co2_port_flows(
+            n, snapshots, lambda L, s=synthesis: L.carrier.isin(s), "co2 stored", -1
+        )
+        if ccu is None:
+            continue
+        port_map = {c: ETS_CO2_PORTS[c] for c in users if c in ETS_CO2_PORTS}
+        rate = _emission_rate_variable(n, port_map, f"EfuelUserRate-{pool}", horizon)
+        if rate is None:
+            continue
+        if w is None:
+            w = xr.DataArray(
+                weighting.values, dims="snapshot", coords={"snapshot": snapshots}
+            )
+        use = (rate.sel(snapshot=snapshots) * w).sum()
+        z = n.model.add_variables(lower=0, name=f"{name}-{pool}")
+        n.model.add_constraints(z - ccu <= 0, name=f"{name}-{pool}-ccu")
+        n.model.add_constraints(z - use <= 0, name=f"{name}-{pool}-use")
+        pools.append(z)
+    if not pools:
+        return None
+    total = n.model.add_variables(lower=0, name=name)
+    n.model.add_constraints(total - sum(pools) == 0, name=f"{name}-definition")
+    return total
+
+
+# Fossil CCU source charge (ETS_FOSSIL_CCU_CHARGE=1): in the EU ETS, CO2
+# captured at an installation counts as not emitted only if it is stored
+# permanently or chemically bound for good (Directive 2003/87/EC Art. 12(3a),
+# (3b)); fossil CO2 passed on for synthetic fuels is charged at the
+# capturing installation, and the fuel (RFNBO) is zero-rated where it is
+# burnt (MRR as amended by Implementing Regulation (EU) 2024/2493). Replaces
+# the implicit ban on fossil CO2 in fuels (permanence with the fossil term).
+def _fossil_ccu_charge_enabled():
+    return os.environ.get("ETS_FOSSIL_CCU_CHARGE") == "1"
+
+
+def _fossil_ccu_charge(n, name):
+    """
+    Fossil CO2 captured but not stored, charged to the ETS in the snapshots
+    (tCO2): a non-negative variable `name` (EtsFossilCcuCharge[-<period>]),
+    bounded from below once all credits exist (_fossil_ccu_constraints).
+    """
+    if name in n.model.variables:
+        return n.model[name]
+    return n.model.add_variables(lower=0, name=name)
+
+
+def _is_ets1_fossil_capture(links):
+    # fossil capture at EU ETS1 installations: capture links of ETS-covered
+    # carriers ("<carrier> CC" or the carrier itself in ETS_CO2_PORTS)
+    base = links.carrier.str.removesuffix(" CC")
+    return _is_fossil_capture(links) & (
+        links.carrier.isin(ETS_CO2_PORTS) | base.isin(ETS_CO2_PORTS)
+    )
+
+
+def _fossil_ccu_constraints(n, horizon=None):
+    """
+    Per period (or once for a single-year solve): fossil CO2 captured into
+    "co2 stored" (all modelled countries, which share the storage) that is
+    not sequestered, after the storage backing the credited removals (EU ETS,
+    UK/Swiss), is split into
+      - the charge (EU ETS): at most the fossil capture at EU ETS1
+        installations (ETS1 carriers, ETS-covered share, ets_scope), and
+      - a non-ETS part (EtsFossilCcuOutside...): at most the other fossil
+        capture (non-ETS countries such as GB, non-ETS carriers), not charged
+        to the EU ETS; it stays on the non-ETS side where its fuel is burnt,
+    with charge + non-ETS part >= fossil capture + credits - sequestered.
+    Only the charge backs zero-rated fuel (_efuel_origin_constraints): RFNBO
+    fossil CO2 must come from ETS1 activities. Credited removals stay within
+    what is sequestered.
+    """
+    for name in [
+        v for v in n.model.variables if re.fullmatch(r"EtsFossilCcuCharge(-\d{4})?", v)
+    ]:
+        suffix = name.removeprefix("EtsFossilCcuCharge")
+        snapshots = n.model["Link-p"].indexes["snapshot"]
+        if suffix:
+            period = int(suffix[1:])
+            snapshots = snapshots[snapshots.get_level_values("period") == period]
+        fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
+        fossil_ets = _co2_port_flows(
+            n,
+            snapshots,
+            _is_ets1_fossil_capture,
+            "co2 stored",
+            1,
+            scoped=True,
+            horizon=horizon,
+        )
+        seq = _co2_port_flows(
+            n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
+        )
+        charge = n.model[name]
+        outside = n.model.add_variables(
+            lower=0, name=name.replace("EtsFossilCcuCharge", "EtsFossilCcuOutside")
+        )
+        # charge at most the ETS1 capture, the non-ETS part at most the rest
+        if fossil_ets is None:
+            n.model.add_constraints(charge <= 0, name=f"{name}-ets1")
+        else:
+            n.model.add_constraints(charge - fossil_ets <= 0, name=f"{name}-ets1")
+        if fossil is None:
+            n.model.add_constraints(outside <= 0, name=f"{name}-outside")
+        else:
+            rest = fossil if fossil_ets is None else fossil - fossil_ets
+            n.model.add_constraints(outside - rest <= 0, name=f"{name}-outside")
+        credits = [
+            n.model[v]
+            for v in n.model.variables
+            if v == f"EtsRemovalCredit{suffix}"
+            or (suffix and v.startswith("OutsideEtsCredit-") and v.endswith(suffix))
+        ]
+        rhs = None
+        if fossil is not None:
+            rhs = fossil
+        if credits:
+            rhs = sum(credits) if rhs is None else rhs + sum(credits)
+            if seq is not None:
+                n.model.add_constraints(
+                    sum(credits) - seq <= 0, name=f"{name}-credit-permanence"
+                )
+        if rhs is None:
+            continue
+        if seq is not None:
+            rhs = rhs - seq
+        n.model.add_constraints(charge + outside - rhs >= 0, name=f"{name}-bound")
+        print(
+            f"{name}: fossil CO2 captured at ETS1 installations but not stored "
+            "charged at the source",
+            flush=True,
+        )
+
+
+def _ets_charges(n, period=None):
+    """
+    What is added to the gross ETS emissions of one period (or of a
+    single-year solve, period None): the fossil CCU source charge
+    (ETS_FOSSIL_CCU_CHARGE). None if off.
+    """
+    if not _fossil_ccu_charge_enabled():
+        return None
+    suffix = "" if period is None else f"-{period}"
+    return _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
+
+
+def _ets_deductions(n, snapshots, period=None, horizon=None):
+    """
+    What is subtracted from the gross ETS emissions of one period (or of a
+    single-year solve, period None): the removal credit (ETS_CREDIT_REMOVALS)
+    and the e-fuel zero-rating (ETS_EFUEL_ZERO_RATING), less the fossil CCU
+    source charge (ETS_FOSSIL_CCU_CHARGE). None if none of them.
+    """
+    suffix = "" if period is None else f"-{period}"
+    terms = []
+    charge = _ets_charges(n, period)
+    if charge is not None:
+        terms.append(-charge)
+    if _removal_credit_enabled(period):
+        credit = _removal_credit(n, snapshots, f"EtsRemovalCredit{suffix}", horizon)
+        if credit is not None:
+            terms.append(credit)
+    if _efuel_zero_rating_enabled():
+        z = _efuel_zero_rating(n, snapshots, f"EtsEfuelZeroRating{suffix}", horizon)
+        if z is not None:
+            terms.append(z)
+    return sum(terms) if terms else None
+
+
+def _efuel_origin_constraints(n):
+    """
+    Per period (or once for a single-year solve): e-fuel zero-rating plus every
+    removal credit (EU ETS, UK/Swiss) at most the CO2 that DAC and BECCS
+    captured into "co2 stored" (all modelled countries, which share the
+    storage pool). With the permanence constraint of the credits (credited
+    removals plus fossil capture at most what is sequestered), the fuel's
+    carbon is then attributed to non-fossil CO2 and each captured tonne
+    backs either a credited removal or a zero-rated fuel, never both.
+    """
+    for name in [v for v in n.model.variables if re.fullmatch(r"EtsEfuelZeroRating(-\d{4})?", v)]:
+        suffix = name.removeprefix("EtsEfuelZeroRating")
+        snapshots = n.model["Link-p"].indexes["snapshot"]
+        if suffix:
+            period = int(suffix[1:])
+            snapshots = snapshots[snapshots.get_level_values("period") == period]
+        captured = _co2_port_flows(n, snapshots, _is_removal, "co2 stored", 1)
+        lhs = n.model[name]
+        # fossil CO2 already charged at its source backs zero-rated fuel too
+        if _fossil_ccu_charge_enabled():
+            lhs = lhs - _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
+        for v in n.model.variables:
+            if v == f"EtsRemovalCredit{suffix}" or (
+                suffix and v.startswith("OutsideEtsCredit-") and v.endswith(suffix)
+            ):
+                lhs = lhs + n.model[v]
+        if captured is None:
+            n.model.add_constraints(lhs <= 0, name=f"{name}-origin")
+        else:
+            n.model.add_constraints(lhs - captured <= 0, name=f"{name}-origin")
+        print(f"{name}: e-fuels from DAC/biogenic CO2 zero-rated in the ETS", flush=True)
 
 
 def _co2_emissions_expression(n, snapshots, port_map, horizon=None):
@@ -568,6 +1004,165 @@ def _co2_emissions_expression_by_period(n, port_map, period):
     for t in terms[1:]:
         expr = expr + t
     return expr
+
+
+# Emissions outside the Effort Sharing scope although outside the ETS:
+# aviation and shipping (in the model mostly international; ESR covers neither
+# international aviation nor shipping) and the plastics carbon the crackers
+# vent ("naphtha steam cracker") or that leaves as plastic waste ("HVC to air"),
+# which is no inventory emission of the year (EsrCap)
+ESR_EXCLUDED_CARRIERS = [
+    "kerosene for aviation",
+    "shipping oil",
+    "bio kerosene for aviation",
+    "bio shipping oil",
+    "shipping methanol",
+    "shipping LNG",
+    "naphtha steam cracker",
+    "HVC to air",
+]
+
+
+def _flow_rate_variable(n, name, terms):
+    """
+    One variable per snapshot holding sum(Link-p * coefficient) over ``terms``
+    (list of (links index, coefficient DataArray over link or (snapshot, link))),
+    defined by one equality per snapshot (sparse rows, as EtsRate). Created
+    once per model; None if no term has links.
+    """
+    if name in n.model.variables:
+        return n.model[name]
+    expr = None
+    for idx, coef in terms:
+        if len(idx) == 0:
+            continue
+        p = n.model["Link-p"].sel({LINK_DIM: idx})
+        term = (p * coef).sum(LINK_DIM)
+        expr = term if expr is None else expr + term
+    if expr is None:
+        return None
+    rate = n.model.add_variables(coords=[n.model["Link-p"].indexes["snapshot"]], name=name)
+    n.model.add_constraints(rate - expr == 0, name=f"{name}-definition")
+    return rate
+
+
+def _esr_excluded_rate_variable(n):
+    """
+    Per-snapshot emissions that do not count under the Effort Sharing cap:
+    all emissions of the ETS-covered carriers (ETS_CO2_PORTS, in every country:
+    EU ETS, UK and Swiss ETS sectors and the non-ETS share of EU-level links),
+    plus the atmosphere-bound ports of ESR_EXCLUDED_CARRIERS.
+    """
+    terms = []
+    for carrier, (bus_col, eff_col) in ETS_CO2_PORTS.items():
+        links = n.links[n.links.carrier == carrier]
+        links = links[links[bus_col].map(n.buses.carrier) == "co2"]
+        if links.empty:
+            continue
+        terms.append(
+            (
+                links.index,
+                xr.DataArray(
+                    port_efficiency(links, eff_col).values,
+                    dims=LINK_DIM,
+                    coords={LINK_DIM: links.index},
+                ),
+            )
+        )
+    links = n.links[n.links.carrier.isin(ESR_EXCLUDED_CARRIERS)]
+    for col in [c for c in links.columns if re.fullmatch(r"bus\d+", c) and c != "bus0"]:
+        eff_col = "efficiency" if col == "bus1" else f"efficiency{col[3:]}"
+        if eff_col not in links:
+            continue
+        sel = links[(links[col].map(n.buses.carrier) == "co2") & (links[eff_col] > 0)]
+        if sel.empty:
+            continue
+        terms.append(
+            (
+                sel.index,
+                xr.DataArray(sel[eff_col].values, dims=LINK_DIM, coords={LINK_DIM: sel.index}),
+            )
+        )
+    return _flow_rate_variable(n, "EsrExcludedRate", terms)
+
+
+def _outside_ets_country_rate_variable(n, country, shares, horizon=None):
+    """
+    Per-snapshot emissions of the ETS-covered carriers of one country outside
+    the EU ETS (e.g. GB: UK ETS sectors): its links in full, EU-level links
+    with the country's share of the demand they serve (``shares``: {"year":
+    {carrier: share}}, per period; single-period models take ``horizon``).
+    Aviation and shipping (TRANSPORT_ETS_CARRIERS) count with the country's own
+    coverage share OUTSIDE_ETS_TRANSPORT_COVERAGE (JSON {"<country>": {"year":
+    {carrier: share}}}; not covered without it).
+    """
+    name = f"OutsideEtsRate-{country}"
+    if name in n.model.variables:
+        return n.model[name]
+    snapshots = n.model["Link-p"].indexes["snapshot"]
+    if isinstance(snapshots, pd.MultiIndex):
+        periods = snapshots.get_level_values("period")
+    else:
+        periods = [horizon] * len(snapshots)
+    transport_coverage = json.loads(
+        os.environ.get("OUTSIDE_ETS_TRANSPORT_COVERAGE", "{}")
+    ).get(country, {})
+    all_links = n.links[n.links.carrier.isin(ETS_CO2_PORTS)]
+    location = link_countries(n, all_links)
+    terms = []
+    for carrier, (bus_col, eff_col) in ETS_CO2_PORTS.items():
+        links = all_links[all_links.carrier == carrier]
+        links = links[links[bus_col].map(n.buses.carrier) == "co2"]
+        if links.empty:
+            continue
+        own = links.index[location[links.index] == country]
+        eu_level = links.index[location[links.index].isna()]
+        if carrier in TRANSPORT_ETS_CARRIERS:
+            share = np.array(
+                [float(transport_coverage.get(str(p), {}).get(carrier, 0.0)) for p in periods]
+            )
+            if len(own) and share.any():
+                eff = port_efficiency(links.loc[own], eff_col).values
+                terms.append(
+                    (
+                        own,
+                        xr.DataArray(
+                            np.outer(share, eff),
+                            dims=("snapshot", LINK_DIM),
+                            coords={"snapshot": snapshots, LINK_DIM: own},
+                        ),
+                    )
+                )
+            continue
+        if len(own):
+            terms.append(
+                (
+                    own,
+                    xr.DataArray(
+                        port_efficiency(links.loc[own], eff_col).values,
+                        dims=LINK_DIM,
+                        coords={LINK_DIM: own},
+                    ),
+                )
+            )
+        if len(eu_level) and shares:
+            share = np.array(
+                [float(shares.get(str(p), {}).get(carrier, 0.0)) for p in periods]
+            )
+            if not share.any():
+                continue
+            eff = port_efficiency(links.loc[eu_level], eff_col).values
+            terms.append(
+                (
+                    eu_level,
+                    xr.DataArray(
+                        np.outer(share, eff),
+                        dims=("snapshot", LINK_DIM),
+                        coords={"snapshot": snapshots, LINK_DIM: eu_level},
+                    ),
+                )
+            )
+    return _flow_rate_variable(n, name, terms)
 
 
 def _add_grid_path(n, snakemake):
@@ -663,8 +1258,8 @@ def _add_first_horizon_build_cap(n, horizon):
     built in that horizon is at most FIRST_HORIZON_BUILD_CAP times the existing
     capacity of the same country and carrier, on top of the p_nom_min the
     base-year assets carry from the latest additions (counted as existing too).
-    Links count on bus0, like their p_nom. A technology without an existing fleet in a country cannot be built
-    there in that period.
+    Links count on bus0, like their p_nom. A technology without an existing
+    fleet in a country cannot be built there in that period.
     """
     fraction = os.environ.get("FIRST_HORIZON_BUILD_CAP")
     if fraction is None or horizon is None or not n.investment_periods.empty:
@@ -742,18 +1337,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
         ets_expr = _co2_emissions_expression(n, snapshots, ETS_CO2_PORTS, horizon)
         if ets_expr is not None:
             rhs = ets_cap_mt * 1e6 * nyears
-            if _removal_credit_enabled():
-                credit = _removal_credit(n, snapshots, "EtsRemovalCredit", horizon)
-                if credit is not None:
-                    ets_expr = ets_expr - credit
-            # diagnostic: ETS_CAP_SLACK_EUR lets emissions exceed the cap at
-            # that penalty (EUR/t), turning an infeasible cap into a solvable
-            # model that shows which emitters cannot be avoided
-            slack_penalty = os.environ.get("ETS_CAP_SLACK_EUR")
-            if slack_penalty is not None:
-                slack = n.model.add_variables(lower=0, name="EtsCapSlack")
-                n.model.objective = n.model.objective + float(slack_penalty) * slack
-                ets_expr = ets_expr - slack
+            deductions = _ets_deductions(n, snapshots, None, horizon)
+            if deductions is not None:
+                ets_expr = ets_expr - deductions
             n.model.add_constraints(ets_expr <= rhs, name="EtsCap")
             print(
                 f"EtsCap: bound ETS-covered emissions at {ets_cap_mt:.2f} Mt/yr",
@@ -811,12 +1397,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
 
             ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
             if ets_expr is not None:
-                if _removal_credit_enabled(period):
-                    credit = _removal_credit(
-                        n, period_snapshots, f"EtsRemovalCredit-{period}"
-                    )
-                    if credit is not None:
-                        ets_expr = ets_expr - credit
+                deductions = _ets_deductions(n, period_snapshots, period)
+                if deductions is not None:
+                    ets_expr = ets_expr - deductions
                 rhs = ets_cap_by_year[period] * 1e6 * nyears
                 n.model.add_constraints(ets_expr <= rhs, name=f"EtsCap-{period}")
                 print(
@@ -850,7 +1433,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
             int(p): len(v)
             for p, v in json.loads(os.environ.get("PF_PERIOD_YEARS", "{}")).items()
         }
-        bank = {p: n.model.add_variables(lower=0, name=f"EtsBank-{p}") for p in periods}
+        bank = {p: n.model.add_variables(lower=0, name=f"TNAC_model-{p}") for p in periods}
         previous = None
         for period in periods:
             period_snapshots = n.snapshot_weightings.index[
@@ -866,12 +1449,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
             ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
             if ets_expr is None:
                 raise ValueError(f"No ETS emissions found for period {period}.")
-            if _removal_credit_enabled(period):
-                credit = _removal_credit(
-                    n, period_snapshots, f"EtsRemovalCredit-{period}"
-                )
-                if credit is not None:
-                    ets_expr = ets_expr - credit
+            deductions = _ets_deductions(n, period_snapshots, period)
+            if deductions is not None:
+                ets_expr = ets_expr - deductions
             lhs = bank[period] + ets_expr * period_years
             rhs = supply_by_year[period] * 1e6 * nyears * period_years
             if previous is None:
@@ -884,21 +1464,6 @@ def custom_extra_functionality(n, snapshots, snakemake):
                 f"TnacBalance-{period}: bank (starting from {initial_tnac_mt:.2f} Mt) "
                 f"+ {supply_by_year[period]:.2f} Mt/yr supply - emissions, over "
                 f"{period_years:g} years, must stay >= 0",
-                flush=True,
-            )
-
-        # ETS_FIXED_PRICE (JSON {"period": EUR/t}): periods outside the bank
-        # balance whose ETS emissions carry a fixed allowance price instead (for
-        # history-near years); objective weight as for operating costs
-        for p, price in json.loads(os.environ.get("ETS_FIXED_PRICE", "{}")).items():
-            period = int(p)
-            if period not in n.investment_periods or period in supply_by_year:
-                continue
-            ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
-            weight = float(n.investment_period_weightings.objective[period])
-            n.model.objective = n.model.objective + float(price) * weight * ets_expr
-            print(
-                f"EtsFixedPrice-{period}: {float(price):.1f} EUR/t on ETS emissions (weight {weight:.3f})",
                 flush=True,
             )
 
@@ -937,12 +1502,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
             lhs = -(store_p * w).sum() - _co2_emissions_expression_by_period(
                 n, ETS_CO2_PORTS, period
             )
-            if _removal_credit_enabled(period):
-                credit = _removal_credit(
-                    n, period_snapshots, f"EtsRemovalCredit-{period}"
-                )
-                if credit is not None:
-                    lhs = lhs + credit
+            deductions = _ets_deductions(n, period_snapshots, period)
+            if deductions is not None:
+                lhs = lhs + deductions
             n.model.add_constraints(
                 lhs <= float(cap_mt) * 1e6 * nyears, name=f"NonEtsCap-{period}"
             )
@@ -952,31 +1514,191 @@ def custom_extra_functionality(n, snapshots, snakemake):
             )
 
     # --- cap on ETS-covered carriers outside the ETS countries, multi-period
-    # solve (OUTSIDE_ETS_CAP_MT, JSON {"year": Mt/yr}) ---
-    # Stands in for the UK and Swiss ETS: gross emissions per period, no bank,
-    # no removal credit, one cap for all non-ETS countries together.
+    # solve (OUTSIDE_ETS_CAP_MT, JSON {"year": Mt/yr} for one cap over all
+    # non-ETS countries, or {"year": {"<country>": Mt/yr}} for one cap per
+    # country, e.g. GB (UK ETS) and CH (Swiss ETS); per country, EU-level links
+    # count with the country's demand share OUTSIDE_ETS_COUNTRY_SHARE, JSON
+    # {"<country>": {"year": {carrier: share}}}) ---
+    # Stands in for the UK and Swiss ETS: gross emissions per period, no bank;
+    # per country, removals located there are credited from the periods in
+    # OUTSIDE_ETS_CREDIT_MAX_MT on (as the EU ETS credit, multi-period only).
+    # Single-year solves take the entry of their horizon (per-country caps only).
     outside_caps = json.loads(os.environ.get("OUTSIDE_ETS_CAP_MT", "{}"))
-    if outside_caps:
-        rate = _outside_ets_rate_variable(n)
-        for p, cap_mt in outside_caps.items():
-            period = int(p)
-            if period not in n.investment_periods or rate is None:
+    country_shares = json.loads(os.environ.get("OUTSIDE_ETS_COUNTRY_SHARE", "{}"))
+    for p, cap in outside_caps.items():
+        period = int(p)
+        if n.investment_periods.empty:
+            if period != horizon or not isinstance(cap, dict):
                 continue
+            period_snapshots = snapshots
+        elif period in n.investment_periods:
             period_snapshots = n.snapshot_weightings.index[
                 n.snapshot_weightings.index.get_level_values("period") == period
             ]
-            weighting = n.snapshot_weightings.generators.loc[period_snapshots]
+        else:
+            continue
+        weighting = n.snapshot_weightings.generators.loc[period_snapshots]
+        caps = cap if isinstance(cap, dict) else {None: cap}
+        period_credits = []
+        for country, cap_mt in caps.items():
+            if country is None:
+                rate = _outside_ets_rate_variable(n)
+                name = f"OutsideEtsCap-{period}"
+            else:
+                rate = _outside_ets_country_rate_variable(
+                    n, country, country_shares.get(country, {}), horizon
+                )
+                name = f"OutsideEtsCap-{country}-{period}"
+            if rate is None:
+                continue
             rate_p = rate.sel(snapshot=period_snapshots)
             w = xr.DataArray(
                 weighting.values,
                 dims="snapshot",
                 coords={"snapshot": rate_p.indexes["snapshot"]},
             )
+            lhs = (rate_p * w).sum()
+            credit = (
+                _outside_removal_credit(n, country, period, period_snapshots)
+                if country is not None and not n.investment_periods.empty
+                else None
+            )
+            if credit is not None:
+                lhs = lhs - credit
+                period_credits.append(credit)
             n.model.add_constraints(
-                (rate_p * w).sum() <= float(cap_mt) * 1e6 * weighting.sum() / 8760,
-                name=f"OutsideEtsCap-{period}",
+                lhs <= float(cap_mt) * 1e6 * weighting.sum() / 8760,
+                name=name,
             )
             print(
-                f"OutsideEtsCap-{period}: bound outside-ETS emissions at {float(cap_mt):.2f} Mt/yr",
+                f"{name}: bound outside-ETS emissions at {float(cap_mt):.2f} Mt/yr"
+                + (" (removal credit)" if credit is not None else ""),
                 flush=True,
             )
+        if period_credits:
+            _outside_credit_permanence(n, period, period_snapshots, period_credits)
+
+    # --- Effort Sharing cap per period, multi-period solve (ESR_CAP_MT, JSON
+    # {"year": Mt/yr}) ---
+    # Bounds the emissions in an Effort Sharing-like scope, all modelled
+    # countries in one pool: net emissions to the atmosphere (the "co2
+    # atmosphere" store) minus every emission of the ETS-covered carriers (EU
+    # ETS, UK and Swiss ETS sectors) and of ESR_EXCLUDED_CARRIERS (aviation,
+    # shipping, cracker plastics carbon); credited removals leave this side, as
+    # in NonEtsCap. Replaces NonEtsCap (do not set both).
+    esr_caps = json.loads(os.environ.get("ESR_CAP_MT", "{}"))
+    if esr_caps and n.investment_periods.empty:
+        print("EsrCap: only for multi-period models, skipped", flush=True)
+    elif esr_caps:
+        excluded = _esr_excluded_rate_variable(n)
+        for p, cap_mt in esr_caps.items():
+            period = int(p)
+            if period not in n.investment_periods:
+                continue
+            period_snapshots = n.snapshot_weightings.index[
+                n.snapshot_weightings.index.get_level_values("period") == period
+            ]
+            nyears = n.snapshot_weightings.generators.loc[period_snapshots].sum() / 8760
+            store_p = n.model["Store-p"].loc[pd.IndexSlice[period, :], ["co2 atmosphere"]]
+            ws = xr.DataArray(
+                n.snapshot_weightings.stores.loc[period_snapshots].values,
+                dims="snapshot",
+                coords={"snapshot": store_p.indexes["snapshot"]},
+            )
+            lhs = -(store_p * ws).sum()
+            if excluded is not None:
+                exc_p = excluded.sel(snapshot=period_snapshots)
+                wg = xr.DataArray(
+                    n.snapshot_weightings.generators.loc[period_snapshots].values,
+                    dims="snapshot",
+                    coords={"snapshot": exc_p.indexes["snapshot"]},
+                )
+                lhs = lhs - (exc_p * wg).sum()
+            # credited removals and zero-rated e-fuels (whose DAC/BECCS CO2
+            # would otherwise stay here as a removal) leave this side
+            deductions = _ets_deductions(n, period_snapshots, period)
+            if deductions is not None:
+                lhs = lhs + deductions
+            # removals credited to the UK/Swiss ETS leave this side as well
+            for name in n.model.variables:
+                if name.startswith("OutsideEtsCredit-") and name.endswith(f"-{period}"):
+                    lhs = lhs + n.model[name]
+            n.model.add_constraints(
+                lhs <= float(cap_mt) * 1e6 * nyears, name=f"EsrCap-{period}"
+            )
+            print(
+                f"EsrCap-{period}: bound Effort Sharing emissions at {float(cap_mt):.2f} Mt/yr",
+                flush=True,
+            )
+
+    # --- e-fuel zero-rating: joint bound with the removal credits, once every
+    # credit variable exists ---
+    if _efuel_zero_rating_enabled():
+        _efuel_origin_constraints(n)
+    # --- fossil CCU source charge: lower bound, once every credit exists ---
+    if _fossil_ccu_charge_enabled():
+        _fossil_ccu_constraints(n, horizon)
+    # --- transport fuel mandates (TRANSPORT_FUEL_MANDATES, test) ---
+    _transport_fuel_mandates(n)
+
+
+# Transport fuel mandates (TRANSPORT_FUEL_MANDATES, JSON {"year": {"saf": share,
+# "synthetic": share, "shipping": share}}), multi-period solves, test:
+# ReFuelEU Aviation (SAF and synthetic sub-share of the kerosene
+# uplifted, Regulation (EU) 2023/2405 Annex I) and FuelEU Maritime (GHG
+# intensity cut, Regulation (EU) 2023/1805 Art. 4, as a share of non-fossil
+# shipping energy, times the covered share) as book-and-claim on the pools:
+# per period, bio kerosene + claimed Fischer-Tropsch fuel >= saf x kerosene for
+# aviation, claimed FT fuel >= synthetic x kerosene; bio shipping oil + claimed
+# FT fuel + ammonia and methanol ships >= shipping x shipping fuel (oil, LNG,
+# ammonia, methanol); the FT claims together at most the FT output. Simplified:
+# every modelled country, ammonia and methanol counted as compliant whatever
+# their origin, LNG as fossil.
+def _transport_fuel_mandates(n):
+    mandates = json.loads(os.environ.get("TRANSPORT_FUEL_MANDATES", "{}"))
+    if not mandates:
+        return
+    if n.investment_periods.empty:
+        print("TransportFuelMandates: only for multi-period models, skipped", flush=True)
+        return
+    p = n.model["Link-p"]
+    sw = n.snapshot_weightings.generators
+
+    def energy(carriers, sns, output=False):
+        idx = n.links.index[n.links.carrier.isin(carriers)]
+        if idx.empty:
+            return None
+        flow = p.sel({LINK_DIM: idx, "snapshot": sns})
+        w = xr.DataArray(sw.loc[sns].values, dims="snapshot", coords={"snapshot": flow.indexes["snapshot"]})
+        term = flow * w
+        if output:
+            term = term * xr.DataArray(n.links.loc[idx, "efficiency"].values, dims=LINK_DIM, coords={LINK_DIM: idx})
+        return term.sum()
+
+    for y, shares in mandates.items():
+        period = int(y)
+        if period not in n.investment_periods:
+            continue
+        sns = sw.index[sw.index.get_level_values("period") == period]
+        kerosene = energy(["kerosene for aviation"], sns)
+        bio_kero = energy(["bio kerosene for aviation"], sns)
+        ft = energy(["Fischer-Tropsch"], sns, output=True)
+        ship_all = energy(["shipping oil", "shipping LNG", "shipping ammonia", "shipping methanol"], sns)
+        ship_ok = energy(["shipping ammonia", "shipping methanol"], sns)
+        bio_ship = energy(["bio shipping oil"], sns)
+        x_av = n.model.add_variables(lower=0, name=f"FtClaimAviation-{period}")
+        x_sh = n.model.add_variables(lower=0, name=f"FtClaimShipping-{period}")
+        n.model.add_constraints(x_av + x_sh - (ft if ft is not None else 0) <= 0, name=f"FtClaims-{period}")
+        if kerosene is not None:
+            saf, syn = float(shares.get("saf", 0.0)), float(shares.get("synthetic", 0.0))
+            lhs = x_av + (bio_kero if bio_kero is not None else 0) - saf * kerosene
+            n.model.add_constraints(lhs >= 0, name=f"SafMandate-{period}")
+            n.model.add_constraints(x_av - syn * kerosene >= 0, name=f"SyntheticMandate-{period}")
+        if ship_all is not None:
+            r = float(shares.get("shipping", 0.0))
+            lhs = x_sh - r * ship_all
+            for t in (ship_ok, bio_ship):
+                if t is not None:
+                    lhs = lhs + t
+            n.model.add_constraints(lhs >= 0, name=f"ShippingMandate-{period}")
+        print(f"TransportFuelMandates-{period}: {shares}", flush=True)

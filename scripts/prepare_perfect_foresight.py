@@ -12,8 +12,12 @@ import pandas as pd
 import pypsa
 
 from scripts._helpers import convert_lines_to_transport_links
-from scripts.add_brownfield import STEEL_CARRIERS
-from scripts.add_existing_baseyear import add_build_year_to_new_assets
+from scripts.add_existing_baseyear import (
+    INDUSTRY_PRODUCT_LOADS,
+    add_build_year_to_new_assets,
+    limit_existing_smr,
+    limit_fixed_industry_to_min_load,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -363,7 +367,8 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     # - CO2: accumulates or depletes over planning horizon
     # - solid biomass/biogas: limited annual resource availability
     # - EV battery: daily charging patterns, not cyclic over long periods
-    # - non-sequestered HVC: accumulates over the horizon; listed explicitly
+    # - non-sequestered HVC: an annual stock emptied within its period; one
+    #   store per period (make_budgets_period_specific), listed explicitly
     #   so the behaviour does not rely on the PyPSA default
     non_cyclic_carriers = [
         "co2",
@@ -524,121 +529,29 @@ def extend_expired_assets_to_first_period(n: pypsa.Network, years: list[int]) ->
 
 def reduce_capacities_perfect(n: pypsa.Network) -> None:
     """
-    Perfect-foresight-aware equivalent of add_brownfield.reduce_capacities().
+    Perfect-foresight equivalent of add_brownfield.reduce_capacities().
 
-    The myopic pathway re-derives a fresh brownfield network at every horizon
-    and re-applies add_brownfield.reduce_capacities() each time, so an old
-    vintage's fixed (non-extendable) industrial capacity gets continuously
-    re-validated against whatever that horizon's own demand turns out to be.
-    Perfect foresight instead concatenates every period's network once, so a
-    fixed vintage's capacity must stay reasonable simultaneously across every
-    period it survives in - concat_networks() never re-checks this (a gap
-    flagged but never resolved: the commit that first made perfect foresight
-    work for this fork, upstream/perfect_foresight@d814ea19, carried a
-    "TONI TODO: adjust the existing industry plants because of decreasing
-    demand!" comment right after the update_heat_pump_efficiency() call,
-    which was silently dropped in later refactoring without being addressed).
-
-    Confirmed via a real solved network (base_s_39___brownfield_all_years.nc,
-    2025+2030): ~34/39 cement-plant buses carry pre-2025 fixed capacity that
-    exceeds even the larger of the two periods' own regional demand by up to
-    ~15%, and the resulting model shows Gurobi bounds/rhs spanning 9e-02 to
-    2e+11 - the same "large rhs"/"large bounds" numerical-conditioning
-    warning add_brownfield.reduce_capacities()'s own docstring says it exists
-    to avoid. Uses the MINIMUM demand across the investment periods after the
-    first (rather than a single year's demand, as the myopic version does) so
-    the one fixed capacity value stays valid for every later period it
-    operates in. The first period is left out, as in the myopic pathway:
-    add_existing_baseyear already scales the existing fleet to first-period
-    demand, and fixed first-period capacity has no new build to fall back on
-    if it were scaled below that demand.
+    The concatenated network holds one fixed capacity per plant for every
+    period it operates in, so the minimum-part-load check
+    (add_existing_baseyear.limit_fixed_industry_to_min_load) runs for each
+    investment period on the fixed plants active in it and that period's
+    lowest demand; a plant scaled down for one period keeps the smaller
+    capacity in all periods.
     """
-    later_periods = n.investment_periods[1:]
-    if later_periods.empty:
-        return
-
-    load_dict = {
-        "Haber-Bosch": ["NH3"],
-        "methanolisation": ["shipping methanol", "industry methanol"],
-        "naphtha steam cracker": ["HVC"],
-        "cement plant": ["cement"],
-    }
-
-    # static or time-dependent p_set (period-independent loads stay static)
     p_set_all = n.get_switchable_as_dense("Load", "p_set")
-
-    def min_period_load(load_carriers):
-        loads_i = n.loads.index[n.loads.carrier.isin(load_carriers)]
-        if loads_i.empty:
-            return 0.0
-        p_set = p_set_all[loads_i]
-        per_period = p_set.groupby(level="period").mean().sum(axis=1)
-        return float(per_period.loc[later_periods].min())
-
-    def min_period_load_by_bus(carrier):
-        loads = n.loads[n.loads.carrier == carrier]
-        if loads.empty:
-            return pd.Series(dtype=float)
-        p_set = p_set_all[loads.index]
-        per_period_by_load = p_set.groupby(level="period").mean()
-        by_bus = per_period_by_load.T.groupby(loads.bus).sum().T
-        return by_bus.loc[later_periods].min(axis=0)
-
-    # only plants still running in a later period count against its demand
-    fixed = ~n.links.p_nom_extendable & (
-        n.links.build_year + n.links.lifetime > later_periods.min()
+    fixed = ~n.links.p_nom_extendable & n.links.carrier.isin(
+        [*INDUSTRY_PRODUCT_LOADS, "SMR"]
     )
-
-    for carrier, load_carriers in load_dict.items():
-        plants = n.links.index[(n.links.carrier == carrier) & fixed]
-        if plants.empty:
-            continue
-        installed_cap = (
-            n.links.loc[plants, "p_nom"].mul(n.links.loc[plants, "efficiency"]).sum()
+    for period in n.investment_periods:
+        active = fixed & (
+            (n.links.build_year <= period)
+            & (n.links.build_year + n.links.lifetime > period)
         )
-        min_load = min_period_load(load_carriers)
-        if min_load > 0 and installed_cap > min_load:
-            cap_decrease = installed_cap / min_load * 1.1
-            logger.info(
-                f"[perfect foresight] Scaling down {carrier} capacity by factor "
-                f"{cap_decrease:.3f} to avoid numerical issues - installed "
-                f"{installed_cap:.1f} MW exceeds the tightest period's demand "
-                f"({min_load:.1f} MW)."
-            )
-            n.links.loc[plants, "p_nom"] /= cap_decrease
-
-    # special case steel - same EU-wide + per-region logic as the myopic
-    # version, but using the minimum across periods rather than one year.
-    steel_plants = n.links.index[n.links.carrier.isin(STEEL_CARRIERS) & fixed]
-    if not steel_plants.empty:
-        installed_cap = (
-            n.links.loc[steel_plants, "p_nom"]
-            .mul(n.links.loc[steel_plants, "efficiency"])
-            .sum()
+        label = f"[perfect foresight] {period}"
+        limit_fixed_industry_to_min_load(
+            n, n.links.index[active], p_set_all.loc[period].min(), label
         )
-        min_steel_load = min_period_load(["steel"])
-        if min_steel_load > 0 and installed_cap > min_steel_load:
-            cap_decrease = installed_cap / min_steel_load * 1.1
-            logger.info(
-                f"[perfect foresight] Scaling down BOF and EAF capacity by "
-                f"factor {cap_decrease:.3f} - installed {installed_cap:.1f} MW "
-                f"exceeds the tightest period's steel demand "
-                f"({min_steel_load:.1f} MW)."
-            )
-            n.links.loc[steel_plants, "p_nom"] /= cap_decrease
-
-        steel_min_by_bus = min_period_load_by_bus("steel")
-        for plant in steel_plants:
-            steel_bus = n.links.loc[plant, "bus1"]
-            regional_min = steel_min_by_bus.get(steel_bus, 0.0)
-            if regional_min <= 0.0:
-                logger.info(
-                    f"[perfect foresight] Zeroing fixed steel capacity "
-                    f"'{plant}' at {steel_bus}: regional demand is zero in "
-                    f"at least one period, min-part-load would make that "
-                    f"period's bus balance infeasible."
-                )
-                n.links.loc[plant, "p_nom"] = 0.0
+        limit_existing_smr(n, n.links.index[active], label)
 
 
 def add_grid_vintages(n: pypsa.Network, is_first_horizon: bool) -> None:
@@ -676,6 +589,12 @@ def make_budgets_period_specific(
     single horizon-wide budget sized for one year. They are renamed with the
     horizon as suffix and live for this period only, so every period gets its
     own budget, as in the myopic pathway.
+
+    The same holds for annual stocks: non-cyclic, non-extendable stores that
+    start full (e_initial, e.g. the non-sequestered HVC that must be emptied
+    within the year). Under one name the stock would only exist at the start
+    of the first period, with that period's size. As assets of their own
+    period, each starts from its own e_initial at its first active snapshot.
     """
     i = horizons.index(current_horizon)
     length = (
@@ -694,6 +613,8 @@ def make_budgets_period_specific(
         if "e_sum_min" in df:
             e_sum_min = df.e_sum_min.astype(float)
             budget |= np.isfinite(e_sum_min) & (e_sum_min != 0)
+        if c == "Store":
+            budget |= (df.e_initial != 0) & ~df.e_cyclic
         budget &= (df.lifetime == np.inf) & (df.build_year == 0) & ~df[ext]
         names = df.index[budget]
         if names.empty:

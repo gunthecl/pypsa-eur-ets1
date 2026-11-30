@@ -1,0 +1,9 @@
+# Endogenous shipping fuel choice (overlay on config.ets_eur28.yaml):
+# oil (fossil, biogenic, Fischer-Tropsch) in any ship, methanol, LNG and
+# ammonia in ships built for them (extra investment and fuel use: Danish
+# Energy Agency maritime data sheets, container ship), at most the fleet
+# renewal per horizon; the LNG ships in service in the base year. Replaces
+# the exogenous shipping shares (100 % oil in the ETS runs).
+sector:
+  shipping_endogenous:
+    enable: true

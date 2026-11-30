@@ -55,7 +55,6 @@ SLACK_EUR_PER_MWH = 1e5
 DRIVER_ENV = [
     "ETS_TNAC_WINDOW",
     "ETS_CAP_MT_BY_YEAR",
-    "ETS_FIXED_PRICE",
     "GRID_PATH_FILE",
     "GRID_PATH_IDLE_FIX",
     "PF_PERIOD_YEARS",
@@ -138,6 +137,12 @@ def period_network(
             sub = ts_df.loc[sns, cols]
             sub.index = ts
             m.dynamic(c)[k] = sub
+            # export_to_netcdf drops series equal to the default (e.g. loads
+            # that ended in this period, all 0), which would bring back the
+            # static value on reload: constant series also set the static value
+            const = sub.columns[(sub.nunique() <= 1) & sub.notna().all()]
+            if len(const):
+                m.components[c].static.loc[const, k] = sub[const].iloc[0].values
 
     gc = n.global_constraints
     keep = gc[(gc.investment_period == period) | gc.investment_period.isna()]
@@ -282,7 +287,7 @@ def main():
         env["ETS_CAP_MT"] = repr(net_pf)
         if credit > 0 or period >= 2040:
             env["ETS_CREDIT_REMOVALS"] = "1"
-            env["ETS_CREDIT_MAX_MT"] = repr(w.SCOPE_SCALE * credit_max_real_mt(period))
+            env["ETS_CREDIT_MAX_MT"] = repr(credit_max_real_mt(period))
 
         m = period_network(n, period)
         s, price, credit_on, slack_mwh = dr.dispatch(m, period, env)

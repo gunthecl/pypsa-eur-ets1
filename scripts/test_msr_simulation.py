@@ -92,12 +92,35 @@ def test_supply_equals_cap_minus_intake_plus_outtake():
 
 
 def test_outtake_also_at_zero_tnac():
+    # a running release (100 Mt decided last year): 2/3 of it plus 1/3 of this
+    # year's new 100 Mt decision
     state = msr.MsrState(
-        year=2041, tnac_mt=0.0, msr_stock_mt=250.0, prelim_auction_mt=0.0
+        year=2041, tnac_mt=0.0, msr_stock_mt=250.0, prelim_auction_mt=0.0,
+        release_decision_mt=100.0,
     )
     res = msr.step(prev_state=state, cap_mt=0.0, emissions_mt=0.0)
+    assert res.state.release_decision_mt == pytest.approx(100.0)
     assert res.outtake_mt == pytest.approx(100.0)
     assert res.state.msr_stock_mt == pytest.approx(150.0)
+
+
+def test_release_spread_over_12_months_from_september():
+    # Decision 2015/1814 Art. 1(6), (8): 100 Mt released over 12 months, so
+    # the first calendar year gets 1/3 and the next 2/3 (+ 1/3 of the next)
+    state = msr.MsrState(
+        year=2040, tnac_mt=0.0, msr_stock_mt=250.0, prelim_auction_mt=0.0
+    )
+    years, outtakes = [], []
+    for _ in range(5):  # TNAC stays 0: every release is used up
+        res = msr.step(prev_state=state, cap_mt=0.0, emissions_mt=1000.0)
+        state = res.state
+        years.append(res.year)
+        outtakes.append(res.outtake_mt)
+    # 2041: 100/3; 2042: 2/3*100 + 1/3*100; 2043: 2/3*100 + 1/3*50 (the rest);
+    # 2044: 2/3*50; 2045: nothing left
+    assert outtakes == pytest.approx([100 / 3, 100.0, 200 / 3 + 50 / 3, 100 / 3, 0.0])
+    assert sum(outtakes) == pytest.approx(250.0)
+    assert state.msr_stock_mt == pytest.approx(0.0)
 
 
 def test_cancellation_above_400():
@@ -142,3 +165,11 @@ def test_interpolation_never_negative_and_keeps_mean():
     )
     assert min(annual.values()) >= 0
     assert abs(sum(annual.values()) / 5 - 5.0) < 1e-9
+
+
+def test_aviation_cap_published_figures_and_zero():
+    # COM(2025) 735: 26.233302 M issued in 2025, -1.330226 M a year
+    assert msr.eu_aviation_cap_mt(2025) == pytest.approx(26.233302)
+    assert msr.eu_aviation_cap_mt(2026) == pytest.approx(26.233302 - 1.330226)
+    assert msr.eu_aviation_cap_mt(2024) == pytest.approx(26.233302 + 1.330226)
+    assert msr.eu_aviation_cap_mt(2043) > 0 and msr.eu_aviation_cap_mt(2045) == 0

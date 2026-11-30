@@ -27,7 +27,7 @@ export PYTHONIOENCODING=utf-8
 mkdir -p cluster/logs
 
 echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
-# start from the supply of the rolling run (scripts/run_rolling_msr.py, tag _p25);
+# start from the supply of a rolling run (scripts/run_rolling_msr.py, ROLLING);
 # periods it does not cover fall back to the cap (INITIAL=cap: cap only).
 # Further config files in CONFIGS, further driver arguments in ARGS, e.g. a short
 # test (the --export values must not contain commas):
@@ -37,11 +37,10 @@ echo "node: $(hostname)  cores: ${SLURM_CPUS_PER_TASK}  start: $(date)"
 CONFIGS="config/config.ets_eur28.yaml ${CONFIGS:-}"
 ROLLING="${ROLLING:-results/ets_eur28_rolling_msrc_cr50to100_cov_crk_tg_lh_li_dc_bj_p25}"
 INITIAL="${INITIAL:-rolling:${ROLLING}/rolling_msr_summary.json}"
-# 2025 at a fixed price of 73 EUR/t as the rolling _p25 runs (TAG: further suffix).
-# Default barrier ordering; --bar-order 0 (minimum degree) needs less memory but ~10x
-# the work per iteration.
+# TAG: run name suffix. Default barrier ordering; --bar-order 0 (minimum degree)
+# needs less memory but ~10x the work per iteration.
 # shellcheck disable=SC2086
 pixi run python cluster/run_perfect_msr_2060.py --threads "${SLURM_CPUS_PER_TASK}" \
     --configfile ${CONFIGS} --initial-guess "${INITIAL}" \
-    --fixed-price-2025 73 --tag "_p25${TAG:-}" ${ARGS:-}
+    --tag "${TAG:-}" ${ARGS:-}
 echo "end: $(date)"

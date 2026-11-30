@@ -1,0 +1,5 @@
+# Industry production scenario "maintain" (stabilisation at today's level)
+# instead of "regain" (user decision 2026-11-27); run and seed tag _mnt.
+sector:
+  endo_industry:
+    policy_scenario: maintain

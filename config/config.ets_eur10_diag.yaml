@@ -1,0 +1,17 @@
+# Overlay on config.ets_eur28.yaml for solver diagnostics: the same model on 10
+# central European countries (one node each), so that a full 2025-2060
+# perfect-foresight solve and its ablations fit in a short job. Own shared
+# resources (run name). The ETS cap stays scaled to the eur28 coverage, so
+# prices and the MSR are not meaningful; only model structure and solver
+# behaviour are compared, e.g.
+#   sbatch --mem=150G --cpus-per-task=32 \
+#     --export=ALL,CONFIGS=config/config.ets_eur10_diag.yaml,INITIAL=cap,TAG=_diag,ARGS="--max-iterations 1 --skip-final --bar-order -1" \
+#     cluster/perfect_2060_msr.sbatch
+run:
+  name: ets_eur10_diag
+
+countries: ['AT', 'BE', 'CH', 'CZ', 'DE', 'DK', 'FR', 'LU', 'NL', 'PL']
+
+clustering:
+  cluster_network:
+    n_clusters: 10

@@ -38,6 +38,14 @@ class _DistrictHeatingConfig(ConfigModel):
         0.15,
         description="Share increase in district heat demand in urban central due to heat losses.",
     )
+    statistics: str | None = Field(
+        None,
+        description="CSV of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). If set, today's district heat share of each country is calibrated to its delivered district heat to households and services (latest year) before the progress towards the potential; countries without data keep their share.",
+    )
+    existing_waste: bool = Field(
+        False,
+        description="Add the waste incineration of district heating (CHP and heat-only) from the waste heat of `statistics`, constant over the horizons.",
+    )
     supply_temperature_approximation: dict[str, Any] = Field(
         default_factory=lambda: {
             "max_forward_temperature_baseyear": {
@@ -224,6 +232,74 @@ class _MethanolConfig(BaseModel):
     )
 
 
+class _ShippingEndogenousConfig(BaseModel):
+    """Configuration for `sector.shipping_endogenous` settings."""
+
+    enable: bool = Field(
+        False,
+        description="Endogenous shipping fuel choice: one shipping demand bus per node (oil equivalent of the reference diesel ship), met by oil (any ship, no capacity cost) or by methanol, LNG and ammonia ships with their extra investment and fuel use (Danish Energy Agency maritime data sheets, container ship). Replaces the exogenous shipping shares.",
+    )
+    fuels: list[str] = Field(
+        default_factory=lambda: ["methanol", "LNG", "ammonia"],
+        description="Alternative fuels with their own ships (methanol, LNG, ammonia).",
+    )
+    annual_distance_km: float = Field(
+        180000.0,
+        description="Annual distance of the reference container ship (km), to express the extra ship investment per MW of average fuel use.",
+    )
+    LNG_capex_premium: float = Field(
+        0.25,
+        description="Extra investment of an LNG dual-fuel ship as a share of the diesel ship (no Danish Energy Agency data sheet).",
+    )
+    LNG_engine_slip: dict[str, float] = Field(
+        default_factory=lambda: {
+            "otto_medium_speed": 0.031,
+            "otto_slow_speed": 0.017,
+            "diesel_slow_speed": 0.002,
+            "lbsi": 0.026,
+            "steam_turbine": 0.0001,
+        },
+        description="Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS).",
+    )
+    LNG_engine_mix_new: dict[str, float] = Field(
+        default_factory=lambda: {
+            "otto_medium_speed": 0.5625,
+            "otto_slow_speed": 0.260417,
+            "diesel_slow_speed": 0.15625,
+            "lbsi": 0.020833,
+        },
+        description="Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1).",
+    )
+    LNG_engine_mix_existing: dict[str, float] = Field(
+        default_factory=lambda: {
+            "otto_medium_speed": 0.5625,
+            "otto_slow_speed": 0.260417,
+            "diesel_slow_speed": 0.15625,
+            "lbsi": 0.020833,
+        },
+        description="Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1).",
+    )
+    methane_gwp100: float = Field(
+        28.0,
+        description="GWP100 of methane for the slip (IPCC AR5, as in Delegated Regulation (EU) 2020/1044, which the EU MRV/ETS rules for ships refer to).",
+    )
+    lifetime: float = Field(25.0, description="Lifetime of ships (years).")
+    newbuild_share_per_year: float = Field(
+        0.04,
+        description="New alternative-fuel ships per year at most this share of the shipping demand (fleet renewal).",
+    )
+    period_years: float = Field(
+        5.0, description="Years between planning horizons, for the fleet renewal."
+    )
+    existing_shares: dict[str, float] = Field(
+        default_factory=lambda: {"LNG": 0.08},
+        description="Base year: alternative-fuel ships in service, share of the shipping demand per fuel.",
+    )
+    existing_build_year: int = Field(
+        2020, description="Build year of the alternative-fuel ships in service."
+    )
+
+
 class _TransmissionEfficiencyConfig(BaseModel):
     """Configuration for `sector.transmission_efficiency` settings."""
 
@@ -399,6 +475,10 @@ class SectorConfig(BaseModel):
     aviation: bool = Field(True, description="Add aviation sector.")
     agriculture: bool = Field(True, description="Add agriculture sector.")
     fossil_fuels: bool = Field(True, description="Allow imports of fossil fuels.")
+    monthly_fuel_prices: str | None = Field(
+        None,
+        description="CSV of monthly fuel prices (columns carrier, year, month, eur_per_mwh), e.g. data/costs/fuel_prices_monthly.csv. If set, the fuel supply generators of each listed carrier get the price of the snapshot's month in the matching investment year; other years keep the annual price.",
+    )
 
     district_heating: _DistrictHeatingConfig = Field(
         default_factory=_DistrictHeatingConfig,
@@ -603,6 +683,10 @@ class SectorConfig(BaseModel):
         description="The efficiency of oil-powered ships in the conversion of oil to meet shipping needs (propulsion). Base value derived from 2011.",
     )
 
+    shipping_endogenous: _ShippingEndogenousConfig = Field(
+        default_factory=_ShippingEndogenousConfig,
+        description="Endogenous shipping fuel choice (replaces the shipping shares when enabled).",
+    )
     aviation_demand_factor: float = Field(
         1.0,
         description="The proportion of demand for aviation compared to today's consumption.",
@@ -683,6 +767,10 @@ class SectorConfig(BaseModel):
         False, description="Add option for coal CHPs with carbon capture."
     )
     dac: bool = Field(True, description="Add option for Direct Air Capture (DAC).")
+    transport_emission_buses: bool = Field(
+        False,
+        description="Route the CO2 of aviation and shipping oil through an emissions bus per location with a vent link ('aviation emissions', 'shipping emissions'), so the EU ETS can count its coverage share (ETS_TRANSPORT_COVERAGE), and zero-rate biogenic oil there ('bio kerosene for aviation', 'bio shipping oil', mass balance).",
+    )
     co2_vent: bool = Field(
         False,
         description="Add option for vent out CO2 from storages to the atmosphere.",

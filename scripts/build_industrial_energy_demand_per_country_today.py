@@ -129,7 +129,9 @@ eu27 = cc.EU27as("ISO2").ISO2.tolist()
 jrc_names = {"GR": "EL", "GB": "UK"}
 
 
-def industrial_energy_demand_per_country(country, year, jrc_dir, endogenous_ammonia):
+def industrial_energy_demand_per_country(
+    country, year, jrc_dir, endogenous_ammonia, biogas_as_gas=False
+):
     jrc_country = jrc_names.get(country, country)
 
     root = Path(jrc_dir, jrc_country)
@@ -144,6 +146,15 @@ def industrial_energy_demand_per_country(country, year, jrc_dir, endogenous_ammo
 
     def get_subsector_data(sheet):
         df = df_dict[sheet][year].groupby(fuels).sum()
+
+        # biogas burned in industry is a gas fuel: as methane demand it is met
+        # by the gas grid, which the (upgraded) biogas supply feeds; as
+        # "Renewables and biofuels" it would become solid biomass demand on
+        # top of that biogas supply
+        if biogas_as_gas:
+            biogas = df_dict[sheet][year].get("Biogases", 0.0)
+            df["biomass"] -= biogas
+            df["gas"] += biogas
 
         df["hydrogen"] = 0.0
 
@@ -241,6 +252,7 @@ def industrial_energy_demand(countries, year):
         year=year,
         jrc_dir=snakemake.input.jrc,
         endogenous_ammonia=snakemake.params.ammonia,
+        biogas_as_gas=snakemake.params.industry.get("biogas_as_gas", False),
     )
     tqdm_kwargs = dict(
         ascii=False,

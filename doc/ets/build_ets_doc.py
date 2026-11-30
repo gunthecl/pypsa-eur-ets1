@@ -1,0 +1,880 @@
+"""
+Build the documentation "EU ETS and MSR in PyPSA-Eur (ETS industry version)".
+
+    python doc/ets/build_ets_doc.py          # README.md, HTML and (with Edge/Chrome) PDF
+    python doc/ets/build_ets_doc.py --no-pdf
+
+One content, two outputs, both in doc/ets/:
+- README.md: for GitHub. Approach, equations, symbols, parameters, assumptions;
+  each equation links to the code lines that implement it (relative links).
+  Figures are written as SVG files next to it.
+- ets_msr_documentation.html -> ets_msr_documentation.pdf: the same text plus
+  the code excerpts that implement each equation; links go to REPO_URL.
+
+Code references are anchored to the TEXT of a line, never to a line number:
+    ("cef", "def _ets_deductions(n, snapshots, period=None, horizon=None):", "label")
+- the anchor is the stripped text of the line and must occur exactly once;
+- "A >> B" is the first line B after the unique line A (for lines that occur
+  more than once in the file);
+- RANGES gives the excerpt (first line, last line) where one statement is not
+  enough, keyed by (file key, anchor).
+A missing or ambiguous anchor stops the build and names the reference, so a
+code change cannot leave a stale link: fix the anchor, then build again.
+
+The content (sections, equations, tables) follows below the engine; see
+.claude/agents/ets-documentation.md for the rules of writing it.
+"""
+
+import argparse
+import base64
+import html as _html
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+DOC = Path(__file__).resolve().parent
+REPO = DOC.parents[1]
+# where the PDF links point (the branch must be pushed for them to resolve)
+REPO_URL = "https://github.com/gunthecl/pypsa-eur-ets1/blob/ets_industry_v2026"
+FILES = {
+    "cef": "data/custom_extra_functionality.py",
+    "msr": "scripts/msr_simulation.py",
+    "rrm": "scripts/run_rolling_msr.py",
+    "ewf": "scripts/ets_workflow.py",
+    "sn": "scripts/solve_network.py",
+    "pf": "cluster/run_perfect_msr_2060.py",
+    "ppe": "scripts/prepare_perfect_foresight.py",
+}
+
+
+def _pypsa():
+    """PyPSA's optimize.py and version from the pixi environment."""
+    hits = sorted((REPO / ".pixi" / "envs" / "default").rglob("site-packages/pypsa/optimization/optimize.py"))
+    if not hits:
+        raise SystemExit("PyPSA not found in .pixi/envs/default: run `pixi install` first")
+    site = hits[0].parents[2]
+    dist = sorted(site.glob("pypsa-*.dist-info"))
+    version = dist[0].name.removeprefix("pypsa-").removesuffix(".dist-info") if dist else None
+    return hits[0], version
+
+
+PYPSA_FILE, PYPSA_VERSION = _pypsa()
+SRC = {k: (REPO / p).read_text(encoding="utf-8").splitlines() for k, p in FILES.items()}
+SRC["pypsa"] = PYPSA_FILE.read_text(encoding="utf-8").splitlines()
+MAX_SNIPPET = 90
+ERRORS: list[str] = []
+
+
+def resolve(key: str, anchor: str) -> int:
+    """1-based line of a text anchor (see module docstring); records errors."""
+    lines = SRC[key]
+    start, line = 0, None
+    for i, part in enumerate(anchor.split(" >> ")):
+        part = part.strip()
+        hits = [j for j in range(start, len(lines)) if lines[j].strip() == part]
+        if not hits or (i == 0 and len(hits) > 1):
+            what = "not found" if not hits else f"{len(hits)} matches (make it unique with 'A >> B')"
+            ERRORS.append(f"{key} ({FILES.get(key, 'pypsa')}): anchor {anchor!r}: {what}")
+            return 1
+        line = hits[0]
+        start = line + 1
+    return line + 1
+
+
+def display_name(key):
+    return "optimize.py (PyPSA)" if key == "pypsa" else FILES[key].rsplit("/", 1)[1]
+
+
+def url(key, line, mode):
+    if key == "pypsa":
+        tag = f"v{PYPSA_VERSION}" if PYPSA_VERSION else "master"
+        return f"https://github.com/PyPSA/PyPSA/blob/{tag}/pypsa/optimization/optimize.py#L{line}"
+    if mode == "md":
+        return f"../../{FILES[key]}#L{line}"
+    return f"{REPO_URL}/{FILES[key]}#L{line}"
+
+
+def link(ref, mode):
+    key, anchor, label = ref[:3]
+    line = resolve(key, anchor)
+    name = display_name(key).replace(" (PyPSA)", "")
+    return f'<a href="{url(key, line, mode)}">{name}:{line}</a> {label}'.rstrip()
+
+
+def _depth(line):
+    t = re.sub(r"(\"[^\"]*\"|'[^']*')", "", line.split("#", 1)[0] if not line.lstrip().startswith("#") else "")
+    return sum(t.count(c) for c in "([{") - sum(t.count(c) for c in ")]}")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def snippet_lines(key, anchor):
+    L = SRC[key]
+    if (key, anchor) in RANGES:
+        a, b = (resolve(key, x) for x in RANGES[(key, anchor)])
+        return [(j, L[j - 1]) for j in range(a, max(a, b) + 1)]
+    i = resolve(key, anchor) - 1
+    out = []
+    while L[i].lstrip().startswith("#"):  # leading comments, then the statement
+        out.append((i + 1, L[i]))
+        i += 1
+    depth, start = 0, i
+    while True:  # the statement until its brackets close
+        out.append((i + 1, L[i]))
+        depth += _depth(L[i])
+        i += 1
+        if depth <= 0 or i >= len(L):
+            break
+    if out[-1][1].rstrip().endswith(":"):  # a block: its body
+        body = []
+        while i < len(L) and (not L[i].strip() or _indent(L[i]) > _indent(L[start])):
+            body.append((i + 1, L[i]))
+            i += 1
+        while body and not body[-1][1].strip():
+            body.pop()
+        # drop the docstring of a def/class (line numbers kept)
+        if L[start].lstrip().startswith(("def ", "class ")) and body and body[0][1].strip().startswith(('"""', 'r"""')):
+            j = 0
+            first = body[0][1].strip()
+            if not (first.count('"""') >= 2 and len(first) > 3):
+                j = 1
+                while '"""' not in body[j][1]:
+                    j += 1
+            body = [(None, " " * _indent(body[0][1]) + '"""(docstring omitted)"""')] + body[j + 1 :]
+        out += body
+    return out
+
+
+def snippet(key, pairs):
+    last = max(j for j, _ in pairs if j)
+    more = len(pairs) - MAX_SNIPPET
+    if more > 0:
+        pairs = pairs[:MAX_SNIPPET]
+    strip = min((_indent(l) for _, l in pairs if l.strip()), default=0)
+    width = len(str(last))
+    body = "\n".join((f"{j:>{width}}" if j else " " * width) + "  " + l[strip:] for j, l in pairs)
+    if more > 0:
+        body += f"\n{'':>{width}}  ... {more} more lines: see the link"
+    return f'<div class="sniphead">{display_name(key)}, lines {pairs[0][0]}–{last}</div><pre class="snip">{_html.escape(body)}</pre>'
+
+
+def render_code(refs, mode):
+    links = " · ".join(link(r, mode) for r in refs)
+    if mode == "md":
+        # blank lines around: Markdown after an HTML line needs one
+        return f"\n\n**Code:** {links}\n\n"
+    out = f'<div class="code">Code: {links}</div>'
+    spans = []
+    for r in refs:
+        pairs = snippet_lines(r[0], r[1])
+        nums = [j for j, _ in pairs if j]
+        spans.append((r, pairs, nums[0], nums[-1]))
+    shown = []
+    for r, pairs, a, b in spans:
+        # skip an excerpt that lies inside another excerpt of the same block
+        if any(o is not r and o[0] == r[0] and oa <= a and b <= ob and (oa, ob) != (a, b) for o, _, oa, ob in spans):
+            continue
+        if (r[0], a, b) in shown:
+            continue
+        shown.append((r[0], a, b))
+        out += snippet(r[0], pairs)
+    return out
+
+
+# ---- content helpers: they return markers, rendered per output at the end
+
+
+def _marker(kind, data):
+    return f"\x00{kind}:{base64.b64encode(json.dumps(data).encode()).decode()}\x00"
+
+
+def code(refs):
+    return _marker("code", [list(r) for r in refs])
+
+
+def abbr_list(items):
+    return "; ".join(f"{k} – {v}" for k, v in items)
+
+
+N = [0]
+
+
+def eq(title, formula, what, abbr, refs, label=None):
+    """One numbered equation: formula lines, explanation, symbols, code."""
+    N[0] += 1
+    return _marker("eq", {"num": f"A.{N[0]}", "title": title, "formula": formula,
+                          "what": what, "abbr": abbr, "refs": [list(r) for r in refs]})
+
+
+def render_eq(d, mode):
+    num, abbr = d["num"], abbr_list(d["abbr"])
+    if mode == "md":
+        out = f"#### ({num}) {d['title']}\n\n> " + "<br>\n> ".join(d["formula"])
+        out += f"\n\n**What it does.** {d['what']}"
+        if abbr:
+            out += f"\n\n**Symbols.** {abbr}."
+        if d["refs"]:
+            out += "\n\n" + render_code(d["refs"], mode)
+        return out
+    lines = "".join(f"<div>{f}</div>" for f in d["formula"])
+    out = (
+        f'<div class="eqtitle">Equation ({num}): {d["title"]}</div>'
+        f'<div class="eq"><span class="lbl">({num})</span>{lines}</div>'
+        f'<div class="desc"><p><b>What it does.</b> {d["what"]}</p>'
+        + (f"<p><b>Symbols.</b> {abbr}.</p>" if abbr else "")
+        + "</div>"
+    )
+    if d["refs"]:
+        out += render_code(d["refs"], mode)
+    return out
+
+
+def table(caption, head, rows, widths=None):
+    th = "".join(
+        f'<th style="width:{w}">{h}</th>' if widths else f"<th>{h}</th>"
+        for h, w in zip(head, widths or [None] * len(head))
+    )
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f'<div class="tcap">{caption}</div>\n\n<table><tr>{th}</tr>{body}</table>'
+
+
+def v(s):
+    return f"<i>{s}</i>"
+
+
+H = []
+add = H.append
+
+# ======================================================================
+# content
+# ======================================================================
+
+# excerpt ranges (first line, last line) where one statement is not enough
+RANGES = {('msr', 'prelim_auction_mt = cap_mt * (1 - free_allocation_share)'): ('if free_allocation_share is None:', 'free_allocated_mt = cap_mt * free_allocation_share'), ('msr', 'tnac_prev = prev_state.tnac_mt'): ("# --- Intake: 1/3 of this year's decision (Sept-Dec) + 2/3 of last year's", 'intake_mt = min(decision_mt / 3 + 2 * prev_state.decision_mt / 3, prelim_auction_mt)'), ('msr', 'pending_mt = 2 * prev_state.release_decision_mt / 3'): ('# --- Outtake: decided in May from the TNAC at the end of y-1 (also at', 'outtake_mt = min(release_decision_mt / 3 + pending_mt, prev_state.msr_stock_mt)'), ('msr', 'if year == INVALIDATION_START_YEAR:'): ('# --- Invalidation / cancellation (see module docstring: starts 2023,', 'cancellation_mt = 0.0 >> '), ('msr', 'msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt'): ('# --- MSR stock (no extra intake term - not modeled here) ---', 'msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt'), ('msr', 'auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt'): ('# --- Final auctioned volume ---', 'auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt'), ('msr', 'tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)'): ('# --- TNAC evolution ---', 'tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)'), ('rrm', 'msr_tnac[p] = period_steps[-1].state.tnac_mt'): ('cum, offset = bank_real, 0', 'msr_supply[p] = sum( >> ) / len(years[p])'), ('rrm', 'fixed_point = all('): ('fixed_point = all(', 'gap_history.append((gap, dict(supply_real))) >> break'), ('rrm', '# Convergence: a window converges when |model TNAC - MSR TNAC - inherited gap|'): ('# Convergence: a window converges when |model TNAC - MSR TNAC - inherited gap|', 'SWING_SIGN_CHANGES = 2'), ('rrm', 'p: sum(pool_cap_mt(y) for y in ys) / len(ys)'): ('years = {y1: period_years(y1), y2: period_years(y2)} >> window_years = years[y1] + years[y2]', 'for p, ys in years.items()'), ('pf', 'p: sum(rolling.pool_cap_mt(y) for y in period_years(p)) / len(period_years(p))'): ('cap = {', 'p: sum(rolling.pool_cap_mt(y) for y in period_years(p)) / len(period_years(p)) >> }'), ('cef', 'ets_cap_str = os.environ.get("ETS_CAP_MT")'): ('# --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---', '# none counts twice. CO2Limit stays as an implied, redundant bound.'), ('cef', 'tnac_window_str = os.environ.get("ETS_TNAC_WINDOW")'): ('# --- allowance bank (TNAC), multi-period solve (rolling window or full', 'f"{period_years:g} years, must stay >= 0", >> '), ('cef', 'outside_caps = json.loads(os.environ.get("OUTSIDE_ETS_CAP_MT", "{}"))'): ('# --- cap on ETS-covered carriers outside the ETS countries, multi-period', '_outside_credit_permanence(n, period, period_snapshots, period_credits) >> '), ('cef', 'esr_caps = json.loads(os.environ.get("ESR_CAP_MT", "{}"))'): ('# --- Effort Sharing cap per period, multi-period solve (ESR_CAP_MT, JSON', 'f"EsrCap-{period}: bound Effort Sharing emissions at {float(cap_mt):.2f} Mt/yr", >> '), ('rrm', '"price_eur_per_t": {'): ('"non_ets_price_eur_per_t": {', '"price_eur_per_t": { >> },'), ('sn', '# Banking with explicit bank variables (TnacBalance-{period}, see'): ('# Banking with explicit bank variables (TnacBalance-{period}, see', 'logger.info(f"Bank at end of period (Mt): {config[\'ets_bank_mt_by_year\']}") >> '), ('pypsa', 'period_weighting = n.investment_period_weightings.objective[periods]'): ('is_quadratic = False >> if n._multi_invest:', 'period_weighting = n.investment_period_weightings.objective[periods]'), ('pypsa', '# investment'): ('# investment', 'weighted_cost += active * periodic_cost * period_weighting.loc[period]'), ('pypsa', 'weighting = n.snapshot_weightings.objective'): ('# Weightings', 'weight = xr.DataArray(weighting.values, coords={"snapshot": sns}, dims=["snapshot"])'), ('pypsa', 'for cost_type in ["marginal_cost", "marginal_cost_storage", "spill_cost"]:'): ('# marginal costs, marginal storage cost, and spill cost', 'opex_terms.append((operation * cost).sum(dim=["name", "snapshot"]))'), ('pypsa', 'obj_expr = expected_capex + (1 - omega) * expected_opex + omega * cvar >> else:'): ('# Final objective: CAPEX + (1-omega) * E[OPEX] + omega * CVaR', 'm.objective = obj_expr'), ('ppe', 'def apply_investment_period_weightings('): ('2050       10.0   6.436916 >> if n.investment_periods.empty:', 'n.investment_period_weightings["objective"] = objective_w'), ('sn', '# ETS/MSR drivers: discount weights from the calendar years of each period'): ('# ETS/MSR drivers: discount weights from the calendar years of each period', 'apply_period_years(n, snakemake.config)'), ('msr', '# --- EU aviation cap (allowances issued for aviation), MtCO2 ---'): ('# --- EU aviation cap (allowances issued for aviation), MtCO2 ---', 'EU_AVIATION_ANNUAL_REDUCTION_MT = 1.330226'), ('rrm', '# commit P1 (and, in the last window, P2 as well): its net emissions enter'): ('# commit P1 (and, in the last window, P2 as well): its net emissions enter', 'bank_real = bank_model if bank_model is not None else model_tnac[y1]'), ('rrm', 'def iterate_window('): ('def iterate_window(', '"""MSR TNAC and mean annual supply per period for the window\'s net emissions.""" >> annual = window_annual(net_real, years, committed_net)'), ('msr', 'UPPER_THRESHOLD_MT = 833.0'): ('UPPER_THRESHOLD_MT = 833.0', '# Assumption: the 833-1096 band also applies after 2030 (not settled in law;')}
+
+
+add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 10, 2026-11-29 (changes in section D).</p>
+<p><b>In short.</b></p>
+<ul>
+<li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.16). The dual of this constraint is the allowance price (A.17).</li>
+<li>Allowance demand is computed bottom-up from the CO<sub>2</sub> flows of the covered technologies: power, district heating, industry, hydrogen, refining and oil and gas production, aviation and shipping (sections c–e). Removal credits from 2040, zero-rated e-fuels and a charge on captured fossil CO<sub>2</sub> that is not stored adjust it (section d).</li>
+<li>Allowance supply is set by the MSR, simulated year by year outside the optimisation from the model's emissions. Optimisation and simulation are iterated until the bank of the model and the TNAC of the MSR agree (section g.1).</li>
+<li>Two foresight modes: perfect foresight over 2025–2060, or rolling windows of two model years (section g.2).</li>
+<li>Differences from PyPSA-Eur and from current legislation are stated where they occur. Assumptions are marked as such.</li>
+</ul>
+<div class="toc">
+<div>Overview</div>
+<div>A. Mathematical model</div>
+<div>&nbsp;&nbsp;a. Indices, sets, parameters and variables</div>
+<div>&nbsp;&nbsp;b. Objective function</div>
+<div>&nbsp;&nbsp;c. Scope of the EU ETS</div>
+<div>&nbsp;&nbsp;d. Emissions, credits and charges</div>
+<div>&nbsp;&nbsp;e. The EU ETS: allowance demand, supply, banking</div>
+<div>&nbsp;&nbsp;f. Other caps</div>
+<div>&nbsp;&nbsp;g.1 The Market Stability Reserve (MSR)</div>
+<div>&nbsp;&nbsp;g.2 Myopia representation (rolling windows)</div>
+<div>B. Status in the current runs</div>
+<div>C. Running the model</div>
+<div>D. Changes in this version</div>
+</div>
+
+<h2>Overview</h2>
+<p>The EU ETS enters the optimisation through a banking constraint: the allowances in circulation (TNAC) at the end of each model year equal those of the previous model year plus supply minus allowance demand over the years the model year represents, and they can never be negative (no borrowing). The supply is a parameter of the optimisation. In the first iteration it equals the cap; afterwards it is the supply that a separate, annual simulation of the Market Stability Reserve returns for the model's emissions. The two are iterated until they agree (section g.1). The MSR rules are non-linear and therefore not part of the optimisation.</p>
+<p>The ETS sectors (power, district heating, industry with endogenous process routes, hydrogen, refining, oil and gas production, aviation and maritime) are all modelled bottom-up in PyPSA-Eur. The ETS demand is therefore a sum over the CO<sub>2</sub> flows of the covered links, and carbon removals and synthetic fuels need their own accounting (section d).</p>
+<p class="note">Units: everything is in real EU ETS units (the cap is not scaled to the model's coverage). The 28 modelled countries are EU27 without CY and MT, plus NO, CH and GB. Not represented: coke ovens (4.9 Mt in 2024) and the ETS countries CY, MT, IS, LI (about 9 Mt), together about 1 % of verified emissions.</p>
+""")
+
+add('<h2 class="pb">A. Mathematical model</h2>')
+add("<h3>a. Indices, sets, parameters and variables</h3>")
+add("<p>Table A1 to Table A4 give the symbols used in the equations of the optimisation. Variables, inputs passed from the drivers and the quantities of the MSR simulation (Table A5, section g.1) carry their names in the code: model variables as in linopy (the suffix -&lt;t&gt; of the model year is written as subscript t), driver and simulation quantities as the Python names. Variables are non-negative unless stated otherwise.</p>")
+add(table("Table A1. Indices.", ["Symbol", "Description"], [
+    [v("t"), "model year (investment period, representative year): 2025, 2030, …, 2060"],
+    [v("t2"), "calendar year (MSR simulation)"],
+    [v("τ"), "snapshot (time step; 730 segments per year in the base run, 50 in the test)"],
+    [v("r"), "region (country)"],
+    [v("l"), "link (any conversion, transport or emission process)"],
+    [v("k"), "carrier of a link"],
+    [v("f"), "synthetic fuel pool: oil (Fischer-Tropsch), gas (Sabatier), methanol"],
+    [v("c"), "carbon market outside the EU ETS pool (country)"],
+], ["18%", "82%"]))
+add(table("Table A2. Sets.", ["Symbol", "Description"], [
+    [v("R<sup>ETS</sup>"), "regions in the allowance pool: EU member states modelled, NO, CH and (with --uk-linked) GB"],
+    [v("T<sub>t</sub>"), "snapshots of model year t"],
+    [v("Y<sub>t</sub>"), "calendar years represented by model year t: t−2 … t+2; 2025 → {2026, 2027} (later years than the last published TNAC)"],
+    [v("L<sup>ETS</sup>"), "links whose carrier is ETS-covered (ETS_CO2_PORTS) and whose port goes to the CO<sub>2</sub> atmosphere bus"],
+    [v("L<sup>EU</sup>"), "EU-level links: one link for all countries (no country)"],
+    [v("L<sup>trans</sup>"), "aviation and shipping emission links"],
+    [v("L<sup>rem</sup>"), "removal links: direct air capture (DAC) and biogenic carbon capture (BECCS, carriers containing \"bio\" and ending in \"CC\")"],
+    [v("L<sup>fos</sup>"), "other links feeding \"co2 stored\" (fossil and process CO<sub>2</sub> capture)"],
+    [v("L<sup>fos,ETS1</sup>"), "fossil capture links of ETS-covered carriers"],
+    [v("L<sup>syn</sup><sub>f</sub>"), "synthesis links of fuel pool f (taking CO<sub>2</sub> from \"co2 stored\")"],
+    [v("L<sup>use</sup><sub>f</sub>"), "ETS carriers burning the fuel of pool f"],
+    [v("L<sup>ESR-</sup>"), "links outside the Effort Sharing scope: all ETS carriers in any country, aviation and shipping fuels, steam cracker plastics carbon, HVC to air"],
+], ["18%", "82%"]))
+add(table("Table A3. Parameters.", ["Symbol", "Description", "Unit"], [
+    [v("ρ"), "social discount rate", "–"],
+    ["|" + v("Y<sub>t</sub>") + "|", "number of calendar years represented by model year t (2 for 2025, else 5); code: period_years (PF_PERIOD_YEARS), whose function period_years(t) returns Y<sub>t</sub> itself", "yr"],
+    [v("w<sub>τ</sub>"), "length (weighting) of snapshot τ (snapshot_weightings.generators)", "h"],
+    [v("nyears<sub>t</sub>"), "years covered by the snapshots of t: Σ<sub>τ∈T<sub>t</sub></sub> w<sub>τ</sub> / 8760 (= 1)", "yr"],
+    [v("weightings.objective<sub>t</sub>"), "objective weighting of model year t (n.investment_period_weightings.objective): Σ<sub>y∈Y<sub>t</sub></sub> (1+ρ)<sup>−(y−t<sub>0</sub>)</sup>", "–"],
+    [v("ε<sub>l</sub>"), "CO<sub>2</sub> per MWh of link flow at the port to a CO<sub>2</sub> bus (port_efficiency)", "tCO<sub>2</sub>/MWh"],
+    [v("scope<sub>t,l</sub>"), "ETS scope share of link l (A.2; ets_scope)", "–"],
+    [v("σ<sub>t,k</sub>"), "ETS countries' share of the demand served by EU-level carrier k (A.3; eu_level_shares)", "–"],
+    [v("κ<sub>t,k</sub>"), "coverage share of aviation and shipping emissions (Table A6; transport_coverage)", "–"],
+    [v("pool_cap_mt<sub>t</sub>"), "pool cap, averaged over Y<sub>t</sub> (A.15, A.22)", "Mt/yr"],
+    [v("supply<sub>t</sub>"), "allowance supply per year of model year t; code: supply_by_year in ETS_TNAC_WINDOW, supply_real in the drivers (A.15, A.32–A.33)", "Mt/yr"],
+    [v("initial_tnac_mt"), "bank at the start of the horizon or window, in ETS_TNAC_WINDOW (bank_real in the drivers)", "Mt"],
+    [v("ETS_CREDIT_MAX_MT<sub>t</sub>"), "cap on credited removals (A.7; credit_max_real_mt)", "Mt/yr"],
+    [v("ESR_CAP_MT<sub>t</sub>"), "Effort Sharing cap (A.18)", "Mt/yr"],
+    [v("OUTSIDE_ETS_CAP_MT<sub>c,t</sub>"), "cap of a carbon market outside the pool (A.19)", "Mt/yr"],
+    [v("ETS_CAP_MT"), "cap of the 2025 seed solve (A.20)", "Mt/yr"],
+], ["20%", "64%", "16%"]))
+add(table("Table A4. Variables (names as in the code).", ["Name", "Description", "Unit"], [
+    [v("objective"), "total system cost (n.model.objective)", "EUR"],
+    [v("Link-p<sub>τ,l</sub>"), "flow of link l at its input bus", "MW"],
+    [v("EtsRate<sub>τ</sub>"), "ETS emission rate, auxiliary", "tCO<sub>2</sub>/h"],
+    [v("emissions<sub>t</sub>"), "gross ETS emissions of model year t; code: ets_expr, from _co2_emissions_expression_by_period", "tCO<sub>2</sub>"],
+    [v("EtsRemovalCredit<sub>t</sub>"), "removals credited against the EU ETS", "tCO<sub>2</sub>"],
+    [v("OutsideEtsCredit<sub>c,t</sub>"), "removals credited against an outside cap", "tCO<sub>2</sub>"],
+    [v("EtsEfuelZeroRating<sub>t,f</sub>, EtsEfuelZeroRating<sub>t</sub>"), "e-fuel emissions zero-rated in the ETS, per fuel pool and total", "tCO<sub>2</sub>"],
+    [v("EtsFossilCcuCharge<sub>t</sub>"), "fossil CO<sub>2</sub> captured but not stored, charged to the ETS", "tCO<sub>2</sub>"],
+    [v("EtsFossilCcuOutside<sub>t</sub>"), "the same, outside the ETS", "tCO<sub>2</sub>"],
+    [v("deductions<sub>t</sub>"), "credit + zero-rating − CCU charge (expression from _ets_deductions)", "tCO<sub>2</sub>"],
+    [v("net_model_mt<sub>t</sub>"), "allowances to be surrendered per year, (emissions − deductions) / (10<sup>6</sup> nyears), read by the drivers (net_real)", "Mt/yr"],
+    [v("TNAC<sup>model</sup><sub>t</sub>"), "total number of allowances in circulation (TNAC) at the end of t", "tCO<sub>2</sub>"],
+    [v("removals<sub>t</sub>, sequestered<sub>t</sub>, fossil<sub>t</sub>, fossil_ets<sub>t</sub>, captured<sub>t</sub>, ccu<sub>t,f</sub>, use<sub>t,f</sub>"), "removals from the atmosphere (via EtsRemovalRate), CO<sub>2</sub> sequestered (Co2SequesteredRate), fossil capture (fossil_capture in _removal_credit, via FossilCaptureRate), fossil capture at ETS1 installations, CO<sub>2</sub> captured by DAC/BECCS, CO<sub>2</sub> into the synthesis of pool f, ETS emissions of the users of pool f (via EfuelUserRate-f): expressions of Link-p", "tCO<sub>2</sub>"],
+], ["26%", "58%", "16%"]))
+
+add("<h3>b. Objective function</h3>")
+add(eq("Objective function",
+    [v("objective") + " = Σ<sub>t</sub> " + v("W<sub>t</sub>") + " ( Σ<sub>c</sub> " + v("c̄<sub>c</sub> K<sub>c,t</sub>") + " + Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>c</sub> " + v("o<sub>c,τ</sub> p<sub>c,τ</sub>") + " )",
+     v("W<sub>t</sub>") + " = " + v("weightings.objective<sub>t</sub>") + " = Σ<sub>y∈Y<sub>t</sub></sub> (1+ρ)<sup>−(y−t<sub>0</sub>)</sup> &nbsp;&nbsp; (our change, PF_PERIOD_YEARS; PyPSA-Eur default: " + v("Y<sub>t</sub>") + " = the years from t to the next model year)"],
+    "Total discounted system cost of PyPSA-Eur (annualised investment, fuel, operation and maintenance) over the model years. There is no CO<sub>2</sub> cost term: the ETS enters through the banking constraint (A.16), and its price is that constraint's dual (A.17). Investment is annualised, so capacity remaining after the horizon needs no salvage value. <b>Our change:</b> PyPSA multiplies every investment and operating cost of model year t by W<sub>t</sub> (code below, optimize.py). PyPSA-Eur sets W<sub>t</sub> to the discounted sum over the years from t to the next model year (prepare_perfect_foresight.py). The ETS/MSR drivers replace it after the network is built (apply_period_years, called in solve_network.py before the solve) with the discounted sum over the calendar years Y<sub>t</sub> that the model year stands for in the bank balance (A.16), e.g. 2028–2032 for 2030 and only 2026–2027 for 2025, whose earlier years are history. The same W<sub>t</sub> converts the bank's dual into a price (A.17). No other objective term is added (no slack on the ETS cap, no external carbon price).",
+    [("c̄<sub>c</sub>, K<sub>c,t</sub>", "annualised investment cost and capacity of component c active in t (existing extendable capacity as a constant)"), ("o<sub>c,τ</sub>, p<sub>c,τ</sub>", "marginal cost (fuel, variable O&M) and dispatch in snapshot τ"), ("w<sub>τ</sub>", "snapshot objective weighting (hours)"), ("W<sub>t</sub>", "investment period objective weighting n.investment_period_weightings.objective"), ("ρ", "social discount rate (costs.social_discountrate)"), ("t<sub>0</sub>", "first model year of the network")],
+    [("pypsa", 'period_weighting = n.investment_period_weightings.objective[periods]', "period weighting"), ("pypsa", '# investment', "investment × W<sub>t</sub>"), ("pypsa", 'weighting = n.snapshot_weightings.objective', "operation: w<sub>τ</sub> × W<sub>t</sub>"), ("pypsa", 'for cost_type in ["marginal_cost", "marginal_cost_storage", "spill_cost"]:', "marginal costs"), ("pypsa", 'obj_expr = expected_capex + (1 - omega) * expected_opex + omega * cvar >> else:', "objective = capex + opex"), ("ppe", 'def apply_investment_period_weightings(', "PyPSA-Eur default W<sub>t</sub>"), ("ppe", 'def get_investment_weighting(time_weighting: pd.Series, r: float = 0.01) -> pd.Series:', "discount sum"), ("sn", 'def period_years_override() -> dict[int, list[int]]:', "PF_PERIOD_YEARS"), ("sn", 'def apply_period_years(n: pypsa.Network, config: dict) -> None:', "apply_period_years (our change)"), ("sn", '# ETS/MSR drivers: discount weights from the calendar years of each period', "called before the solve")]))
+
+add("<h3>c. Scope of the EU ETS</h3>")
+add("<p>Which emissions need allowances is decided per link. The covered carriers are fossil power plants, district-heating CHPs and boilers above 20 MW, micro gas CHP, hydrogen from SMR, gas-based methanol, industrial fuel use, industrial process emissions (steel, cement, lime, chemicals, ferroalloys, steam cracker furnace, other), oil refining, gas production, and aviation and shipping. Not covered: road transport, residential heating, agriculture, waste CHP and the plastics carbon that leaves the installation (HVC to air). Biomass of every kind (solid biomass, biogas, bioliquids, including PyPSA-Eur's &quot;unsustainable&quot; biomass) has no CO<sub>2</sub> port in the ETS, as in PyPSA-Eur: sustainable biomass is zero-rated in the EU ETS (Implementing Regulation (EU) 2018/2066 Art. 38); counting the &quot;unsustainable&quot; share as zero too is an assumption, because it is not a category of the Renewable Energy Directive.</p>")
+add(eq("ETS scope share of a link",
+    [v("scope<sub>t,l</sub>") + " = 1 if region(" + v("l") + ") ∈ " + v("R<sup>ETS</sup>") + ", &nbsp; 0 otherwise",
+     v("scope<sub>t,l</sub>") + " = " + v("σ<sub>t,k(l)</sub>") + " &nbsp; for " + v("l ∈ L<sup>EU</sup>") + " &nbsp; (= 1 if all modelled regions are in " + v("R<sup>ETS</sup>") + ")",
+     v("scope<sub>t,l</sub>") + " ← " + v("scope<sub>t,l</sub> κ<sub>t,k(l)</sub>") + " &nbsp; for " + v("l ∈ L<sup>trans</sup>") + " &nbsp; (own coverage of CH and GB for their links)"],
+    "Gives the share of a link's emissions that counts in the EU ETS. A link in a pool country counts fully, one in another country not at all. An EU-level link (e.g. the single gas for industry link) counts with the ETS countries' share of the demand it serves. Aviation and shipping count only with their covered share (intra-EEA flights, intra-EU voyages plus half of extra-EU voyages). The coverage share is applied last, after the country and EU-level shares, so an EU-level aviation or shipping link counts with σ κ. With GB linked, all 28 modelled countries are in the pool, so EU-level links count fully (σ = 1) and EU-level aviation and shipping links with κ. In the current runs the aviation and shipping emission links are located at the nodes (regional oil demand), so none is EU-level.",
+    [("scope", "scope share"), ("region(l)", "country of the first bus of l located at a node"), ("σ", "EU-level demand share (A.3)"), ("κ", "coverage share (Table A6)"), ("k(l)", "carrier of l"), ("EEA", "European Economic Area"), ("CH", "Switzerland"), ("GB", "Great Britain")],
+    [("cef", 'def ets_scope(n, links, periods):', "ets_scope"), ("cef", 'def _apply_eu_level_shares(scope, links, periods, eu_level):', "_apply_eu_level_shares"), ("cef", 'def _apply_transport_coverage(scope, links, periods, country):', "_apply_transport_coverage"), ("cef", 'ETS_COUNTRIES = {', "ETS_COUNTRIES"), ("cef", 'ETS_CO2_PORTS = {', "ETS_CO2_PORTS")]))
+add(eq("EU-level demand share",
+    [v("σ<sub>t,k</sub>") + " = Σ<sub>r∈R<sup>ETS</sup></sub> Σ<sub>j</sub> " + v("a<sub>k,j</sub> D<sub>r,j,t</sub>") + " / Σ<sub>r</sub> Σ<sub>j</sub> " + v("a<sub>k,j</sub> D<sub>r,j,t</sub>")],
+    "Share of the pool countries in the industrial energy demand that an EU-level link serves, from the demand per node of each model year.",
+    [("D<sub>r,j,t</sub>", "industrial energy demand of region r in demand column j"), ("a<sub>k,j</sub>", "weight of column j for carrier k (e.g. coal for industry = coal + 1.366 × coke)")],
+    [("ewf", 'def eu_level_shares(resources_dir: Path, horizons) -> dict[str, dict[str, float]]:', "eu_level_shares"), ("ewf", 'EU_LEVEL_SHARE_COLUMNS = {', "EU_LEVEL_SHARE_COLUMNS")]))
+add(table("Table A6. Coverage of aviation and shipping emissions (κ).", ["System", "Carrier", "κ", "Basis"], [
+    ["EU ETS", "aviation", "62.0 / 134.8 = 0.460", "EEA verified 2025, intra-EEA flights / model 2025 CO<sub>2</sub>"],
+    ["EU ETS", "shipping (oil, methanol, LNG)", "87.0 / 125.5 = 0.693 × phase-in", "phase-in 0.7 (2025), 1.0 from 2026"],
+    ["UK ETS (GB)", "aviation", "8.59 / 38.9 = 0.221", "UK ETS 2025"],
+    ["UK ETS (GB)", "shipping", "2.19 / 9.6 = 0.228 × start", "0 (2025), 0.5 (2026), 1 later"],
+    ["Swiss ETS (CH)", "aviation", "1.06 / 5.1 = 0.208", "2026 Swiss aviation cap"],
+]) + code([("ewf", '# (ETS_TRANSPORT_COVERAGE): EEA verified 2025 (gap-filled) / model 2025 CO2 of', "constants"), ("ewf", 'def transport_coverage(years) -> dict[str, dict[str, float]]:', "transport_coverage"), ("ewf", 'def outside_transport_coverage(years) -> dict[str, dict[str, dict[str, float]]]:', "outside_transport_coverage")]))
+
+add("<h3>d. Emissions, credits and charges</h3>")
+add(eq("ETS emission rate",
+    [v("EtsRate<sub>τ</sub>") + " = Σ<sub>l∈L<sup>ETS</sup></sub> " + v("Link-p<sub>τ,l</sub> ε<sub>l</sub> scope<sub>t(τ),l</sub>") + " &nbsp;&nbsp; ∀ τ"],
+    "One auxiliary variable per snapshot that collects the ETS-covered CO<sub>2</sub> flow of all covered links. The constraints below sum only this variable, which keeps their rows short for the barrier solver; it is mathematically the same as summing over all links.",
+    [("EtsRate<sub>τ</sub>", "emission rate"), ("Link-p", "link flow"), ("ε", "CO<sub>2</sub> per MWh at the atmosphere port"), ("scope", "scope share (A.2)"), ("t(τ)", "model year of snapshot τ")],
+    [("cef", 'def _emission_rate_variable(n, port_map, name, horizon=None):', "_emission_rate_variable"), ("rrm", 'env["ETS_SPARSE_EMISSIONS"] = "1"', "ETS_SPARSE_EMISSIONS")]))
+add(eq("Gross ETS emissions",
+    [v("emissions<sub>t</sub>") + " = Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub> EtsRate<sub>τ</sub>") + " &nbsp;&nbsp; ∀ t"],
+    "Emissions of the covered links in the representative year of t, summed over its snapshots weighted by their length.",
+    [("w<sub>τ</sub>", "snapshot length (h)"), ("T<sub>t</sub>", "snapshots of t")],
+    [("cef", 'def _co2_emissions_expression_by_period(n, port_map, period):', "_co2_emissions_expression_by_period")]))
+add(eq("Removal credit: removals",
+    [v("EtsRemovalCredit<sub>t</sub>") + " ≤ " + v("removals<sub>t</sub>") + " = Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l∈L<sup>rem</sup></sub> (−" + v("Link-p<sub>τ,l</sub> ε<sub>l</sub>") + ") " + v("scope<sub>t,l</sub>") + " &nbsp;&nbsp; ∀ t ≥ 2040"],
+    "Removals can be credited against the allowance demand from the first model year in which the EU cap is zero (2040). The credit is at most the CO<sub>2</sub> that DAC and BECCS in pool countries actually take out of the atmosphere (the atmosphere port of these links has negative ε).",
+    [("EtsRemovalCredit", "removal credit"), ("removals", "CO<sub>2</sub> taken out of the atmosphere by removal links (EtsRemovalRate)"), ("DAC", "direct air capture"), ("BECCS", "bioenergy with carbon capture and storage"), ("L<sup>rem</sup>", "removal links")],
+    [("cef", 'def _removal_credit(n, snapshots, name, horizon=None):', "_removal_credit"), ("cef", 'def _is_removal(links):', "_is_removal"), ("cef", 'def _removal_credit_enabled(period=None):', "start year")]))
+add(eq("Removal credit: policy cap",
+    [v("EtsRemovalCredit<sub>t</sub>") + " ≤ " + v("ETS_CREDIT_MAX_MT<sub>t</sub>") + " · 10<sup>6</sup> · " + v("nyears<sub>t</sub>"),
+     v("ETS_CREDIT_MAX_MT<sub>t</sub>") + " = (1 + " + v("outside_ets_cap_mt(GB, 2030) / eu_ets_cap_mt(2030)") + ") · [50 for t ≤ 2045, linear to 100 in 2060] &nbsp;&nbsp; (factor 1.060 with GB linked)"],
+    "Limits credited removals to 50 Mt/yr up to 2045, rising to 100 Mt/yr in 2060. With GB in the pool, GB's removals count in the pool's credit, so the cap grows by GB's size relative to the EU (UK 2030 cap 51.3 Mt incl. maritime, EU 2030 cap 849.1 Mt).",
+    [("ETS_CREDIT_MAX_MT", "credit cap (credit_max_real_mt)"), ("outside_ets_cap_mt, eu_ets_cap_mt", "UK and EU ETS caps 2030"), ("nyears", "years of the snapshots")],
+    [("cef", 'nyears = n.snapshot_weightings.generators.loc[snapshots].sum() / 8760 >> n.model.add_constraints(', "-max"), ("rrm", 'def credit_max_real_mt(period: int) -> float:', "credit_max_real_mt"), ("rrm", 'def credit_env(horizons) -> dict[str, str]:', "credit_env")]))
+add(eq("Removal credit: permanence",
+    [v("EtsRemovalCredit<sub>t</sub>") + " + Σ<sub>c</sub> " + v("OutsideEtsCredit<sub>c,t</sub>") + " ≤ " + v("sequestered<sub>t</sub>") + " &nbsp;&nbsp; (+ " + v("fossil<sub>t</sub>") + " on the left without the CCU charge)"],
+    "Credited removals must be matched by CO<sub>2</sub> that is permanently sequestered; captured CO<sub>2</sub> used in fuels is re-emitted and earns no credit. All countries share the CO<sub>2</sub> storage, so the check covers every credit. Without the fossil CCU charge (A.11)–(A.13) fossil capture must be stored as well, i.e. fossil CO<sub>2</sub> cannot go into fuels at all.",
+    [("sequestered", "CO<sub>2</sub> flowing into the \"co2 sequestered\" store (Co2SequesteredRate)"), ("fossil", "fossil and process CO<sub>2</sub> captured into \"co2 stored\" (fossil_capture, FossilCaptureRate)"), ("OutsideEtsCredit", "credit of an outside carbon market"), ("CCU", "carbon capture and utilisation")],
+    [("cef", 'if sequestered is not None:', "-permanence"), ("cef", 'rhs = sum(credits) if rhs is None else rhs + sum(credits) >> n.model.add_constraints(', "-credit-permanence (with CCU charge)"), ("cef", 'def _outside_credit_permanence(n, period, snapshots, credits):', "joint permanence")]))
+add(eq("E-fuel zero-rating",
+    [v("EtsEfuelZeroRating<sub>t,f</sub>") + " ≤ " + v("ccu<sub>t,f</sub>") + " = CO<sub>2</sub> taken from \"co2 stored\" by " + v("L<sup>syn</sup><sub>f</sub>"),
+     v("EtsEfuelZeroRating<sub>t,f</sub>") + " ≤ Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l∈L<sup>use</sup><sub>f</sub></sub> " + v("Link-p<sub>τ,l</sub> ε<sub>l</sub> scope<sub>t,l</sub>"),
+     v("EtsEfuelZeroRating<sub>t</sub>") + " = Σ<sub>f</sub> " + v("EtsEfuelZeroRating<sub>t,f</sub>")],
+    "Synthetic fuels from captured CO<sub>2</sub> (RFNBOs) count as zero emission when burnt in the ETS, as in the EU monitoring rules. Per fuel pool the zero-rated amount is at most the CO<sub>2</sub> that went into the fuel and at most the ETS emissions of the carriers burning that fuel type (book and claim within the pool).",
+    [("EtsEfuelZeroRating", "zero-rated e-fuel emissions"), ("f", "fuel pool: oil (Fischer-Tropsch, FT), gas (Sabatier methanation), methanol"), ("Ccu", "CO<sub>2</sub> used in synthesis"), ("L<sup>use</sup><sub>f</sub>", "ETS carriers burning pool f"), ("RFNBO", "renewable fuel of non-biological origin")],
+    [("cef", 'def _efuel_zero_rating(n, snapshots, name, horizon=None):', "_efuel_zero_rating"), ("cef", 'EFUEL_POOLS = {', "EFUEL_POOLS")]))
+add(eq("Origin of zero-rated CO<sub>2</sub>",
+    [v("EtsEfuelZeroRating<sub>t</sub>") + " − " + v("EtsFossilCcuCharge<sub>t</sub>") + " + " + v("EtsRemovalCredit<sub>t</sub>") + " + Σ<sub>c</sub> " + v("OutsideEtsCredit<sub>c,t</sub>") + " ≤ " + v("captured<sub>t</sub>")],
+    "Each tonne of CO<sub>2</sub> captured by DAC or BECCS backs either a credited removal or a zero-rated fuel, never both. Fossil CO<sub>2</sub> already charged at its source (EtsFossilCcuCharge) may back zero-rated fuel too.",
+    [("captured", "CO<sub>2</sub> captured by DAC and BECCS into \"co2 stored\", all countries"), ("EtsFossilCcuCharge", "fossil CCU charge (A.11)")],
+    [("cef", 'def _efuel_origin_constraints(n):', "_efuel_origin_constraints")]))
+add(eq("Fossil CCU charge: ETS part",
+    [v("EtsFossilCcuCharge<sub>t</sub>") + " ≤ " + v("fossil_ets<sub>t</sub>")],
+    "Captured fossil CO<sub>2</sub> counts as not emitted only if it is stored permanently (Directive 2003/87/EC Art. 12(3a)). The part of the unstored fossil capture that is charged to the EU ETS is at most what ETS installations captured.",
+    [("EtsFossilCcuCharge", "fossil CCU charge"), ("fossil_ets", "fossil capture at ETS1 installations (scoped)"), ("ETS1", "the EU ETS for installations, aviation and maritime")],
+    [("cef", 'def _fossil_ccu_constraints(n, horizon=None):', "_fossil_ccu_constraints"), ("cef", 'def _is_ets1_fossil_capture(links):', "_is_ets1_fossil_capture")]))
+add(eq("Fossil CCU charge: non-ETS part",
+    [v("EtsFossilCcuOutside<sub>t</sub>") + " ≤ " + v("fossil<sub>t</sub>") + " − " + v("fossil_ets<sub>t</sub>")],
+    "Unstored fossil capture from non-ETS sources stays on the non-ETS side.",
+    [("EtsFossilCcuOutside", "non-ETS part"), ("fossil", "all fossil capture")],
+    [("cef", 'n.model.add_constraints(outside - rest <= 0, name=f"{name}-outside")', "-outside")]))
+add(eq("Fossil CCU charge: bound",
+    [v("EtsFossilCcuCharge<sub>t</sub>") + " + " + v("EtsFossilCcuOutside<sub>t</sub>") + " ≥ " + v("fossil<sub>t</sub>") + " + " + v("EtsRemovalCredit<sub>t</sub>") + " + Σ<sub>c</sub> " + v("OutsideEtsCredit<sub>c,t</sub>") + " − " + v("sequestered<sub>t</sub>")],
+    "All fossil capture that is not covered by sequestration, after the storage that backs the credited removals, has to be charged.",
+    [("sequestered", "sequestered CO<sub>2</sub>")],
+    [("cef", 'n.model.add_constraints(charge + outside - rhs >= 0, name=f"{name}-bound")', "-bound")]))
+
+add('<h3 class="pb">e. The EU ETS: allowance demand, supply and banking</h3>')
+add(eq("Total demand of allowances (EUA)",
+    [v("deductions<sub>t</sub>") + " = " + v("EtsRemovalCredit<sub>t</sub>") + " + " + v("EtsEfuelZeroRating<sub>t</sub>") + " − " + v("EtsFossilCcuCharge<sub>t</sub>") + " &nbsp;&nbsp; ∀ t",
+     "allowance demand: " + v("emissions<sub>t</sub>") + " − " + v("deductions<sub>t</sub>") + " &nbsp;&nbsp; (tCO<sub>2</sub>); &nbsp; " + v("net_model_mt<sub>t</sub>") + " = (" + v("emissions<sub>t</sub>") + " − " + v("deductions<sub>t</sub>") + ") / (10<sup>6</sup> · " + v("nyears<sub>t</sub>") + ")"],
+    "The allowances that must be surrendered: gross ETS emissions minus credited removals and zero-rated e-fuels, plus the fossil CCU charge. Aviation and maritime are included in emissions<sub>t</sub> through their coverage shares (Table A6), not through separate caps.",
+    [("deductions", "what is subtracted from the gross ETS emissions"), ("net_model_mt", "net ETS emissions per year read by the drivers (Mt/yr)"), ("EUA", "EU allowance")],
+    [("cef", 'def _ets_deductions(n, snapshots, period=None, horizon=None):', "_ets_deductions"), ("rrm", 'net_model = {', "net emissions read by the driver")]))
+add(eq("Supply of allowances (EUA)",
+    [v("supply<sub>t</sub>") + " = " + v("pool_cap_mt<sub>t</sub>") + " = (1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2∈Y<sub>t</sub></sub> " + v("pool_cap_mt(t2)") + " &nbsp;&nbsp; (first iteration)",
+     v("supply<sub>t</sub>") + " from the MSR simulation (A.32)–(A.33) &nbsp;&nbsp; (later iterations)"],
+    "Allowance supply per year of model year t. The first iteration uses the cap of the pool averaged over the years t represents; afterwards the supply comes from the MSR simulation.",
+    [("supply<sub>t</sub>", "allowance supply per year (code: supply_by_year; supply_real in the drivers)"), ("pool_cap_mt", "pool cap: model-year mean, or annual for t2 (A.22)"), ("|Y<sub>t</sub>|", "number of years represented by t")],
+    [("rrm", 'p: sum(pool_cap_mt(y) for y in ys) / len(ys)', "first guess (rolling)"), ("pf", 'p: sum(rolling.pool_cap_mt(y) for y in period_years(p)) / len(period_years(p))', "first guess (PF)"), ("rrm", 'env["ETS_TNAC_WINDOW"] = json.dumps(', "passed to the LP (ETS_TNAC_WINDOW)")]))
+add(eq("Banking of allowances",
+    [v("TNAC<sup>model</sup><sub>t</sub>") + " = " + v("TNAC<sup>model</sup><sub>t−1</sub>") + " + |" + v("Y<sub>t</sub>") + "| (" + v("supply<sub>t</sub>") + " − " + v("emissions<sub>t</sub>") + " + " + v("deductions<sub>t</sub>") + ") &nbsp;&nbsp; ∀ t",
+     v("TNAC<sup>model</sup><sub>t</sub>") + " ≥ 0 &nbsp;&nbsp; ∀ t"],
+    "The bank at the end of model year t equals the bank before plus supply minus demand, each for every year t represents. All terms in Mt (Mt per year inside the brackets); the code works in tonnes over the snapshots of the representative year, i.e. supply_by_year · 10<sup>6</sup> · nyears with nyears = snapshot weights / 8760 = 1. The bank cannot be negative, so there is no borrowing; banking lets the model shift abatement in time. For the first model year of the horizon or window TNAC<sup>model</sup><sub>t−1</sub> is initial_tnac_mt: the TNAC at the start of the MSR simulation (A.30; 1023.5 Mt published for the end of 2025, 1090.9 Mt with the UK bank when GB is linked), or in later rolling windows the bank of the last committed model year. There is no end year of trading: the ETS continues with a zero cap and removal credits.",
+    [("TNAC<sup>model</sup>", "bank of the model = its TNAC (LP variable TNAC_model)"), ("|Y<sub>t</sub>|", "number of years represented by t"), ("emissions, deductions", "gross ETS emissions and deductions of the representative year (A.5, A.14)"), ("initial_tnac_mt", "starting bank (Mt)")],
+    [("cef", 'tnac_window_str = os.environ.get("ETS_TNAC_WINDOW")', "TnacBalance-t"), ("rrm", 'def period_years(period: int) -> list[int]:', "Y<sub>t</sub> (period_years)")]))
+add(eq("Allowance price",
+    [v("ets_tnac_price_eur_per_t_by_year<sub>t</sub>") + " = − " + v("dual<sub>t</sub>") + " · " + v("n_years<sub>t</sub>") + " / " + v("weightings.objective<sub>t</sub>")],
+    "The allowance price in EUR/t of year t is the dual of the banking constraint, converted from discounted objective units: one more allowance per year adds n_years<sub>t</sub> (= |<i>Y<sub>t</sub></i>|) tonnes; dividing by the objective weighting removes the discounting. The drivers read it as price_eur_per_t. While the bank links two model years, their duals are equal and the price rises with the discount rate (Hotelling rule). In the 2025 seed the price is the dual of the seed cap (A.20).",
+    [("ets_tnac_price_eur_per_t_by_year", "allowance price (EUR/t), stored in n.meta"), ("dual", "n.model.dual of TnacBalance-t"), ("n_years", "years of t"), ("weightings.objective", "n.investment_period_weightings.objective (Table A3)")],
+    [("sn", '# Banking with explicit bank variables (TnacBalance-{period}, see', "price recovery"), ("rrm", '"price_eur_per_t": {', "read by the driver")]))
+
+add("<h3>f. Other caps</h3>")
+add(eq("Effort Sharing cap",
+    ["Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " (net fill of \"co2 atmosphere\") − Σ<sub>τ</sub> " + v("w<sub>τ</sub>") + " Σ<sub>l∈L<sup>ESR-</sup></sub> " + v("Link-p<sub>τ,l</sub> ε<sub>l</sub>") + " + " + v("EtsRemovalCredit<sub>t</sub> + EtsEfuelZeroRating<sub>t</sub> − EtsFossilCcuCharge<sub>t</sub>") + " + Σ<sub>c</sub> " + v("OutsideEtsCredit<sub>c,t</sub>") + " ≤ " + v("ESR_CAP_MT<sub>t</sub>") + " · 10<sup>6</sup> · " + v("nyears<sub>t</sub>"),
+     v("ESR_CAP_MT<sub>t</sub>") + " = " + v("E<sup>ESR</sup><sub>2025</sub>") + " · ℓ(t)/ℓ(2025), &nbsp; ℓ(y) = max(0.80 − 0.04 (y − 2025), 0)"],
+    "Caps the emissions of the sectors under the Effort Sharing Regulation (buildings, road transport, agriculture, small industry, waste), all countries in one pool: net emissions to the atmosphere minus everything in an ETS (EU, UK, Swiss) and minus international aviation, shipping and plastics carbon. Removals credited to an ETS and zero-rated e-fuels leave this side, so no tonne counts twice. The cap starts at the seed's 2025 level and follows −40 % against 2005 in 2030, reaching zero in 2045.",
+    [("ESR", "Effort Sharing Regulation"), ("L<sup>ESR-</sup>", "links outside the ESR scope"), ("ℓ(y)", "ESR emissions relative to 2005"), ("E<sup>ESR</sup><sub>2025</sub>", "seed emissions in this scope"), ("HVC", "high-value chemicals")],
+    [("cef", 'esr_caps = json.loads(os.environ.get("ESR_CAP_MT", "{}"))', "EsrCap-t"), ("cef", 'def _esr_excluded_rate_variable(n):', "excluded rate"), ("rrm", 'def esr_level(year: int) -> float:', "esr_level"), ("rrm", 'def non_ets_policy_env(self) -> dict[str, str]:', "non_ets_policy_env")]))
+add(eq("Cap of a carbon market outside the pool",
+    ["Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l</sub> " + v("Link-p<sub>τ,l</sub> ε<sub>l</sub> scope<sup>c</sup><sub>t,l</sub>") + " − " + v("OutsideEtsCredit<sub>c,t</sub>") + " ≤ " + v("OUTSIDE_ETS_CAP_MT<sub>c,t</sub>") + " · 10<sup>6</sup> · " + v("nyears<sub>t</sub>") + " &nbsp;&nbsp; (no bank)",
+     v("OutsideEtsCredit<sub>c,t</sub>") + " ≤ removals located in c; &nbsp; ≤ credit cap of c"],
+    "Separate cap for a carbon market not linked to the EU ETS (GB as UK ETS without --uk-linked). Empty in the current runs: GB and CH are both in the pool.",
+    [("c", "country of the outside market"), ("scope<sup>c</sup>", "scope of c: own links fully, EU-level links with c's demand share, own transport coverage"), ("OUTSIDE_ETS_CAP_MT", "its cap")],
+    [("cef", 'outside_caps = json.loads(os.environ.get("OUTSIDE_ETS_CAP_MT", "{}"))', "OutsideEtsCap"), ("cef", 'def _outside_removal_credit(n, country, period, snapshots):', "outside credit"), ("rrm", 'def outside_ets_env(self, years) -> dict[str, str]:', "outside_ets_env")]))
+add(eq("Seed cap of 2025",
+    [v("emissions") + " − " + v("EtsEfuelZeroRating") + " + " + v("EtsFossilCcuCharge") + " ≤ " + v("ETS_CAP_MT") + " · 10<sup>6</sup> · " + v("nyears") + ", &nbsp; " + v("ETS_CAP_MT") + " = 1000 + 122.9 + 86.7 + 115.3 = 1324.9 Mt"],
+    "A one-year (myopic) solve of 2025 with a fixed cap; its optimal fleet becomes the fixed 2025 fleet of the first window. The cap is a stylised 1000 Mt plus aviation and maritime (62.0 + 87.0 × 0.7), the 2025 UK ETS cap (GB linked) and refining and oil and gas production. Its dual gives the seed price (42.5 EUR/t). If the network has an economy-wide CO2Limit, the rest of the economy gets CO2Limit − ETS_CAP_MT.",
+    [("ETS_CAP_MT", "seed cap"), ("CO2Limit", "PyPSA's economy-wide CO<sub>2</sub> constraint")],
+    [("cef", 'ets_cap_str = os.environ.get("ETS_CAP_MT")', "EtsCap"), ("cef", 'if (', "NonEtsCap"), ("rrm", 'env["ETS_CAP_MT"] = str(', "seed cap")]))
+
+# ---- g.1 MSR
+add('<h3 class="pb">g.1 The Market Stability Reserve (MSR)</h3>')
+add("""<p>The MSR withholds allowances from auctions when the TNAC is high and releases them when it is low (Decision (EU) 2015/1814 as amended, latest by Decision (EU) 2023/852). Its rules depend on thresholds and are therefore simulated outside the optimisation: from the model's allowance demand the simulation computes, year by year, the intake, release, cancellation, the allowances actually auctioned and the TNAC. The resulting supply is translated back to model years and the optimisation is solved again, until the TNAC of the optimisation and of the simulation agree (Figure A1).</p>
+<p>The simulation runs on the allowance pool (EU cap plus the caps of the linked Swiss and UK systems), a simplification: the real EU MSR counts EU allowances only. It starts from the published state at the end of 2025. Its quantities are named as in scripts/msr_simulation.py (fields of MsrState and MsrStepResult, in Mt) and indexed by the calendar year t2.</p>""")
+add(table("Table A5. Indices, parameters and variables of the MSR simulation (annual, Mt).", ["Symbol", "Description", "Value / rule"], [
+    ["<b>Index</b>", "", ""],
+    [v("t2"), "calendar year", "2026 … end of horizon"],
+    ["<b>Parameters</b>", "", ""],
+    [v("eu_ets_cap_mt<sub>t2</sub>"), "EU ETS cap", "(A.21)"],
+    [v("pool_cap_mt<sub>t2</sub>"), "pool cap (EU + CH + GB)", "(A.22)"],
+    [v("emissions_mt<sub>t2</sub>"), "allowance demand from the optimisation, annual", "(A.31)"],
+    [v("free_allocation_share<sub>t2</sub>"), "share of the cap allocated for free", "1 − auction share; 50 % in 2025 → 0 % in 2040"],
+    [v("prelim_auction_mt<sub>t2</sub>"), "preliminary auction volume", "(A.23)"],
+    [v("free_allocated_mt<sub>t2</sub>"), "free allocation", "(A.23)"],
+    [v("UPPER_THRESHOLD_MT"), "upper TNAC threshold", "833"],
+    [v("SPECIAL_REGIME_UPPER_MT"), "upper end of the special intake band", "1096"],
+    [v("LOWER_THRESHOLD_MT"), "lower TNAC threshold", "400"],
+    [v("intake_rate_for_year<sub>t2</sub>"), "intake rate", "24 % to 2030, 12 % after"],
+    [v("min_intake_threshold_mt<sub>t2</sub>"), "minimum intake volume (below it: no intake)", "200 to 2030, 100 after"],
+    [v("OUTTAKE_RATE_MT"), "release volume", "100"],
+    [v("INVALIDATION_THRESHOLD_FROM_2024_MT"), "MSR holdings above this are invalidated", "400"],
+    ["<b>Variables</b>", "", ""],
+    [v("tnac_mt<sub>t2</sub>"), "total number of allowances in circulation", "(A.30)"],
+    [v("decision_mt<sub>t2</sub>"), "intake volume decided in May of t2", "(A.24)"],
+    [v("intake_mt<sub>t2</sub>"), "intake into the MSR in calendar year t2", "(A.25)"],
+    [v("release_decision_mt<sub>t2</sub>"), "release volume decided in May of t2", "(A.26)"],
+    [v("outtake_mt<sub>t2</sub>"), "release from the MSR in calendar year t2", "(A.26)"],
+    [v("cancellation_mt<sub>t2</sub>"), "allowances invalidated from the MSR", "(A.27)"],
+    [v("msr_stock_mt<sub>t2</sub>"), "MSR holdings at the end of t2", "(A.28)"],
+    [v("auctioned_mt<sub>t2</sub>"), "allowances finally auctioned", "(A.29)"],
+], ["26%", "46%", "28%"]))
+add(eq("EU ETS cap",
+    [v("eu_ets_cap_mt<sub>2024</sub>") + " = 1386.05; &nbsp; " + v("eu_ets_cap_mt<sub>t2</sub>") + " = max(" + v("eu_ets_cap_mt<sub>t2−1</sub>") + " − LRF<sub>t2</sub> − rebase<sub>t2</sub>, 0)",
+     "LRF = 84 (t2 ≤ 2027), 86 (t2 ≥ 2028); rebase<sub>2026</sub> = 27",
+     v("eu_aviation_cap_mt<sub>2025</sub>") + " = 26.233; &nbsp; " + v("eu_aviation_cap_mt<sub>t2</sub>") + " = max(" + v("eu_aviation_cap_mt<sub>t2−1</sub>") + " − 1.330 · f<sub>t2</sub>, 0), &nbsp; f = 1 (t2 ≤ 2027), 4.4/4.3 (t2 ≥ 2028)"],
+    "The cap path from the published 2024 cap: the linear reduction factor of the Directive (4.3 % to 2027, 4.4 % from 2028) continues in the Directive after 2030, reaching zero in 2040. Aviation has its own cap (in the pool, A.22): 26.233 M in 2025, −1.330 M a year (COM(2025) 735), from 2028 scaled by 4.4/4.3 like the stationary factor (assumption), zero in 2045.",
+    [("LRF", "linear reduction factor (Mt/yr)"), ("rebase", "one-off cap reduction"), ("eu_aviation_cap_mt", "EU aviation cap (Mt/yr)"), ("f", "scaling of the aviation reduction")],
+    [("msr", 'def eu_ets_cap_mt(year: int) -> float:', "eu_ets_cap_mt"), ("msr", 'EU_ETS_CAP_BASE_MT = 1386.051745  # European Commission published 2024 cap', "anchor"), ("msr", 'def eu_aviation_cap_mt(year: int) -> float:', "eu_aviation_cap_mt"), ("msr", '# --- EU aviation cap (allowances issued for aviation), MtCO2 ---', "aviation constants")]))
+add(eq("Pool cap",
+    [v("pool_cap_mt<sub>t2</sub>") + " = " + v("eu_ets_cap_mt<sub>t2</sub>") + " + " + v("eu_aviation_cap_mt<sub>t2</sub>") + " + Σ<sub>c∈{CH, GB}</sub> " + v("outside_ets_cap_mt<sup>c</sup><sub>t2</sub>"),
+     v("outside_ets_cap_mt<sup>c</sup><sub>t2</sub>") + " = legislated cap (+ UK maritime, CH aviation) for t2 ≤ 2030; &nbsp; " + v("outside_ets_cap_mt<sup>c</sup><sub>2030</sub> · eu_ets_cap_mt<sub>t2</sub> / eu_ets_cap_mt<sub>2030</sub>") + " after"],
+    "Cap of the allowance pool: the EU cap, the EU aviation cap (with --ets-transport) and the caps of the linked Swiss and UK systems. After 2030 the linked caps follow the EU cap's relative path. (The UK-EU linking agreement bounds the UK cap from above; the legislated UK caps are below it.) With --uk-linked GB is in the pool from 2025, although the link is to operate from 1 January 2028 (UK-EU linking agreement, agreed 20 November 2026; assumption). The UK reserve is not modelled: the whole pool follows the EU MSR rules (simplification).",
+    [("CH", "Switzerland (Swiss ETS)"), ("GB", "Great Britain (UK ETS, linked with --uk-linked)")],
+    [("rrm", 'def pool_cap_mt(year: int) -> float:', "pool_cap_mt"), ("rrm", 'def outside_ets_cap_mt(country: str, year: int, transport: bool = False) -> float:', "outside_ets_cap_mt"), ("rrm", 'OUTSIDE_ETS_CAP_REAL_MT = {', "legislated caps")]))
+add(eq("Preliminary auction and free allocation",
+    [v("prelim_auction_mt<sub>t2</sub>") + " = " + v("pool_cap_mt<sub>t2</sub>") + " × (1 − " + v("free_allocation_share<sub>t2</sub>") + ")",
+     v("free_allocated_mt<sub>t2</sub>") + " = " + v("pool_cap_mt<sub>t2</sub>") + " × " + v("free_allocation_share<sub>t2</sub>")],
+    "Splits the cap into auctioned and freely allocated allowances. The MSR can only withhold allowances from auctions. The free share falls linearly from 50 % in 2025 to 0 in 2040 (assumption).",
+    [("prelim_auction_mt", "preliminary auction"), ("free_allocated_mt", "free allocation"), ("free_allocation_share", "free share")],
+    [("msr", 'def auction_share(year: int) -> float:', "auction_share"), ("msr", 'prelim_auction_mt = cap_mt * (1 - free_allocation_share)', "")]))
+add(eq("Intake decision",
+    [v("decision_mt<sub>t2</sub>") + " = " + v("tnac_mt<sub>t2−1</sub>") + " − 833 &nbsp;&nbsp; if 833 < " + v("tnac_mt<sub>t2−1</sub>") + " ≤ 1096",
+     v("decision_mt<sub>t2</sub>") + " = " + v("intake_rate_for_year<sub>t2</sub> · tnac_mt<sub>t2−1</sub>") + " &nbsp; if " + v("tnac_mt<sub>t2−1</sub>") + " > 1096 and this ≥ " + v("min_intake_threshold_mt<sub>t2</sub>") + ", else 0",
+     v("decision_mt<sub>t2</sub>") + " = 0 &nbsp; if " + v("tnac_mt<sub>t2−1</sub>") + " ≤ 833"],
+    "The volume the Commission decides each May from the TNAC at the end of the previous year. Since 2024 a TNAC between 833 and 1096 Mt only has its excess above 833 Mt taken in. Applying this band after 2030 is an assumption; with the 12 % rate it creates a step at 1096 Mt (263 vs 131.5 Mt).",
+    [("decision_mt", "intake decision"), ("intake_rate_for_year", "intake rate"), ("min_intake_threshold_mt", "minimum intake volume")],
+    [("msr", 'def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:', "intake_decision_mt"), ("msr", 'UPPER_THRESHOLD_MT = 833.0', "thresholds")]))
+add(eq("Intake",
+    [v("intake_mt<sub>t2</sub>") + " = min(⅓ " + v("decision_mt<sub>t2</sub>") + " + ⅔ " + v("decision_mt<sub>t2−1</sub>") + ", " + v("prelim_auction_mt<sub>t2</sub>") + ")"],
+    "A decision applies from 1 September to 31 August, so a calendar year gets one third of this year's decision and two thirds of last year's, at most the auction volume.",
+    [("intake_mt", "intake")],
+    [("msr", 'tnac_prev = prev_state.tnac_mt', "")]))
+add(eq("Release",
+    [v("release_decision_mt<sub>t2</sub>") + " = min(100, max(" + v("msr_stock_mt<sub>t2−1</sub>") + " − ⅔ " + v("release_decision_mt<sub>t2−1</sub>") + ", 0)) &nbsp; if " + v("tnac_mt<sub>t2−1</sub>") + " < 400, else 0",
+     v("outtake_mt<sub>t2</sub>") + " = min(⅓ " + v("release_decision_mt<sub>t2</sub>") + " + ⅔ " + v("release_decision_mt<sub>t2−1</sub>") + ", " + v("msr_stock_mt<sub>t2−1</sub>") + ")"],
+    "When the TNAC falls below 400 Mt, 100 Mt are released (or what the reserve still holds after the release already under way). Like the intake, a release runs over 12 months from 1 September (Decision 2015/1814 Art. 1(6), (8)).",
+    [("release_decision_mt", "release decision"), ("outtake_mt", "release"), ("msr_stock_mt", "MSR holdings")],
+    [("msr", 'pending_mt = 2 * prev_state.release_decision_mt / 3', "")]))
+add(eq("Cancellation",
+    [v("cancellation_mt<sub>t2</sub>") + " = max(" + v("msr_stock_mt<sub>t2−1</sub>") + " − 400, 0)"],
+    "Holdings of the MSR above 400 Mt are invalidated each year (since 2023).",
+    [("cancellation_mt", "invalidated allowances")],
+    [("msr", 'if year == INVALIDATION_START_YEAR:', "")]))
+add(eq("MSR holdings",
+    [v("msr_stock_mt<sub>t2</sub>") + " = " + v("msr_stock_mt<sub>t2−1</sub>") + " + " + v("intake_mt<sub>t2</sub>") + " − " + v("outtake_mt<sub>t2</sub>") + " − " + v("cancellation_mt<sub>t2</sub>")],
+    "Stock of the reserve.",
+    [("msr_stock_mt", "MSR holdings")],
+    [("msr", 'msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt', "")]))
+add(eq("Allowances auctioned",
+    [v("auctioned_mt<sub>t2</sub>") + " = " + v("prelim_auction_mt<sub>t2</sub>") + " − " + v("intake_mt<sub>t2</sub>") + " + " + v("outtake_mt<sub>t2</sub>")],
+    "Allowances actually auctioned.",
+    [("auctioned_mt", "allowances auctioned")],
+    [("msr", 'auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt', "")]))
+add(eq("TNAC",
+    [v("tnac_mt<sub>t2</sub>") + " = max(" + v("tnac_mt<sub>t2−1</sub>") + " + " + v("auctioned_mt<sub>t2</sub>") + " + " + v("free_allocated_mt<sub>t2</sub>") + " − " + v("emissions_mt<sub>t2</sub>") + ", 0)",
+     v("tnac_mt<sub>2025</sub>") + " = 1023.49 + 67.4 [GB linked] = 1090.9, &nbsp; " + v("decision_mt<sub>2025</sub>") + " = 275.53, &nbsp; " + v("msr_stock_mt<sub>2025</sub>") + " = 400, &nbsp; " + v("release_decision_mt<sub>2025</sub>") + " = 0"],
+    "Allowances in circulation, floored at zero (the convergence tests use the value without the floor, A.34). The simulation starts at the end of 2025 from the published state: TNAC 1023.49 Mt, MSR holdings 400 Mt, and the published 2025 intake decision of 275.53 Mt (24 % of the end-2024 TNAC), of which two thirds are withheld to August 2026 (A.25). No release is under way. The 2026 decision is computed by the rule (A.24) from the end-2025 TNAC: 1023.49 − 833 = 190.49 Mt without the UK bank, equal to the published decision (C/2026/2957); 1090.9 − 833 = 257.9 Mt with the UK bank. With GB linked the UK bank at the end of 2025 is added: 67.4 Mt = UK allowances issued 2021–2025 (547.8 M, NAO and DESNZ) minus UK ETS emissions 2021–2025 (480.4 Mt); the UK publishes no TNAC.",
+    [("tnac_mt", "TNAC"), ("emissions_mt", "allowance demand")],
+    [("msr", 'tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)', ""), ("msr", 'def seed_state_from_published_tnac(', "initial state"), ("msr", 'PUBLISHED_TNAC_MT = {', "published values"), ("rrm", 'def seed_state() -> msr.MsrState:', "seed_state (UK bank)"), ("rrm", '# UK ETS bank at the end of 2025 (Mt): UKAs issued minus emissions over', "UK_BANK_END_2025_MT")]))
+
+add("<h4>Translation between model years and calendar years</h4>")
+add(eq("Annual allowance demand",
+    [v("emissions_mt<sub>t2<sub>k</sub></sub>") + " = " + v("previous") + " + " + v("k") + " · " + v("slope") + ", &nbsp; " + v("slope") + " = 2(" + v("net_real<sub>t</sub>") + " − " + v("previous") + ")/(" + v("n") + " + 1), &nbsp; k = 1 … " + v("n")],
+    "Each model year stands for the years around it. The annual values are interpolated and normalised so that their mean over Y<sub>t</sub> equals the model value: a straight line from the last annual value before t that keeps the mean. Negative values are set to zero and the rest rescaled; the first model year is flat. Before the window, committed years keep their values.",
+    [("previous", "last annual value before t (start_value; the last committed year in window_annual)"), ("k", "position of the year in Y<sub>t</sub>"), ("n", "number of years of t"), ("net_real<sub>t</sub>", "net_model_mt of the model year (Mt/yr)"), ("emissions_mt", "annual demand passed to the MSR step")],
+    [("msr", 'def interpolate_period_emissions(', "interpolate_period_emissions"), ("rrm", 'def window_annual(', "window_annual")]))
+add(eq("Supply and TNAC per model year",
+    [v("msr_supply<sub>t</sub>") + " = (1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2∈Y<sub>t</sub></sub> (" + v("auctioned_mt<sub>t2</sub>") + " + " + v("free_allocated_mt<sub>t2</sub>") + "), &nbsp;&nbsp; " + v("msr_tnac<sub>t</sub>") + " = " + v("tnac_mt") + " in the last year of " + v("Y<sub>t</sub>")],
+    "Flows are averaged over the years of the model year, stocks are taken at its last year.",
+    [("msr_supply", "supply returned by the MSR"), ("msr_tnac", "translated MSR TNAC")],
+    [("rrm", 'msr_tnac[p] = period_steps[-1].state.tnac_mt', ""), ("pf", 'def msr_response(', "msr_response")]))
+add(eq("Supply update",
+    [v("supply<sup>k+1</sup><sub>t</sub>") + " = " + v("supply<sup>k</sup><sub>t</sub>") + " + " + v("f<sub>t</sub>") + " · " + v("r<sup>k</sup><sub>t</sub>") + ", &nbsp;&nbsp; " + v("r<sup>k</sup><sub>t</sub>") + " = " + v("msr_supply<sup>k</sup><sub>t</sub>") + " − " + v("supply<sup>k</sup><sub>t</sub>"),
+     "rolling (secant step): " + v("f<sub>t</sub>") + " = (" + v("supply<sup>k</sup><sub>t</sub>") + " − " + v("supply<sup>k−1</sup><sub>t</sub>") + ") / (" + v("r<sup>k−1</sup><sub>t</sub>") + " − " + v("r<sup>k</sup><sub>t</sub>") + "), bounded to [0.25, 4]; &nbsp; " + v("f<sub>t</sub>") + " = 1 in the first iteration or if this is ≤ 0",
+     "perfect foresight: " + v("f<sub>t</sub>") + " = 1, halved (down to 0.25) when the largest gap stops shrinking"],
+    "The next supply guess moves from the supply the model was given towards the supply the MSR issued for the model's emissions (the residual r). A plain step can approach the fixed point slowly: more banking in the first model year of a window raises the MSR intake in the second, which lowers its supply, which raises banking again, so each step is a roughly constant fraction q of the previous one. The secant step takes the root of the line through the last two (supply, residual) points, separately for each model year of the window. For steps that shrink by q it equals 1/(1 − q) (Aitken acceleration); for an alternation (q < 0) it damps the step to about 1/(1 + |q|), so no separate damping rule is needed. A slow drift inside the 833–1096 Mt band is shortened by a band jump (A.35), after which the secant history starts again.",
+    [("k", "iteration"), ("f<sub>t</sub>", "step factor (secant_factor; perfect foresight: relaxation)"), ("r<sub>t</sub>", "residual: MSR supply minus the supply guess"), ("msr_supply<sub>t</sub>", "supply issued by the MSR (A.32)"), ("q", "ratio of successive steps")],
+    [("rrm", 'def secant_factor(', "secant_factor"), ("rrm", 'f"{ {p: round(f, 2) for p, f in factors.items()} }" >> supply_real = {', "secant step"), ("pf", 'state["relaxation"] = max(', "perfect foresight")]))
+add(eq("Convergence",
+    [v("model_raw<sub>t</sub>") + " = " + v("TNAC<sup>model</sup><sub>t</sub>") + " (A.16), &nbsp; " + v("msr_raw<sub>t</sub>") + " = TNAC of the MSR (A.30) at the end of t without the floor at zero",
+     v("gap<sub>t</sub>") + " = " + v("model_raw<sub>t</sub>") + " − " + v("msr_raw<sub>t</sub>") + " − " + v("inherited") + " = Σ<sub>t′≤t</sub> |" + v("Y<sub>t′</sub>") + "| (" + v("supply<sub>t′</sub>") + " − " + v("msr_supply<sub>t′</sub>") + ")",
+     "rolling: |" + v("gap<sub>t</sub>") + "| ≤ 50 Mt for both model years of the window &nbsp;∨&nbsp; look-ahead swing &nbsp;∨&nbsp; fixed point",
+     "look-ahead swing: |" + v("gap<sub>P1</sub>") + "| ≤ 50 Mt in the last 3 iterations &nbsp;∧&nbsp; " + v("gap<sub>P2</sub>") + " changed sign ≥ 2 times over the last 4 &nbsp;∧&nbsp; max − min of " + v("supply<sub>P2</sub>") + " over the last 3 ≤ 2 · 50 Mt / |" + v("Y<sub>P2</sub>") + "| (= 20 Mt/yr)",
+     "fixed point: |" + v("msr_supply<sub>t</sub>") + " − " + v("supply<sup>k</sup><sub>t</sub>") + "| ≤ 0.01 Mt/yr ∀ t",
+     "perfect foresight: |" + v("gap<sub>t</sub>") + "| ≤ 50 Mt ∀ t &nbsp;∨&nbsp; fixed point &nbsp; (no inherited gap, no look-ahead swing)"],
+    "Optimisation and MSR agree when the bank of the model equals the TNAC of the MSR at the end of each model year. Both start from the same bank and see the same emissions, so their difference is the cumulative difference between the supply the model was given and the supply the MSR issues (second line): a small gap means the supply is a fixed point. The gap is taken without the floor at zero. At the end of a window (and of the perfect-foresight horizon) the model empties its bank, and the floored MSR TNAC is then zero as well, whatever the supply of the last model year; only the unfloored MSR TNAC, negative when the MSR issues less than the model used, shows a second-year supply that is still too high. Because banking ties the price of the first model year to the supply of the second, both model years are tested. The MSR intake is not continuous in the TNAC: after 2030 it falls from 263 to 131.5 Mt when the TNAC rises above 1096 Mt (A.24) and from 100 Mt to zero when it falls below 933 Mt (minimum intake volume). When the TNAC passes these values during the years of the second model year, a small change of that year's supply moves a crossing by one year, and the second-year gap jumps across the tolerance without closing. Such a window is accepted once the first-year gap holds and the second-year gap keeps changing sign for nearly unchanged supply (look-ahead swing; assumption). The first-year price then depends on the iteration at which the window stops, within the range of the swing. The unfloored values are test quantities only: the bank in the optimisation (A.16) and the MSR simulation (A.30) stay floored at zero. inherited is the gap that an earlier window handed on without converging; a later window cannot close it. At most 15 iterations per window. A window whose unfloored MSR TNAC (msr_raw) in both model years returns to the value of two iterations before, within 11 Mt (0.003 GtC), in two iterations in a row is stopped (limit cycle): at an MSR threshold the TNAC can alternate between two values, so no fixed point exists. The unfloored value is used because an empty second-year bank gives a floored TNAC of zero in every iteration, which would look like a cycle. The window is then committed as not converged, and its gap is handed on as inherited. The perfect-foresight driver applies the same test, 50 Mt in every model year with unfloored TNACs, or a fixed point. It has no inherited gap (one horizon) and no look-ahead swing, because no model year is committed before the others.",
+    [("model_raw, msr_raw", "TNAC of the model and of the MSR without the floor at zero"), ("gap", "model minus MSR TNAC, less the inherited gap"), ("inherited", "gap handed on by an earlier window"), ("fixed point", "the MSR issues the supply the model was given"), ("GtC", "gigatonnes of carbon"), ("P1, P2", "first and second model year of the window")],
+    [("rrm", 'gap = {p: model_raw[p] - msr_raw[p] - inherited for p in (y1, y2)}', "gap rule"), ("rrm", 'def lookahead_swing(', "lookahead_swing"), ("rrm", 'fixed_point = all(', "fixed point"), ("rrm", '# Convergence: a window converges when |model TNAC - MSR TNAC - inherited gap|', "tolerances"), ("rrm", 'tnac_history.append(dict(msr_raw))  # unfloored: an empty P2 bank is no cycle >> if len(tnac_history) >= 3 and all(', "limit cycle"), ("pf", 'gap[p] = cum - msr_raw[p]  # both unfloored', "perfect foresight: gap"), ("pf", 'if worst <= args.gap_tol or fixed_point:', "perfect foresight: test")]))
+add(eq("Band jump (rolling only)",
+    ["if ≥ BAND_JUMP_AFTER (3) changes " + v("drift") + " of " + v("msr_tnac<sub>P1</sub>") + " have the same sign and 833 < " + v("msr_tnac<sub>P1</sub>") + " ≤ 1096:",
+     v("estimate") + " = " + v("msr_tnac<sub>P1</sub>") + " + " + v("rate · q") + "/(1 − " + v("q") + "), &nbsp; " + v("q") + " = min(" + v("drift<sub>−1</sub>/drift<sub>−2</sub>, drift<sub>−2</sub>/drift<sub>−3</sub>") + "), " + v("target") + " = " + v("estimate") + " at most BAND_EDGE_MARGIN_MT (5) inside the band edge",
+     "demand " + v("net") + " + " + v("m") + "(" + v("net") + " − " + v("previous_net") + "), " + v("m") + " ∈ [0, MAX_JUMP_FACTOR (10)] by bisection until " + v("msr_tnac<sub>P1</sub>") + " = target"],
+    "Inside the band the intake is TNAC − 833, so the TNAC feeds back almost one to one and drifts slowly. The jump extrapolates where the drift ends and takes the MSR supply for that point. The drift is the raw change of the first-year MSR TNAC from one iteration to the next; the supply itself moves by the secant step (A.33). It does not act above 1096 Mt.",
+    [("drift", "same-sign changes of the P1 TNAC between successive iterations (Mt, raw, not scaled by the step factor)"), ("rate", "the latest of them"), ("q", "ratio of successive changes"), ("m", "stretch factor of the last demand change"), ("net, previous_net", "net_real of this and the previous iteration"), ("P1", "first model year of the window (y1)")],
+    [("rrm", 'if len(self.drift) >= max(BAND_JUMP_AFTER, 3):', ""), ("rrm", 'def extend_to_target(', "extend_to_target")]))
+
+# Figure A1
+add("""<div class="fig"><svg viewBox="0 0 640 250" width="100%" role="img" aria-label="Iteration between optimisation and MSR simulation">
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1f4e79"/></marker></defs>
+<g font-family="Segoe UI, Arial" font-size="11" fill="#1b1f24">
+<rect x="10" y="20" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="95" y="40" text-anchor="middle">First iteration:</text><text x="95" y="58" text-anchor="middle">supply = pool_cap_mt (A.15)</text>
+<rect x="235" y="20" width="170" height="52" rx="6" fill="#e8eef5" stroke="#1f4e79"/>
+<text x="320" y="40" text-anchor="middle" font-weight="600">Run PyPSA-Eur (LP)</text><text x="320" y="58" text-anchor="middle">banking (A.16)</text>
+<rect x="460" y="20" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="545" y="40" text-anchor="middle">net_real, TNAC_model per model year</text><text x="545" y="58" text-anchor="middle">→ annual values (A.31)</text>
+<rect x="460" y="120" width="170" height="52" rx="6" fill="#e8eef5" stroke="#1f4e79"/>
+<text x="545" y="140" text-anchor="middle" font-weight="600">Simulate MSR</text><text x="545" y="158" text-anchor="middle">(A.21)–(A.30), 2026 →</text>
+<rect x="235" y="120" width="170" height="52" rx="6" fill="#f4f6f8" stroke="#1f4e79"/>
+<text x="320" y="140" text-anchor="middle">→ model years (A.32):</text><text x="320" y="158" text-anchor="middle">msr_supply, msr_tnac</text>
+<rect x="10" y="120" width="170" height="52" rx="6" fill="#fff" stroke="#1f4e79"/>
+<text x="95" y="140" text-anchor="middle">Converged? (A.34)</text><text x="95" y="158" text-anchor="middle">no → update (A.33)</text>
+<rect x="10" y="205" width="170" height="36" rx="6" fill="#f4f6f8" stroke="#1d6b3a"/>
+<text x="95" y="228" text-anchor="middle">yes → results / commit</text>
+<line x1="180" y1="46" x2="233" y2="46" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="405" y1="46" x2="458" y2="46" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="545" y1="72" x2="545" y2="118" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="460" y1="146" x2="407" y2="146" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="235" y1="146" x2="182" y2="146" stroke="#1f4e79" marker-end="url(#ar)"/>
+<line x1="95" y1="172" x2="95" y2="203" stroke="#1d6b3a" marker-end="url(#ar)"/>
+<path d="M120,120 L120,95 L300,95 L300,74" fill="none" stroke="#1f4e79" marker-end="url(#ar)"/>
+</g></svg>
+<div class="tcap">Figure A1. Iterative coupling of the optimisation with the MSR simulation.</div></div>""")
+
+# ---- g.2 Myopia
+add('<h3 class="pb">g.2 Myopia representation (rolling windows)</h3>')
+add("""<p>The model can run with perfect foresight over 2025–2060 (one optimisation per MSR iteration) or with rolling horizons. In the rolling setup each optimisation covers two model years (ten years, e.g. [2030, 2035] for 2028–2037) and moves on by one model year (five years). The MSR loop runs around each window (Figure A2).</p>
+<p>When a window has converged, the investments of its first model year are fixed and become the brownfield of the next window; the next window starts with the second model year. The bank of the first model year is handed on as initial_tnac_mt (bank_real) of the next window, and the annual allowance demand of its years joins the MSR history. The MSR is simulated again from 2025 in every iteration, over the committed years and the window. The 2025 fleet is fixed at the optimum of the seed solve (A.20), so the first window only dispatches it. Investments are annualised, so no salvage value is needed at the window end.</p>""")
+add(eq("Handover between windows",
+    [v("initial_tnac_mt") + "(window " + v("P1<sup>+</sup>") + ") = " + v("TNAC<sup>model</sup><sub>P1</sub>") + "(window " + v("P1") + "), &nbsp;&nbsp; " + v("K<sub>P1</sub>") + " fixed, &nbsp;&nbsp; " + v("emissions_mt<sub>t2</sub>") + ", t2 ∈ " + v("Y<sub>P1</sub>") + " committed"],
+    "Commits the first model year of a converged window: capacities, the bank handed on to the next window, and the annual allowance demand for the MSR history.",
+    [("P1", "first model year of the window"), ("P1<sup>+</sup>", "next window"), ("K", "installed capacities")],
+    [("rrm", '# commit P1 (and, in the last window, P2 as well): its net emissions enter', "commit P1, hand the bank on"), ("rrm", 'def iterate_window(', "iterate_window"), ("rrm", 'def window_overlay(self, years: tuple[int, int], seed: Path) -> Path:', "window_overlay (brownfield)")]))
+add("""<div class="fig"><svg viewBox="0 0 640 200" width="100%" role="img" aria-label="Rolling windows">
+<g font-family="Segoe UI, Arial" font-size="11" fill="#1b1f24">
+<text x="10" y="18" font-weight="600">Perfect foresight</text>
+<rect x="110" y="8" width="520" height="18" fill="#e8eef5" stroke="#1f4e79"/><text x="370" y="21" text-anchor="middle">one LP 2025–2060, MSR loop around it</text>
+<g font-size="10" fill="#5b6470">
+<text x="125" y="48">2025</text><text x="190" y="48">2030</text><text x="255" y="48">2035</text><text x="320" y="48">2040</text><text x="385" y="48">2045</text><text x="450" y="48">2050</text><text x="515" y="48">2055</text><text x="580" y="48">2060</text></g>
+<text x="10" y="72" font-weight="600">Rolling</text>
+<rect x="110" y="60" width="130" height="18" fill="#e8eef5" stroke="#1f4e79"/><text x="142" y="73" text-anchor="middle">2025</text><text x="207" y="73" text-anchor="middle">2030</text><text x="248" y="73">window 1</text>
+<rect x="175" y="86" width="130" height="18" fill="#e8eef5" stroke="#1f4e79"/><text x="207" y="99" text-anchor="middle">2030</text><text x="272" y="99" text-anchor="middle">2035</text><text x="313" y="99">window 2</text>
+<rect x="240" y="112" width="130" height="18" fill="#e8eef5" stroke="#1f4e79"/><text x="272" y="125" text-anchor="middle">2035</text><text x="337" y="125" text-anchor="middle">2040</text><text x="378" y="125">window 3</text>
+<text x="440" y="125" fill="#5b6470">…</text>
+<rect x="500" y="138" width="130" height="18" fill="#e8eef5" stroke="#1f4e79"/><text x="532" y="151" text-anchor="middle">2055</text><text x="597" y="151" text-anchor="middle">2060</text><text x="490" y="151" text-anchor="end">last window</text>
+<rect x="110" y="60" width="65" height="18" fill="none" stroke="#1d6b3a" stroke-width="2"/>
+<rect x="175" y="86" width="65" height="18" fill="none" stroke="#1d6b3a" stroke-width="2"/>
+<rect x="240" y="112" width="65" height="18" fill="none" stroke="#1d6b3a" stroke-width="2"/>
+<rect x="110" y="172" width="14" height="10" fill="none" stroke="#1d6b3a" stroke-width="2"/><text x="130" y="181" font-size="10">first model year: committed after convergence (capacities, bank, annual demand); MSR loop around each window</text>
+</g></svg>
+<div class="tcap">Figure A2. Perfect and myopic foresight.</div></div>""")
+
+# ---- C status
+add("<h2>B. Status in the current runs</h2>")
+add('<p>Setting of the current runs: 28 countries, one node each (EU27 without CY and MT, plus NO, CH and GB); GB linked to the EU ETS with its 2025 bank (--uk-linked); aviation and maritime in the ETS, with the EU aviation allowances in the pool (--ets-transport); refining and oil and gas production in the model (config/config.fuelsupply.yaml); e-fuel zero-rating (--efuel-zero-rating); fossil CCU charge (--fossil-ccu-charge); Effort Sharing cap (--non-ets-policy); industry scenario maintain (config/config.maintain.yaml). Rolling windows converge on the gap rule with the secant step, or are accepted on a look-ahead swing; perfect foresight uses the same gap test in every model year.</p>')
+add(table("Table B1. Active equations.", ["Equations", "Status", "Note"], [
+    ["(A.1) objective", '<span class="on">active</span>', "PyPSA objective, period weights W<sub>t</sub> from PF_PERIOD_YEARS"],
+    ["(A.2)–(A.3), Table A6 scope", '<span class="on">active</span>', "all 28 countries in the pool: EU-level links fully covered"],
+    ["(A.4)–(A.5) emissions", '<span class="on">active</span>', ""],
+    ["(A.6)–(A.8) removal credit", '<span class="on">active from 2040</span>', "cap 50 → 100 Mt/yr × 1.06"],
+    ["(A.9)–(A.10) e-fuel zero-rating", '<span class="on">active</span>', ""],
+    ["(A.11)–(A.13) fossil CCU charge", '<span class="on">active</span>', ""],
+    ["(A.14)–(A.17) demand, supply, bank, price", '<span class="on">active</span>', ""],
+    ["(A.18) Effort Sharing cap", '<span class="on">active</span>', ""],
+    ["(A.19) outside caps", '<span class="off">empty</span>', "GB and CH in the pool"],
+    ["(A.20) seed cap", '<span class="on">2025 only</span>', "1324.9 Mt binds, 42.5 EUR/t"],
+    ["(A.21)–(A.30) MSR", '<span class="on">active</span>', "release over 12 months; aviation cap in the pool; UK bank in the start TNAC"],
+    ["(A.31)–(A.36) coupling, myopia", '<span class="on">active</span>', "two-model-year windows; gap rule 50 Mt in both model years with the secant step, or look-ahead swing"],
+]))
+
+# ---- D running
+add('<h2 class="pb">C. Running the model</h2>')
+add("""<p>Both drivers build the shared resources of the base configuration, solve the 2025 seed (A.20) and then run the MSR loop; they keep their state after each iteration and continue from it when started again. The run name is the base name plus suffixes for the options, so runs with different options never share results.</p>
+<pre class="snip">pixi run python scripts/run_rolling_msr.py \\
+    --configfile config/config.ets_eur28.yaml config/config.ppm091.yaml config/config.bf2025.yaml \\
+                 config/config.shipping_endo.yaml config/config.maintain.yaml config/config.fuelsupply.yaml \\
+    --ets-transport --non-ets-policy --uk-linked --efuel-zero-rating --fossil-ccu-charge
+# perfect foresight
+pixi run python cluster/run_perfect_msr_2060.py --configfile (as above) \\
+    --ets-transport --non-ets-policy --uk-linked --efuel-zero-rating --fossil-ccu-charge \\
+    --initial-guess rolling:results/&lt;rolling run&gt;/rolling_msr_summary.json</pre>""")
+add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py; perfect foresight: cluster/run_perfect_msr_2060.py).", ["Option", "Effect", "Driver"], [
+    ["--ets-transport", "aviation (intra-EEA) and maritime in the EU ETS with their coverage shares (Table A6); EU aviation allowances in the pool cap (A.22). Required: the cap is in real units and needs the whole ETS scope", "both"],
+    ["--uk-linked", "GB in the EU ETS pool over the whole horizon, with its 2025 bank (A.22, A.30)", "both"],
+    ["--non-ets-policy", "Effort Sharing cap (A.18) and the caps of carbon markets outside the pool (A.19)", "both"],
+    ["--efuel-zero-rating", "zero-rating of e-fuels from DAC or biogenic CO<sub>2</sub> (A.9)–(A.10)", "both"],
+    ["--fossil-ccu-charge", "charge on fossil CO<sub>2</sub> captured but not stored (A.11)–(A.13)", "both"],
+    ["--gap-tol", "tolerance of the convergence test in Mt, default 50 (A.34); run suffix _gt&lt;tol&gt;swr (rolling), _gt&lt;tol&gt; (perfect foresight)", "both"],
+    ["--warm-start &lt;suffix&gt;", "the converged supply of run &lt;base&gt;_&lt;suffix&gt; (base = run.name of the configuration) as the first guess per window (e.g. a coarser temporal resolution first)", "rolling"],
+    ["--resume-from &lt;suffix&gt; --resume-windows &lt;n&gt;", "take over the first n committed windows of run &lt;base&gt;_&lt;suffix&gt; and continue with this run's options", "rolling"],
+    ["--initial-guess", "first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser)", "perfect foresight"],
+    ["--skip-final", "no final solve at the tighter barrier tolerance", "perfect foresight"],
+    ["--seq-limit", "CO<sub>2</sub> sequestration limit per year (JSON), overriding the configuration", "both"],
+    ["--no-credit", "no removal credit (A.6)–(A.8)", "perfect foresight"],
+]))
+
+# ---- E changes
+add("<h2>D. Changes in this version</h2>")
+add("""<p>Version 11 (2026-11-29), compared with version 10:</p>
+<ul>
+<li>Band jump (A.35): the drift is the raw change of the first-year MSR TNAC between iterations. The rolling driver no longer halves a step factor when this change flips sign; that factor was no longer applied to the supply (secant step, A.33) but still scaled the drift.</li>
+<li>Rolling run suffix _gt&lt;tol&gt;swr (before _gt&lt;tol&gt;sw), Table C1. The current rolling run takes over the windows 2025–2045 of the previous run, where no band jump occurred.</li>
+<li>MSR start (A.30) stated in full: published end-2025 TNAC 1023.49 Mt, holdings 400 Mt, published 2025 intake decision 275.53 Mt withheld to August 2026; the 2026 decision follows from the rule (190.49 Mt, equal to the published one; 257.9 Mt with the UK bank). (A.16): the start bank includes the UK bank when GB is linked.</li>
+</ul>
+<p>Version 10 (2026-11-29), compared with version 9:</p>
+<ul>
+<li>Convergence (A.34): the limit-cycle stop compares the unfloored MSR TNAC (msr_raw) in both model years; before, the floored TNAC, for which an empty second-year bank looked like a cycle.</li>
+<li>Perfect foresight: the value of --gap-tol is used in the convergence test (before only in the run name).</li>
+<li>Scope (A.2): EU-level shares first, aviation and shipping coverage last, so EU-level aviation and shipping links keep their coverage share.</li>
+<li>Table C1: --warm-start and --resume-from take the suffix of run &lt;base&gt;_&lt;suffix&gt;; --resume-from added.</li>
+<li>Section c: biomass of every kind outside the ETS, with its source; (A.22): GB linked from 2025 and no UK reserve, stated as assumptions.</li>
+<li>GitHub page: the code line after Table A6 and the run commands of section C render correctly.</li>
+</ul>
+<p>Version 9 (2026-11-29), compared with version 8:</p>
+<ul>
+<li>Convergence (A.34): the gap test is the only rolling rule; the earlier default (relative gap of 5 % plus a change of the MSR TNAC of at most 11 Mt) and its variant with the TNAC change alone are removed, with the options --tnac-tol and --no-consistency-test. Perfect foresight uses the same absolute, unfloored gap test (50 Mt in every model year, or a fixed point) instead of the relative test on floored TNACs.</li>
+<li>Supply update (A.33): the plain step of the rolling driver is removed; rolling windows always use the secant step.</li>
+</ul>
+<p>Version 8 (2026-11-29), compared with version 7:</p>
+<ul>
+<li>Header: origin of the MSR-loop logic. The document describes this model only; model comparisons removed. Sections renumbered (B status, C running, D changes; g.1 MSR, g.2 myopia).</li>
+<li>Convergence (A.34): a rolling window is also accepted on a look-ahead swing - the first-year gap holds while the second-year gap keeps changing sign for nearly unchanged supply, caused by the steps of the MSR intake at 1096 and 933 Mt.</li>
+</ul>
+<p>Version 7 (2026-11-29), compared with version 6 (2026-11-28):</p>
+<ul>
+<li>Convergence of the rolling windows (A.34): the gap rule tests both model years of a window, with the MSR TNAC taken without the floor at zero. Testing the first model year alone stopped windows too early, because the floored TNACs at the end of a window are zero whatever the supply of the second model year, while that supply sets the first-year price through banking.</li>
+<li>Supply update (A.33): secant step per model year with the gap rule.</li>
+<li>Notation as in the paper: emissions<sub>t</sub> (code: ets_expr), supply<sub>t</sub> (code: supply_by_year) and |Y<sub>t</sub>| (code: period_years) in the banking equation (A.16); the bank variable is TNAC<sup>model</sup> (code: TNAC_model, formerly EtsBank).</li>
+<li>Perfect foresight: option --initial-guess pf: (start from another perfect-foresight run).</li>
+<li>Document: one source for the GitHub page and the PDF; code references anchored to the text of a line, checked at every build; no LaTeX snippets.</li>
+</ul>""")
+
+
+# ======================================================================
+# rendering
+# ======================================================================
+
+CSS = """
+@page { size: A4; margin: 17mm 15mm 17mm 15mm; }
+:root { --ink:#1b1f24; --muted:#5b6470; --rule:#d5dae0; --accent:#1f4e79; --box:#f4f6f8; --on:#1d6b3a; --off:#8a5a00; }
+body { font-family: "Segoe UI", Calibri, Arial, sans-serif; font-size: 9.8pt; line-height: 1.42; color: var(--ink); background:#fff; margin:0; }
+h1 { font-size: 18pt; margin: 0 0 2mm 0; color: var(--accent); }
+h2 { font-size: 13pt; margin: 6mm 0 2mm 0; color: var(--accent); border-bottom: 1px solid var(--rule); padding-bottom: 1mm; break-after: avoid; }
+h3 { font-size: 11pt; margin: 5mm 0 1.5mm 0; color: var(--accent); break-after: avoid; }
+h4 { font-size: 10pt; margin: 4mm 0 1mm 0; color: var(--accent); break-after: avoid; }
+p { margin: 1mm 0 2mm 0; }
+ul { margin: 1mm 0 2mm 0; padding-left: 5mm; } li { margin: 0.5mm 0; }
+.sub { color: var(--muted); font-size: 9.3pt; }
+.note { font-size: 9pt; color: var(--muted); }
+.eqtitle { font-weight: 600; margin: 4mm 0 1mm 0; break-after: avoid; }
+.eq { background: var(--box); border-left: 3px solid var(--accent); padding: 2mm 3mm; margin: 0 0 1.5mm 0; font-family: "Cambria Math", Cambria, "Times New Roman", serif; font-size: 10.3pt; break-inside: avoid; break-after: avoid; }
+.eq .lbl { float: right; font-family: "Segoe UI", Arial, sans-serif; font-size: 9pt; color: var(--muted); }
+.eq div { margin: 0.6mm 0; }
+.desc { font-size: 9.2pt; margin: 0 0 1mm 0; padding: 0 0 0 3mm; border-left: 3px solid var(--rule); }
+.desc p { margin: 0.6mm 0; }
+.code { font-family: Consolas, "Courier New", monospace; font-size: 8.3pt; color: var(--muted); margin: 0 0 2mm 3mm; }
+.code a { color: var(--accent); text-decoration: none; }
+.sniphead { font-family: Consolas, "Courier New", monospace; font-size: 7.6pt; color: var(--muted); margin: 1mm 0 0 3mm; }
+pre.snip { font-family: Consolas, "Courier New", monospace; font-size: 7.2pt; line-height: 1.28; white-space: pre-wrap; word-break: break-word; margin: 0.4mm 0 2mm 3mm; padding: 1.5mm 2mm; border: 1px solid var(--rule); border-radius: 2px; background: #fbfbfc; }
+.tcap { font-weight: 600; font-size: 9.3pt; margin: 3mm 0 1mm 0; break-after: avoid; }
+table { border-collapse: collapse; width: 100%; margin: 0 0 3mm 0; font-size: 8.9pt; }
+th, td { border-bottom: 1px solid var(--rule); padding: 1mm 1.6mm; text-align: left; vertical-align: top; }
+th { background: var(--box); font-weight: 600; }
+tr { break-inside: avoid; }
+.on { color: var(--on); font-weight: 600; } .off { color: var(--off); font-weight: 600; }
+.toc { columns: 2; font-size: 9.3pt; margin: 2mm 0 3mm 0; }
+.fig { margin: 4mm 0; break-inside: avoid; }
+.pb { break-before: page; }
+"""
+
+
+def _unmark(text, mode):
+    def sub(mo):
+        kind, data = mo.group(1), json.loads(base64.b64decode(mo.group(2)))
+        return render_eq(data, mode) if kind == "eq" else render_code(data, mode)
+
+    return re.sub(r"\x00(\w+):([A-Za-z0-9+/=]+)\x00", sub, text)
+
+
+def _slug(heading):
+    text = re.sub(r"<[^>]+>", "", _html.unescape(heading)).strip().lower()
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text))
+
+
+def _figures(text, mode):
+    """Inline SVG for the HTML; for GitHub one SVG file per figure."""
+    count = [0]
+
+    def sub(mo):
+        count[0] += 1
+        svg = mo.group(0)
+        if mode == "html":
+            return svg
+        name = f"figure_{count[0]}.svg"
+        standalone = svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1)
+        # white background (GitHub's dark theme) and a fixed size
+        vb = re.search(r'viewBox="0 0 (\d+) (\d+)"', svg)
+        standalone = re.sub(r'width="100%"', f'width="{vb.group(1)}" height="{vb.group(2)}"', standalone, count=1)
+        standalone = re.sub(r"(<svg[^>]*>)", r'\1<rect width="100%" height="100%" fill="#ffffff"/>', standalone, count=1)
+        (DOC / name).write_text(standalone + "\n", encoding="utf-8")
+        return f'<img src="{name}" width="100%" alt="Figure {count[0]}">'
+
+    return re.sub(r"<svg .*?</svg>", sub, text, flags=re.S)
+
+
+def render(mode):
+    body = _figures(_unmark("\n\n".join(H), mode), mode)
+    if mode == "html":
+        title = re.search(r"<h1>(.*?)</h1>", body).group(1)
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>'
+                f"<style>{CSS}</style></head><body>\n{body}\n</body></html>\n")
+    # GitHub: headings in Markdown (anchors, outline), generated table of contents
+    toc = []
+
+    def heading(mo):
+        level, inner = int(mo.group(1)), mo.group(2).strip()
+        if level in (2, 3):
+            toc.append(("  " * (level - 2)) + f"- [{re.sub(r'<[^>]+>', '', inner)}](#{_slug(inner)})")
+        # blank lines around: an HTML block only ends at a blank line
+        return "\n\n" + "#" * level + " " + inner + "\n\n"
+
+    body = re.sub(r"<h([1-4])[^>]*>(.*?)</h\1>", heading, body, flags=re.S)
+    body = re.sub(r'<div class="toc">.*?</div>\s*</div>', "\x00TOC\x00", body, flags=re.S)
+    body = body.replace("\x00TOC\x00", "\n\n**Contents**\n\n" + "\n".join(toc) + "\n\n")
+    note = ("<!-- Generated by doc/ets/build_ets_doc.py - do not edit by hand; "
+            "edit the generator and build again. -->\n")
+    return note + re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
+
+
+def _browser():
+    for name in ("msedge", "chrome", "google-chrome", "chromium"):
+        if shutil.which(name):
+            return shutil.which(name)
+    for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--no-pdf", action="store_true", help="skip printing the PDF")
+    args = parser.parse_args()
+    md, page = render("md"), render("html")
+    if ERRORS:
+        print("Stale code references (nothing written):", *sorted(set(ERRORS)), sep="\n  ")
+        sys.exit(1)
+    (DOC / "README.md").write_text(md, encoding="utf-8")
+    html_path = DOC / "ets_msr_documentation.html"
+    html_path.write_text(page, encoding="utf-8")
+    print(f"{N[0]} equations -> {DOC / 'README.md'}, {html_path}")
+    if args.no_pdf:
+        return
+    browser = _browser()
+    if browser is None:
+        print("no Edge/Chrome found: print the HTML to PDF by hand")
+        return
+    pdf = DOC / "ets_msr_documentation.pdf"
+    subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-pdf-header-footer",
+                    f"--print-to-pdf={pdf}", html_path.as_uri()], timeout=180, check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"PDF: {pdf}" if pdf.exists() else "PDF not written (is the file open in a viewer?)")
+
+
+if __name__ == "__main__":
+    main()

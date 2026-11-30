@@ -296,6 +296,20 @@ def add_unsustainable_potentials(df, input_eurostat):
     # Phase out unsustainable biomass potentials linearly from 2020 to 2035 while phasing in sustainable potentials
     share_unsus = get(params.get("share_unsustainable_use_retained"), investment_year)
 
+    # biogas from each country's latest use (up to the planning horizon)
+    # instead of the common reference year; same retained share
+    if params.get("unsustainable_biogas_latest_use"):
+        biogas = pd.read_csv(input_eurostat).query(
+            "siec == 'R5300' and nrg_bal == 'PPRD' and value > 0 "
+            "and year <= @investment_year"
+        )
+        biogas = biogas[biogas.year == biogas.groupby("country").year.transform("max")]
+        biogas = biogas.set_index("country").value.rename(
+            {v: k for k, v in idees_rename.items()}
+        )
+        df_unsustainable["R5300"] = biogas.reindex(df_unsustainable.index).fillna(0)
+        logger.info("Unsustainable biogas from the latest Eurostat use per country")
+
     df_wo_ch = df.drop(df.filter(regex=r"CH\d*", axis=0).index)
 
     # Calculate unsustainable solid biomass

@@ -1,0 +1,91 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay on config/config.ets_eur28.yaml + config/config.ppm091.yaml: revised 2025
+# brownfield.
+# - Gas: the existing CCGT/OCGT capacity per country (power plant list after the
+#   25-year age rule) is matched to ENTSO-E installed capacity at the start of 2025;
+#   missing capacity is added as residual plants with 12.5 of 25 years remaining
+#   (mean age of an evenly aged fleet; in the periods 2025-2035), surplus
+#   capacity removed oldest first.
+# - Nuclear: policy fleet per reactor (legal phase-outs, licences, announced
+#   long-term operation, reactors under construction) instead of generators that
+#   never retire.
+# - Efficiencies: existing gas, coal, lignite and oil plants get the efficiency of
+#   the power plant list (gaps filled per fuel and vintage), not the new-plant
+#   value of the cost data.
+# - District heating, Eurostat 2024 (data/existing_capacities/district_heat_eurostat.csv):
+#   - demand: today's district heat share calibrated to the delivered heat to
+#     households and services; progress towards the potential from 2030 on
+#   - CHP: fossil CHPs of the power plant list supply district heat (power + heat);
+#     per country and fuel at most the CHP heat / 4000 h (biomass CHPs capped the
+#     same way; CH, GB: peak demand minus biomass CHP heat)
+#   - heat-only plants (gas, oil, coal, lignite, biomass boilers, heat pumps):
+#     heat-only production / 2500 h, half of their lifetime left
+#   - waste incineration (CHP, boilers) from the waste heat, constant over time
+# - Biogas: the forced (unsustainable) biogas is each country's latest Eurostat use
+#   (2024; GB 2019) x the retained share of the other unsustainable biomass
+#   (0.66 in 2025, 0.33 in 2030, 0 from 2035); sustainable biogas stays optional.
+#   Existing plants for today's use: biogas CHPs (power and sold district heat,
+#   efficiencies from Eurostat) for the input of power and CHP plants, existing
+#   biogas upgrading for the rest, input capacity = use / 7500 h, half of their
+#   20-year lifetime left. Industry's own biogas use is methane demand (met via
+#   the gas grid), not solid biomass demand.
+# - Solid-biomass power: Eurostat solid-biomass electricity (2024; GB 2019) minus
+#   the district-heating biomass CHPs (4000 h) as existing power-only plants
+#   (6000 h, efficiency 0.38).
+# - Existing SMR for the existing ammonia and methanol plants (their hydrogen input,
+#   min part load 0.3, retiring with the plants).
+# - Endogenous industry production: 2024 production per country (steel EUROFER,
+#   cement and ammonia via inventory process CO2, HVC and methanol PRODCOM EU27
+#   totals split by capacity) growing with the scenario's change since 2024.
+# Own run name, so resources/ppm091/ and its runs stay unchanged.
+
+run:
+  name: ppm091_bf25
+
+existing_capacities:
+  gas_calibration: data/existing_capacities/gas_entsoe_2025.csv
+  nuclear_fleet: data/existing_capacities/nuclear_fleet.csv
+  plant_efficiencies: true
+  existing_chp: true
+  district_heat_statistics: data/existing_capacities/district_heat_eurostat.csv
+  chp_full_load_hours: 4000
+  existing_heat_only: true
+  heat_only_full_load_hours: 2500
+  existing_biogas: true
+  biogas_full_load_hours: 7500
+  existing_smr: true
+  existing_biomass_power: true
+  biomass_power_full_load_hours: 6000
+  biomass_power_efficiency: 0.38
+  # wind and solar as observed: profiles scaled to the observed full-load hours
+  # (Eurostat / IRENA), base year dispatched with its mid-year fleet (half of
+  # the 2025 additions) and no endogenous wind and solar builds in the base year
+  renewable_flh_calibration: true
+  renewable_flh_calibration_years: 4
+  renewable_baseyear_additions_share: 0.5
+  baseyear_renewables_fixed: true
+  # nuclear availability of the latest observed year (Eurostat / IRENA) instead
+  # of the weather year's (2013)
+  nuclear_availability_calibration: true
+  nuclear_availability_years: 1
+
+biomass:
+  unsustainable_biogas_latest_use: true
+
+industry:
+  biogas_as_gas: true
+  production_calibration: data/industry/production_calibration.csv
+
+sector:
+  # aviation and shipping CO2 via emissions buses: EU ETS coverage (intra-EEA
+  # flights, maritime with phase-in) and zero-rating of biogenic oil
+  transport_emission_buses: true
+  district_heating:
+    statistics: data/existing_capacities/district_heat_eurostat.csv
+    existing_waste: true
+    # the calibrated share is today's (2024): no progress in the 2025 period
+    progress:
+      2025: 0.0

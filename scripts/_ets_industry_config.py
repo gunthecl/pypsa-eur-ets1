@@ -92,6 +92,12 @@ class EtsWindowConfig(BaseModel):
         description="Relative margin on the fixed capacities of "
         "fixed_first_horizon (e.g. 0.01 = +1 %).",
     )
+    fixed_first_horizon_threshold: float = Field(
+        0.5,
+        description="Capacities of fixed_first_horizon below this value (MW, "
+        "MWh or t/h) are fixed at zero: solver residuals that would otherwise "
+        "carry their minimum load into the fixed horizon.",
+    )
     grid_path_file: str | None = Field(
         None,
         description="Transmission path per corridor (scripts/build_grid_path.py): "

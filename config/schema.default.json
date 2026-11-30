@@ -447,6 +447,11 @@
           "description": "Share of unsustainable biomass use retained using primary production of Eurostat data as reference.",
           "type": "object"
         },
+        "unsustainable_biogas_latest_use": {
+          "default": false,
+          "description": "Unsustainable biogas from each country's latest Eurostat biogas production up to the planning horizon, instead of the common reference year of the other unsustainable biomass (2019 with GB, 2021 otherwise); share_unsustainable_use_retained applies as for the others.",
+          "type": "boolean"
+        },
         "share_sustainable_potential_available": {
           "additionalProperties": {
             "type": "number"
@@ -2582,6 +2587,11 @@
           "description": "Relative margin on the fixed capacities of fixed_first_horizon (e.g. 0.01 = +1 %).",
           "type": "number"
         },
+        "fixed_first_horizon_threshold": {
+          "default": 0.5,
+          "description": "Capacities of fixed_first_horizon below this value (MW, MWh or t/h) are fixed at zero: solver residuals that would otherwise carry their minimum load into the fixed horizon.",
+          "type": "number"
+        },
         "grid_path_file": {
           "anyOf": [
             {
@@ -2666,6 +2676,127 @@
             ]
           },
           "type": "array"
+        },
+        "gas_calibration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, gas_mw) of the gas capacity installed in the base year per country. Existing CCGT/OCGT are matched to it: a shortfall is added as residual plants with half the CCGT lifetime of the cost data remaining (mean age of an evenly aged fleet), a surplus is removed oldest first. Countries not in the file are left as they are."
+        },
+        "plant_efficiencies": {
+          "default": false,
+          "description": "Existing gas, coal, lignite and oil plants get the electric efficiency of the power plant list (capacity-weighted per group; missing or implausible values filled with the mean of the same fuel and build decade) instead of the cost data, which stays for new plants.",
+          "type": "boolean"
+        },
+        "existing_chp": {
+          "default": false,
+          "description": "Fossil CHPs of the power plant list (Set CHP: gas, coal, lignite, oil) supply district heat as urban central CHPs, per node at most the peak district-heat demand minus the existing biomass CHP heat; the rest of their capacity stays power-only.",
+          "type": "boolean"
+        },
+        "district_heat_statistics": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, item, fuel, year, twh) of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). With existing_chp, its CHP heat caps the district-heating CHPs per country and fuel (latest year / chp_full_load_hours), biomass CHPs included (countries without data: peak demand); its heat-only production by fuel becomes existing heat-only plants (latest year / heat_only_full_load_hours)."
+        },
+        "chp_full_load_hours": {
+          "default": 4000,
+          "description": "Full-load hours converting the CHP heat of district_heat_statistics into heat capacity.",
+          "type": "number"
+        },
+        "existing_heat_only": {
+          "default": false,
+          "description": "Add the existing heat-only plants of district heating (gas, oil, coal, lignite, biomass boilers, air heat pumps) from the heat-only production of district_heat_statistics.",
+          "type": "boolean"
+        },
+        "heat_only_full_load_hours": {
+          "default": 2500,
+          "description": "Full-load hours converting the heat-only production of district_heat_statistics into heat capacity.",
+          "type": "number"
+        },
+        "existing_biomass_power": {
+          "default": false,
+          "description": "Existing solid-biomass power-only plants (carrier 'solid biomass power', not extendable) for the Eurostat solid-biomass electricity (gross electricity of primary solid biofuels, latest year) minus the electricity of the existing district-heating biomass CHPs at chp_full_load_hours; incl. industrial autoproducer CHPs (process heat not modelled). No CO2 (biogenic).",
+          "type": "boolean"
+        },
+        "biomass_power_full_load_hours": {
+          "default": 6000,
+          "description": "Full-load hours converting that electricity into the electric capacity of the existing solid-biomass power plants.",
+          "type": "number"
+        },
+        "biomass_power_efficiency": {
+          "default": 0.38,
+          "description": "Electric efficiency of the existing solid-biomass power plants (Eurostat 2024: electricity / input of electricity-only plants, model countries).",
+          "type": "number"
+        },
+        "renewable_flh_calibration": {
+          "default": false,
+          "description": "Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-1.3, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
+          "type": "boolean"
+        },
+        "renewable_flh_calibration_years": {
+          "default": 4,
+          "description": "Number of most recent years with data averaged for the observed full-load hours (renewable_flh_calibration).",
+          "type": "integer"
+        },
+        "renewable_baseyear_additions_share": {
+          "default": 1.0,
+          "description": "Share of the wind and solar capacity added in the base year (IRENA) that is kept as existing; 0.5 dispatches the base year with its mid-year fleet, the rest is left to later horizons.",
+          "type": "number"
+        },
+        "nuclear_availability_calibration": {
+          "default": false,
+          "description": "Set the availability (p_max_pu) of all nuclear generators per country to the observed full-load hours / 8760: Eurostat gross nuclear production / average IRENA nuclear capacity of the year, mean of the last nuclear_availability_years years with data (capped at 0.95). Replaces the weather-year column of conventional.nuclear.p_max_pu.",
+          "type": "boolean"
+        },
+        "nuclear_availability_years": {
+          "default": 1,
+          "description": "Number of most recent years with data averaged for the nuclear availability (nuclear_availability_calibration).",
+          "type": "integer"
+        },
+        "baseyear_renewables_fixed": {
+          "default": false,
+          "description": "No endogenous wind and solar builds in the base year: the base year's extendable wind and solar generators are limited to their installed capacity (p_nom_max = p_nom_min).",
+          "type": "boolean"
+        },
+        "existing_smr": {
+          "default": false,
+          "description": "Existing steam methane reformers for the existing ammonia (Haber-Bosch) plants (the existing methanol plants are gas based, carrier 'gas to methanol'): per H2 bus, hydrogen capacity = their hydrogen input, minimum part load as the ammonia plants (sector.min_part_load_hb), built base year - lifetime / 2, retiring with the last plant they supply; scaled down with those plants in later horizons.",
+          "type": "boolean"
+        },
+        "existing_biogas": {
+          "default": false,
+          "description": "Existing biogas plants for the base-year unsustainable biogas, split per country by its use in the Eurostat energy balance: biogas CHPs (electricity and sold heat to urban central heat, efficiencies from the balance) for the input of power and CHP plants, existing biogas upgrading for the rest. Biogas heat of district_heat_statistics then no longer counts as biomass.",
+          "type": "boolean"
+        },
+        "biogas_full_load_hours": {
+          "default": 7500,
+          "description": "Full-load hours converting the base-year biogas use into the input capacity of the existing biogas plants.",
+          "type": "number"
+        },
+        "nuclear_fleet": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of nuclear reactors (country, name, capacity_mw, start_year, end_year: first and last full year of operation). Replaces the nuclear generators of add_electricity (no build year, unlimited lifetime) and the nuclear links of add_existing_baseyear by vintages active in the periods from start_year to end_year."
         },
         "threshold_capacity_industry": {
           "default": 0.001,
@@ -2876,6 +3007,23 @@
           "description": "Locate industrial sites without valid locations based on city and countries.",
           "type": "boolean"
         },
+        "production_calibration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns product, country, year, mt; country EU27 for the EU27 total) of the real production of the endogenous industry products (steel, cement, ammonia, hvc, methanol) in a base year (scripts/build_industry_production_calibration.py). Production per country = base-year value x the scenario's change since the base year; EU27 countries without a value share the rest of the EU27 total by capacity, others produce at the average utilisation. Without it, the scenario's EU27 total is split by capacity."
+        },
+        "biogas_as_gas": {
+          "default": false,
+          "description": "Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
+          "type": "boolean"
+        },
         "reference_year": {
           "default": 2023,
           "description": "The year used as the baseline for industrial energy demand and production. Data extracted from `JRC-IDEES 2015 <https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001>`_.",
@@ -2886,6 +3034,28 @@
           "default": 0.013,
           "description": "The emissions from oil fuel processing (e.g. oil in petrochemical refinieries). The default value of 0.013 tCO2/MWh is based on DE statistics for 2019; the EU value is very similar.",
           "type": "number"
+        },
+        "gas_upstream_emissions": {
+          "default": 0.0,
+          "description": "Emissions of fossil gas supply before use (combustion at oil and gas production installations, e.g. Norwegian offshore platforms), tCO2 per MWh of fossil gas supplied: the gas supply then passes a 'gas upstream' link from a 'gas primary' bus, as oil passes 'oil refining'. 0 switches it off.",
+          "type": "number"
+        },
+        "additional_process_emissions": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, category, year, mt) of process CO2 emissions that the industry sector ratios do not cover (lime; carbide, titanium dioxide, soda ash; ferroalloys; from the national inventories, scripts/retrieve_eurostat_process_emissions.py). Each category gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector."
+        },
+        "additional_process_emissions_year": {
+          "default": 2024,
+          "description": "Inventory year of additional_process_emissions used for the base year.",
+          "type": "integer"
         }
       }
     },
@@ -4402,6 +4572,18 @@
           "description": "Allow imports of fossil fuels.",
           "type": "boolean"
         },
+        "monthly_fuel_prices": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of monthly fuel prices (columns carrier, year, month, eur_per_mwh), e.g. data/costs/fuel_prices_monthly.csv. If set, the fuel supply generators of each listed carrier get the price of the snapshot's month in the matching investment year; other years keep the annual price."
+        },
         "district_heating": {
           "description": "Configuration for `sector.district_heating` settings.",
           "properties": {
@@ -4431,6 +4613,23 @@
               "default": 0.15,
               "description": "Share increase in district heat demand in urban central due to heat losses.",
               "type": "number"
+            },
+            "statistics": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "CSV of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). If set, today's district heat share of each country is calibrated to its delivered district heat to households and services (latest year) before the progress towards the potential; countries without data keep their share."
+            },
+            "existing_waste": {
+              "default": false,
+              "description": "Add the waste incineration of district heating (CHP and heat-only) from the waste heat of `statistics`, constant over the horizons.",
+              "type": "boolean"
             },
             "supply_temperature_approximation": {
               "additionalProperties": true,
@@ -4860,6 +5059,11 @@
         "dac": {
           "default": true,
           "description": "Add option for Direct Air Capture (DAC).",
+          "type": "boolean"
+        },
+        "transport_emission_buses": {
+          "default": false,
+          "description": "Route the CO2 of aviation and shipping oil through an emissions bus per location with a vent link ('aviation emissions', 'shipping emissions'), so the EU ETS can count its coverage share (ETS_TRANSPORT_COVERAGE), and zero-rate biogenic oil there ('bio kerosene for aviation', 'bio shipping oil', mass balance).",
           "type": "boolean"
         },
         "co2_vent": {
@@ -6727,6 +6931,23 @@
           "default": 0.15,
           "description": "Share increase in district heat demand in urban central due to heat losses.",
           "type": "number"
+        },
+        "statistics": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). If set, today's district heat share of each country is calibrated to its delivered district heat to households and services (latest year) before the progress towards the potential; countries without data keep their share."
+        },
+        "existing_waste": {
+          "default": false,
+          "description": "Add the waste incineration of district heating (CHP and heat-only) from the waste heat of `statistics`, constant over the horizons.",
+          "type": "boolean"
         },
         "supply_temperature_approximation": {
           "additionalProperties": true,
@@ -11047,6 +11268,11 @@
           "description": "Share of unsustainable biomass use retained using primary production of Eurostat data as reference.",
           "type": "object"
         },
+        "unsustainable_biogas_latest_use": {
+          "default": false,
+          "description": "Unsustainable biogas from each country's latest Eurostat biogas production up to the planning horizon, instead of the common reference year of the other unsustainable biomass (2019 with GB, 2021 otherwise); share_unsustainable_use_retained applies as for the others.",
+          "type": "boolean"
+        },
         "share_sustainable_potential_available": {
           "additionalProperties": {
             "type": "number"
@@ -11161,6 +11387,127 @@
           },
           "type": "array"
         },
+        "gas_calibration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, gas_mw) of the gas capacity installed in the base year per country. Existing CCGT/OCGT are matched to it: a shortfall is added as residual plants with half the CCGT lifetime of the cost data remaining (mean age of an evenly aged fleet), a surplus is removed oldest first. Countries not in the file are left as they are."
+        },
+        "plant_efficiencies": {
+          "default": false,
+          "description": "Existing gas, coal, lignite and oil plants get the electric efficiency of the power plant list (capacity-weighted per group; missing or implausible values filled with the mean of the same fuel and build decade) instead of the cost data, which stays for new plants.",
+          "type": "boolean"
+        },
+        "existing_chp": {
+          "default": false,
+          "description": "Fossil CHPs of the power plant list (Set CHP: gas, coal, lignite, oil) supply district heat as urban central CHPs, per node at most the peak district-heat demand minus the existing biomass CHP heat; the rest of their capacity stays power-only.",
+          "type": "boolean"
+        },
+        "district_heat_statistics": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, item, fuel, year, twh) of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). With existing_chp, its CHP heat caps the district-heating CHPs per country and fuel (latest year / chp_full_load_hours), biomass CHPs included (countries without data: peak demand); its heat-only production by fuel becomes existing heat-only plants (latest year / heat_only_full_load_hours)."
+        },
+        "chp_full_load_hours": {
+          "default": 4000,
+          "description": "Full-load hours converting the CHP heat of district_heat_statistics into heat capacity.",
+          "type": "number"
+        },
+        "existing_heat_only": {
+          "default": false,
+          "description": "Add the existing heat-only plants of district heating (gas, oil, coal, lignite, biomass boilers, air heat pumps) from the heat-only production of district_heat_statistics.",
+          "type": "boolean"
+        },
+        "heat_only_full_load_hours": {
+          "default": 2500,
+          "description": "Full-load hours converting the heat-only production of district_heat_statistics into heat capacity.",
+          "type": "number"
+        },
+        "existing_biomass_power": {
+          "default": false,
+          "description": "Existing solid-biomass power-only plants (carrier 'solid biomass power', not extendable) for the Eurostat solid-biomass electricity (gross electricity of primary solid biofuels, latest year) minus the electricity of the existing district-heating biomass CHPs at chp_full_load_hours; incl. industrial autoproducer CHPs (process heat not modelled). No CO2 (biogenic).",
+          "type": "boolean"
+        },
+        "biomass_power_full_load_hours": {
+          "default": 6000,
+          "description": "Full-load hours converting that electricity into the electric capacity of the existing solid-biomass power plants.",
+          "type": "number"
+        },
+        "biomass_power_efficiency": {
+          "default": 0.38,
+          "description": "Electric efficiency of the existing solid-biomass power plants (Eurostat 2024: electricity / input of electricity-only plants, model countries).",
+          "type": "number"
+        },
+        "renewable_flh_calibration": {
+          "default": false,
+          "description": "Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-1.3, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
+          "type": "boolean"
+        },
+        "renewable_flh_calibration_years": {
+          "default": 4,
+          "description": "Number of most recent years with data averaged for the observed full-load hours (renewable_flh_calibration).",
+          "type": "integer"
+        },
+        "renewable_baseyear_additions_share": {
+          "default": 1.0,
+          "description": "Share of the wind and solar capacity added in the base year (IRENA) that is kept as existing; 0.5 dispatches the base year with its mid-year fleet, the rest is left to later horizons.",
+          "type": "number"
+        },
+        "nuclear_availability_calibration": {
+          "default": false,
+          "description": "Set the availability (p_max_pu) of all nuclear generators per country to the observed full-load hours / 8760: Eurostat gross nuclear production / average IRENA nuclear capacity of the year, mean of the last nuclear_availability_years years with data (capped at 0.95). Replaces the weather-year column of conventional.nuclear.p_max_pu.",
+          "type": "boolean"
+        },
+        "nuclear_availability_years": {
+          "default": 1,
+          "description": "Number of most recent years with data averaged for the nuclear availability (nuclear_availability_calibration).",
+          "type": "integer"
+        },
+        "baseyear_renewables_fixed": {
+          "default": false,
+          "description": "No endogenous wind and solar builds in the base year: the base year's extendable wind and solar generators are limited to their installed capacity (p_nom_max = p_nom_min).",
+          "type": "boolean"
+        },
+        "existing_smr": {
+          "default": false,
+          "description": "Existing steam methane reformers for the existing ammonia (Haber-Bosch) plants (the existing methanol plants are gas based, carrier 'gas to methanol'): per H2 bus, hydrogen capacity = their hydrogen input, minimum part load as the ammonia plants (sector.min_part_load_hb), built base year - lifetime / 2, retiring with the last plant they supply; scaled down with those plants in later horizons.",
+          "type": "boolean"
+        },
+        "existing_biogas": {
+          "default": false,
+          "description": "Existing biogas plants for the base-year unsustainable biogas, split per country by its use in the Eurostat energy balance: biogas CHPs (electricity and sold heat to urban central heat, efficiencies from the balance) for the input of power and CHP plants, existing biogas upgrading for the rest. Biogas heat of district_heat_statistics then no longer counts as biomass.",
+          "type": "boolean"
+        },
+        "biogas_full_load_hours": {
+          "default": 7500,
+          "description": "Full-load hours converting the base-year biogas use into the input capacity of the existing biogas plants.",
+          "type": "number"
+        },
+        "nuclear_fleet": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of nuclear reactors (country, name, capacity_mw, start_year, end_year: first and last full year of operation). Replaces the nuclear generators of add_electricity (no build year, unlimited lifetime) and the nuclear links of add_existing_baseyear by vintages active in the periods from start_year to end_year."
+        },
         "threshold_capacity_industry": {
           "default": 0.001,
           "description": "Industry plants with a smaller optimised capacity are dropped from the brownfield network.",
@@ -11216,6 +11563,18 @@
           "description": "Allow imports of fossil fuels.",
           "type": "boolean"
         },
+        "monthly_fuel_prices": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of monthly fuel prices (columns carrier, year, month, eur_per_mwh), e.g. data/costs/fuel_prices_monthly.csv. If set, the fuel supply generators of each listed carrier get the price of the snapshot's month in the matching investment year; other years keep the annual price."
+        },
         "district_heating": {
           "description": "Configuration for `sector.district_heating` settings.",
           "properties": {
@@ -11245,6 +11604,23 @@
               "default": 0.15,
               "description": "Share increase in district heat demand in urban central due to heat losses.",
               "type": "number"
+            },
+            "statistics": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "CSV of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). If set, today's district heat share of each country is calibrated to its delivered district heat to households and services (latest year) before the progress towards the potential; countries without data keep their share."
+            },
+            "existing_waste": {
+              "default": false,
+              "description": "Add the waste incineration of district heating (CHP and heat-only) from the waste heat of `statistics`, constant over the horizons.",
+              "type": "boolean"
             },
             "supply_temperature_approximation": {
               "additionalProperties": true,
@@ -11674,6 +12050,11 @@
         "dac": {
           "default": true,
           "description": "Add option for Direct Air Capture (DAC).",
+          "type": "boolean"
+        },
+        "transport_emission_buses": {
+          "default": false,
+          "description": "Route the CO2 of aviation and shipping oil through an emissions bus per location with a vent link ('aviation emissions', 'shipping emissions'), so the EU ETS can count its coverage share (ETS_TRANSPORT_COVERAGE), and zero-rate biogenic oil there ('bio kerosene for aviation', 'bio shipping oil', mass balance).",
           "type": "boolean"
         },
         "co2_vent": {
@@ -12488,6 +12869,23 @@
           "description": "Locate industrial sites without valid locations based on city and countries.",
           "type": "boolean"
         },
+        "production_calibration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns product, country, year, mt; country EU27 for the EU27 total) of the real production of the endogenous industry products (steel, cement, ammonia, hvc, methanol) in a base year (scripts/build_industry_production_calibration.py). Production per country = base-year value x the scenario's change since the base year; EU27 countries without a value share the rest of the EU27 total by capacity, others produce at the average utilisation. Without it, the scenario's EU27 total is split by capacity."
+        },
+        "biogas_as_gas": {
+          "default": false,
+          "description": "Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
+          "type": "boolean"
+        },
         "reference_year": {
           "default": 2023,
           "description": "The year used as the baseline for industrial energy demand and production. Data extracted from `JRC-IDEES 2015 <https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001>`_.",
@@ -12498,6 +12896,28 @@
           "default": 0.013,
           "description": "The emissions from oil fuel processing (e.g. oil in petrochemical refinieries). The default value of 0.013 tCO2/MWh is based on DE statistics for 2019; the EU value is very similar.",
           "type": "number"
+        },
+        "gas_upstream_emissions": {
+          "default": 0.0,
+          "description": "Emissions of fossil gas supply before use (combustion at oil and gas production installations, e.g. Norwegian offshore platforms), tCO2 per MWh of fossil gas supplied: the gas supply then passes a 'gas upstream' link from a 'gas primary' bus, as oil passes 'oil refining'. 0 switches it off.",
+          "type": "number"
+        },
+        "additional_process_emissions": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV (columns country, category, year, mt) of process CO2 emissions that the industry sector ratios do not cover (lime; carbide, titanium dioxide, soda ash; ferroalloys; from the national inventories, scripts/retrieve_eurostat_process_emissions.py). Each category gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector."
+        },
+        "additional_process_emissions_year": {
+          "default": 2024,
+          "description": "Inventory year of additional_process_emissions used for the base year.",
+          "type": "integer"
         }
       }
     },
@@ -14764,6 +15184,11 @@
         "fixed_first_horizon_margin": {
           "default": 0.0,
           "description": "Relative margin on the fixed capacities of fixed_first_horizon (e.g. 0.01 = +1 %).",
+          "type": "number"
+        },
+        "fixed_first_horizon_threshold": {
+          "default": 0.5,
+          "description": "Capacities of fixed_first_horizon below this value (MW, MWh or t/h) are fixed at zero: solver residuals that would otherwise carry their minimum load into the fixed horizon.",
           "type": "number"
         },
         "grid_path_file": {

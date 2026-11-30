@@ -4,10 +4,9 @@
 """
 Pure, PyPSA-independent simulation of the EU ETS Market Stability Reserve (MSR).
 
-The implementation of the MSR, and its coupling to the energy system model in
-the rolling-window and perfect-foresight drivers, is based on the approach of
-the LIMES model (Potsdam Institute for Climate Impact Research), with the
-parameters updated to current EU ETS law:
+The MSR is simulated year by year outside the optimisation and coupled to it in
+the rolling-window and perfect-foresight drivers. Parameters follow current EU
+ETS law:
 
   - Upper threshold: 833 MtCO2 (bank size, i.e. TNAC at end of previous year)
   - "Special regime" upper threshold: 1096 MtCO2 (introduced 2024, Fit-for-55 revision)
@@ -15,7 +14,8 @@ parameters updated to current EU ETS law:
   - Intake rate: 24% of TNAC, extended through 2030 by the Fit-for-55 revision;
     the rate drops to 12% only after 2030
   - Minimum intake threshold: 200 MtCO2 until 2030, 100 after (no intake below it)
-  - Outtake rate: 100 MtCO2
+  - Outtake rate: 100 MtCO2, released like the intake over 12 months from
+    1 September (Art. 1(6) and (8)): R_y/3 + 2 R_{y-1}/3 in calendar year y
   - Invalidation (cancellation): starts in 2023. In 2023, allowances held in the
     MSR above the volume AUCTIONED in 2022 are invalidated. From 2024 onward,
     the threshold is FIXED at 400 MtCO2 (not tied to any auction volume).
@@ -44,6 +44,7 @@ Data:
     scripts/run_rolling_msr.py's module docstring for how the two relate.
 """
 
+import os
 from dataclasses import dataclass
 
 UPPER_THRESHOLD_MT = 833.0
@@ -74,8 +75,8 @@ INVALIDATION_START_YEAR = 2023
 INVALIDATION_THRESHOLD_FROM_2024_MT = 400.0
 # Real volume of allowances AUCTIONED in 2022 (not "preliminary auction") - the
 # 2023-specific invalidation threshold. NOT YET SOURCED from a published figure;
-# supply it before simulating 2023 itself. Irrelevant to this pathway's actual
-# simulated years (2026-2050), which only ever hit the fixed-400 branch below.
+# supply it before simulating 2023 itself. The simulated years (2026 on) only
+# use the fixed 400 Mt threshold.
 AUCTIONED_MT_2022 = None
 
 # Real published TNAC figures (European Commission, Climate Action), MtCO2,
@@ -98,21 +99,6 @@ PUBLISHED_INTAKE_DECISION_MT = {
 }
 
 DEFAULT_INITIAL_MSR_STOCK_MT = 400.0  # real figure, end of 2025
-
-# Real, official verified emissions for EU ETS stationary installations
-# (activity codes 20-45 & 99, i.e. excluding aviation code 10 and maritime
-# code 50), MtCO2/yr, all countries. Source: EEA EU ETS data viewer
-# (Historical Emissions dashboard, "2. Verified emissions" series, gap-filled
-# for installations not yet reporting):
-# https://www.eea.europa.eu/en/analysis/maps-and-charts/emissions-trading-viewer-1-dashboards
-# Note this is the closest available real-world analog to this model's
-# ETS_CO2_PORTS scope (power + industry), not an exact match - EEA's
-# "stationary installations" also covers some industrial subsectors (glass,
-# ceramics, pulp/paper, chemicals, etc.) not individually represented here.
-VERIFIED_EMISSIONS_2024_MT = 1033.512
-# Used to seed the 2025->2030 linear interpolation
-# since 2025 itself is never independently solved.
-VERIFIED_EMISSIONS_2025_MT = 1011.352
 
 # --- Real EU ETS cap trajectory (Linear Reduction Factor), MtCO2 ---
 # This is the FIXED, exogenous cap - NOT the iterated supply guess fed into PyPSA
@@ -149,6 +135,31 @@ def eu_ets_cap_mt(year: int) -> float:
         cap -= EU_ETS_ONEOFF_REBASING_MT.get(y, 0.0)
         cap = max(cap, 0.0)
     return cap
+
+
+# --- EU aviation cap (allowances issued for aviation), MtCO2 ---
+# Separate from the cap above (stationary installations and maritime), but in
+# the same pool: the TNAC counts aviation allowances and verified aviation
+# emissions from 2024 on (MSR Decision Art. 1(4a), C/2026/2957). 2025:
+# 26.233302 M issued, reduced by 1.330226 M a year (COM(2025) 735: 2024-2026);
+# from 2028 the reduction is scaled by 4.4/4.3 like the stationary linear
+# reduction factor (assumption: the Directive's aviation LRF follows Art. 9),
+# floored at 0 (around 2044). The 20 M SAF allowances 2024-2030 are inside it.
+EU_AVIATION_CAP_BASE_YEAR = 2025
+EU_AVIATION_CAP_BASE_MT = 26.233302
+EU_AVIATION_ANNUAL_REDUCTION_MT = 1.330226
+
+
+def eu_aviation_cap_mt(year: int) -> float:
+    """EU ETS aviation allowances issued in `year` (MtCO2), from 2024."""
+    if year < EU_AVIATION_CAP_BASE_YEAR - 1:
+        raise ValueError(f"eu_aviation_cap_mt only covers year >= {EU_AVIATION_CAP_BASE_YEAR - 1}")
+    cap = EU_AVIATION_CAP_BASE_MT
+    if year < EU_AVIATION_CAP_BASE_YEAR:
+        return cap + EU_AVIATION_ANNUAL_REDUCTION_MT
+    for y in range(EU_AVIATION_CAP_BASE_YEAR + 1, year + 1):
+        cap -= EU_AVIATION_ANNUAL_REDUCTION_MT * (1.0 if y <= 2027 else 4.4 / 4.3)
+    return max(cap, 0.0)
 
 
 def intake_rate_for_year(year: int) -> float:
@@ -209,11 +220,11 @@ class MsrState:
     year: int
     tnac_mt: float
     msr_stock_mt: float
-    prelim_auction_mt: (
-        float  # this year's prelim auction, needed for next year's cancellation check
-    )
+    prelim_auction_mt: float  # this year's preliminary auction volume (not read by step)
     # intake volume decided in May of this year (2/3 of it is withheld next year)
     decision_mt: float = 0.0
+    # release volume decided in May of this year (2/3 of it is released next year)
+    release_decision_mt: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -229,7 +240,6 @@ class MsrStepResult:
 
 def step(
     prev_state: MsrState,
-    prev_prev_tnac_mt: float | None = None,
     cap_mt: float | None = None,
     emissions_mt: float | None = None,
     free_allocation_share: float | None = None,
@@ -247,9 +257,6 @@ def step(
     ----------
     prev_state : MsrState
         State at the end of year y-1 (TNAC, MSR stock, intake decided in y-1).
-    prev_prev_tnac_mt : float, optional
-        Ignored (kept so older callers still run); the previous decision is
-        carried in prev_state.decision_mt instead.
     cap_mt : float
         This year's EU ETS cap (MtCO2).
     emissions_mt : float
@@ -276,11 +283,19 @@ def step(
     decision_mt = intake_decision_mt(year, tnac_prev)
     intake_mt = min(decision_mt / 3 + 2 * prev_state.decision_mt / 3, prelim_auction_mt)
 
-    # --- Outtake: also at TNAC = 0, as long as the reserve holds allowances ---
+    # --- Outtake: decided in May from the TNAC at the end of y-1 (also at
+    # TNAC = 0), 100 Mt or what the reserve still holds after the release
+    # still running from the last decision; released, like the intake, over
+    # 12 months from 1 September (Decision 2015/1814 Art. 1(6), (8)): 1/3 of
+    # this year's decision (Sept-Dec) + 2/3 of last year's (Jan-Aug) ---
+    pending_mt = 2 * prev_state.release_decision_mt / 3
     if tnac_prev < LOWER_THRESHOLD_MT:
-        outtake_mt = min(prev_state.msr_stock_mt, OUTTAKE_RATE_MT)
+        release_decision_mt = min(
+            OUTTAKE_RATE_MT, max(prev_state.msr_stock_mt - pending_mt, 0.0)
+        )
     else:
-        outtake_mt = 0.0
+        release_decision_mt = 0.0
+    outtake_mt = min(release_decision_mt / 3 + pending_mt, prev_state.msr_stock_mt)
 
     # --- Invalidation / cancellation (see module docstring: starts 2023,
     # threshold fixed at 400Mt from 2024 on) ---
@@ -299,6 +314,11 @@ def step(
     else:
         cancellation_mt = 0.0
 
+    # --- No MSR (ETS_NO_MSR=1): supply = the legislated cap, the reserve is
+    # frozen (no intake, release or cancellation) ---
+    if os.environ.get("ETS_NO_MSR") == "1":
+        intake_mt = outtake_mt = cancellation_mt = release_decision_mt = 0.0
+
     # --- MSR stock (no extra intake term - not modeled here) ---
     msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt
 
@@ -316,6 +336,7 @@ def step(
         msr_stock_mt=msr_stock_mt,
         prelim_auction_mt=prelim_auction_mt,
         decision_mt=decision_mt,
+        release_decision_mt=release_decision_mt,
     )
     return MsrStepResult(
         year=year,
@@ -377,50 +398,6 @@ def interpolate_period_emissions(
     return annual
 
 
-def simulate(
-    initial_state: MsrState,
-    initial_prev_tnac_mt: float | None,
-    annual_caps_mt: dict[int, float],
-    annual_emissions_mt: dict[int, float],
-    free_allocation_share: float | None = None,
-) -> list[MsrStepResult]:
-    """
-    Run the MSR simulation forward over a sorted sequence of years.
-
-    Parameters
-    ----------
-    initial_state : MsrState
-        State at the end of the year BEFORE the first simulated year.
-    initial_prev_tnac_mt : float, optional
-        Ignored (kept for older callers); the previous intake decision is
-        carried in initial_state.decision_mt.
-    annual_caps_mt, annual_emissions_mt : dict[int, float]
-        This pathway's assumed annual cap/emissions for each year to simulate,
-        keyed by calendar year. Must cover the same set of years.
-
-    Returns
-    -------
-    List of MsrStepResult, one per simulated year, in chronological order.
-    """
-    years = sorted(annual_caps_mt.keys())
-    assert years == sorted(annual_emissions_mt.keys()), (
-        "caps and emissions must cover the same years"
-    )
-
-    results = []
-    state = initial_state
-    for year in years:
-        result = step(
-            prev_state=state,
-            cap_mt=annual_caps_mt[year],
-            emissions_mt=annual_emissions_mt[year],
-            free_allocation_share=free_allocation_share,
-        )
-        results.append(result)
-        state = result.state
-    return results
-
-
 def seed_state_from_published_tnac(
     year: int, msr_stock_mt: float = DEFAULT_INITIAL_MSR_STOCK_MT
 ) -> MsrState:
@@ -437,6 +414,8 @@ def seed_state_from_published_tnac(
         year=year,
         tnac_mt=PUBLISHED_TNAC_MT[year],
         msr_stock_mt=msr_stock_mt,
-        prelim_auction_mt=0.0,  # unknown for a bare seed year; only affects year+2's cancellation check
+        prelim_auction_mt=0.0,  # unknown for a bare seed year (not read by step)
         decision_mt=PUBLISHED_INTAKE_DECISION_MT[year],
+        # no release decided in the seed years (TNAC above 400 Mt)
+        release_decision_mt=0.0,
     )

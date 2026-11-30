@@ -1,0 +1,27 @@
+# Installed capacity of fossil gas (ENTSO-E Transparency Platform, A68/B04) at the start of 2025, MW. Retrieved 2026-11-16 by scripts/retrieve_entsoe_gas_capacity.py. No data: CH, GB, SE
+country,gas_mw
+AT,4225.0
+BE,8033.3
+BG,730.0
+CZ,1240.0
+DE,36613.6
+DK,1633.2
+EE,13.5
+ES,29943.3
+FI,1741.7
+FR,12787.7
+GR,6030.0
+HR,798.0
+HU,2975.0
+IE,4265.0
+IT,45549.0
+LT,1503.0
+LU,68.0
+LV,1112.0
+NL,18412.0
+NO,478.2
+PL,5341.1
+PT,4432.7
+RO,2179.0
+SI,764.4
+SK,1187.0

@@ -557,6 +557,7 @@ biomass:
     2040: 0
     2045: 0
     2050: 0
+  unsustainable_biogas_latest_use: false
   share_sustainable_potential_available:
     2020: 0
     2025: 0
@@ -667,6 +668,26 @@ existing_capacities:
     countries:
     - IT
     year: 2025
+  gas_calibration:
+  plant_efficiencies: false
+  existing_chp: false
+  district_heat_statistics:
+  chp_full_load_hours: 4000
+  existing_heat_only: false
+  heat_only_full_load_hours: 2500
+  existing_biomass_power: false
+  biomass_power_full_load_hours: 6000
+  biomass_power_efficiency: 0.38
+  renewable_flh_calibration: false
+  renewable_flh_calibration_years: 4
+  renewable_baseyear_additions_share: 1.0
+  nuclear_availability_calibration: false
+  nuclear_availability_years: 1
+  baseyear_renewables_fixed: false
+  existing_smr: false
+  existing_biogas: false
+  biogas_full_load_hours: 7500
+  nuclear_fleet:
   threshold_capacity_industry: 0.001
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#sector_cf
@@ -680,6 +701,7 @@ sector:
   aviation: true
   agriculture: true
   fossil_fuels: true
+  monthly_fuel_prices:
   district_heating:
     potential: 0.6
     progress:
@@ -691,6 +713,8 @@ sector:
       2045: 0.75
       2050: 1.0
     district_heating_loss: 0.15
+    statistics:
+    existing_waste: false
     supply_temperature_approximation:
       max_forward_temperature_baseyear:
         FR: 110
@@ -848,6 +872,39 @@ sector:
     2050: 0
   shipping_methanol_efficiency: 0.46
   shipping_oil_efficiency: 0.4
+  shipping_endogenous:
+    enable: false
+    fuels: [methanol, LNG, ammonia]
+    annual_distance_km: 180000
+    LNG_capex_premium: 0.25
+    # methane slip per LNG engine type, share of the LNG burnt (FuelEU
+    # Maritime Annex II defaults, also used for the EU ETS from 2026)
+    LNG_engine_slip:
+      otto_medium_speed: 0.031
+      otto_slow_speed: 0.017
+      diesel_slow_speed: 0.002
+      lbsi: 0.026
+      steam_turbine: 0.0001
+    # engine mix of new and of existing LNG ships: published shares of the
+    # LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %,
+    # rescaled to 100 %); see deviations_from_pypsa_eur.md
+    LNG_engine_mix_new:
+      otto_medium_speed: 0.5625
+      otto_slow_speed: 0.260417
+      diesel_slow_speed: 0.15625
+      lbsi: 0.020833
+    LNG_engine_mix_existing:
+      otto_medium_speed: 0.5625
+      otto_slow_speed: 0.260417
+      diesel_slow_speed: 0.15625
+      lbsi: 0.020833
+    methane_gwp100: 28
+    lifetime: 25
+    newbuild_share_per_year: 0.04
+    period_years: 5
+    existing_shares:
+      LNG: 0.08
+    existing_build_year: 2020
   aviation_demand_factor: 1.0
   HVC_demand_factor: 1.0
   time_dep_hp_cop: true
@@ -887,6 +944,7 @@ sector:
   methanation: true
   coal_cc: false
   dac: true
+  transport_emission_buses: false
   co2_vent: false
   heat_vent:
     urban central: true
@@ -1146,8 +1204,13 @@ industry:
   MWh_CH4_per_tMeOH: 10.25
   MWh_MeOH_per_tMeOH: 5.528
   hotmaps_locate_missing: false
+  production_calibration:
+  biogas_as_gas: false
   reference_year: 2023
   oil_refining_emissions: 0.013
+  gas_upstream_emissions: 0
+  additional_process_emissions:
+  additional_process_emissions_year: 2024
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#costs_cf
 costs:
@@ -1587,4 +1650,5 @@ ets_window:
   brownfield_network:
   fixed_first_horizon:
   fixed_first_horizon_margin: 0.0
+  fixed_first_horizon_threshold: 0.5
   grid_path_file:

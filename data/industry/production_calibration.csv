@@ -1,0 +1,80 @@
+# Industry production 2024, Mt/yr, for industry.production_calibration. Built 2026-11-19 by scripts/build_industry_production_calibration.py (EUROFER ESIF 2025; national inventories CRF 2A1/2B1 via Eurostat env_air_gge, GB via DESNZ; PRODCOM DS-059359 EU27 totals)
+product,country,year,mt,source
+steel,AT,2024,7.13,EUROFER ESIF 2025
+steel,BE,2024,7.135,EUROFER ESIF 2025
+steel,BG,2024,0.45,EUROFER ESIF 2025
+steel,HR,2024,0.153,EUROFER ESIF 2025
+steel,CZ,2024,2.548,EUROFER ESIF 2025
+steel,FI,2024,3.664,EUROFER ESIF 2025
+steel,FR,2024,10.753,EUROFER ESIF 2025
+steel,DE,2024,37.234,EUROFER ESIF 2025
+steel,GR,2024,1.336,EUROFER ESIF 2025
+steel,HU,2024,0.232,EUROFER ESIF 2025
+steel,IT,2024,20.007,EUROFER ESIF 2025
+steel,LU,2024,1.825,EUROFER ESIF 2025
+steel,NL,2024,6.395,EUROFER ESIF 2025
+steel,PL,2024,7.113,EUROFER ESIF 2025
+steel,RO,2024,1.364,EUROFER ESIF 2025
+steel,SK,2024,3.866,EUROFER ESIF 2025
+steel,SI,2024,0.598,EUROFER ESIF 2025
+steel,ES,2024,11.832,EUROFER ESIF 2025
+steel,SE,2024,4.002,EUROFER ESIF 2025
+steel,EU27,2024,129.586,EUROFER ESIF 2025
+cement,AT,2024,3.6653,inventory CRF 2A1 / 0.525 / 0.74
+cement,BE,2024,5.412,inventory CRF 2A1 / 0.525 / 0.74
+cement,BG,2024,2.7967,inventory CRF 2A1 / 0.525 / 0.74
+cement,CH,2024,3.7139,inventory CRF 2A1 / 0.525 / 0.74
+cement,CZ,2024,3.7322,inventory CRF 2A1 / 0.525 / 0.74
+cement,DE,2024,25.3049,inventory CRF 2A1 / 0.525 / 0.74
+cement,DK,2024,2.2385,inventory CRF 2A1 / 0.525 / 0.74
+cement,EE,2024,0.0,inventory CRF 2A1 / 0.525 / 0.74
+cement,ES,2024,18.796,inventory CRF 2A1 / 0.525 / 0.74
+cement,FI,2024,0.8487,inventory CRF 2A1 / 0.525 / 0.74
+cement,FR,2024,13.65,inventory CRF 2A1 / 0.525 / 0.74
+cement,GB,2024,8.9283,inventory CRF 2A1 / 0.525 / 0.74
+cement,GR,2024,7.1919,inventory CRF 2A1 / 0.525 / 0.74
+cement,HR,2024,2.56,inventory CRF 2A1 / 0.525 / 0.74
+cement,HU,2024,1.3985,inventory CRF 2A1 / 0.525 / 0.74
+cement,IE,2024,4.0134,inventory CRF 2A1 / 0.525 / 0.74
+cement,IT,2024,17.406,inventory CRF 2A1 / 0.525 / 0.74
+cement,LT,2024,1.482,inventory CRF 2A1 / 0.525 / 0.74
+cement,LU,2024,0.3588,inventory CRF 2A1 / 0.525 / 0.74
+cement,LV,2024,1.0975,inventory CRF 2A1 / 0.525 / 0.74
+cement,NL,2024,0.0,inventory CRF 2A1 / 0.525 / 0.74
+cement,NO,2024,1.4433,inventory CRF 2A1 / 0.525 / 0.74
+cement,PL,2024,16.782,inventory CRF 2A1 / 0.525 / 0.74
+cement,PT,2024,5.8311,inventory CRF 2A1 / 0.525 / 0.74
+cement,RO,2024,10.0929,inventory CRF 2A1 / 0.525 / 0.74
+cement,SE,2024,3.2396,inventory CRF 2A1 / 0.525 / 0.74
+cement,SI,2024,1.1903,inventory CRF 2A1 / 0.525 / 0.74
+cement,SK,2024,3.2689,inventory CRF 2A1 / 0.525 / 0.74
+ammonia,AT,2024,0.2216,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,BE,2024,0.7244,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,BG,2024,0.3372,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,CZ,2024,0.3096,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,DE,2024,2.3469,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,DK,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,EE,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,ES,2024,0.208,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,FI,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,FR,2024,0.824,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,GB,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,GR,2024,0.1972,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,HR,2024,0.0921,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,HU,2024,0.5362,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,IE,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,IT,2024,0.2804,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,LT,2024,0.7821,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,LU,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,LV,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,NL,2024,1.7673,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,NO,2024,0.4732,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,PL,2024,2.2597,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,PT,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,RO,2024,0.1655,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,SE,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,SI,2024,0.0,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,SK,2024,0.4713,PRODCOM EU27 total split by inventory CRF 2B1
+ammonia,EU27,2024,11.5236,PRODCOM DS-059359 20151075
+hvc,EU27,2024,31.75,"PRODCOM DS-059359 ethylene, propylene, butadiene, aromatics"
+methanol,EU27,2024,1.2,PRODCOM DS-059359 20142210

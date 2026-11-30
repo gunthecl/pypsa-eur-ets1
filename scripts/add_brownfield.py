@@ -16,14 +16,15 @@ from scripts._helpers import (
     get_snapshots,
 )
 from scripts.add_electricity import flatten
-from scripts.add_existing_baseyear import add_build_year_to_new_assets
+from scripts.add_existing_baseyear import (
+    INDUSTRY_PRODUCT_LOADS,
+    add_build_year_to_new_assets,
+    limit_existing_smr,
+    limit_fixed_industry_to_min_load,
+)
 
 logger = logging.getLogger(__name__)
 
-# fixed steel capacity scaled down to demand (reduce_capacities); the EAF
-# plants are carrier "EAF" (before: "DRI-EAF", which matched no carrier, so
-# only BF-BOF was scaled)
-STEEL_CARRIERS = ["BF-BOF", "EAF"]
 idx = pd.IndexSlice
 
 
@@ -402,57 +403,21 @@ def update_dynamic_ptes_capacity(
 
 
 def reduce_capacities(n, year):
-    load_dict = {
-        "Haber-Bosch": ["NH3"],
-        "methanolisation": ["shipping methanol", "industry methanol"],
-        "naphtha steam cracker": ["HVC"],
-        "cement plant": ["cement"],
-    }
-    for carrier in load_dict.keys():
-        load = n.loads[n.loads.carrier.isin(load_dict[carrier])].p_set.sum()
-        plants = n.links[
-            (n.links.carrier == carrier) & ~(n.links.p_nom_extendable)
-        ].index
-        # multiply with efficiency
-        installed_cap = (
-            n.links.loc[plants].p_nom.mul(n.links.loc[plants].efficiency).sum()
-        )
-        if installed_cap > load:
-            logger.info(
-                f"Scaling down {carrier} capacity in {year} by factor {installed_cap / load} to avoid numerical issues due to low {carrier} demand."
-            )
-            cap_decrease = installed_cap / load * 1.1
-            n.links.loc[plants, "p_nom"] /= cap_decrease
-
-    # special case steel — EU-wide scale-down if total fixed capacity exceeds total demand
-    steel_load = n.loads[n.loads.carrier == "steel"].p_set.sum()
-    plants = n.links[
-        (n.links.carrier.isin(STEEL_CARRIERS)) & ~(n.links.p_nom_extendable)
-    ].index
-    installed_cap = n.links.loc[plants].p_nom.mul(n.links.loc[plants].efficiency).sum()
-    if installed_cap > steel_load:
-        logger.info(
-            f"Scaling down BOF and EAF capacity by factor {installed_cap / steel_load} to avoid numerical issues due to low steel demand."
-        )
-        cap_decrease = installed_cap / steel_load * 1.1
-        n.links.loc[plants, "p_nom"] /= cap_decrease
-
-    # Per-region: zero out fixed steel capacity where the regional bus has zero demand.
-    # The EU-wide check above misses regions where one country has zero demand but
-    # positive min-part-load (e.g. a tiny BF-BOF carried over from the previous horizon),
-    # which makes the regional bus balance infeasible.
-    steel_loads_by_bus = (
-        n.loads[n.loads.carrier == "steel"].groupby("bus")["p_set"].sum()
+    """
+    Fixed industry plants carried over from earlier horizons: scaled down only
+    where their minimum part load would exceed this horizon's demand
+    (limit_fixed_industry_to_min_load, per product bus; a bus without demand
+    loses its plants with a minimum part load); the existing SMR follows the
+    ammonia plants it supplies (limit_existing_smr).
+    """
+    plants = n.links.index[
+        n.links.carrier.isin([*INDUSTRY_PRODUCT_LOADS, "SMR"])
+        & ~n.links.p_nom_extendable
+    ]
+    limit_fixed_industry_to_min_load(
+        n, plants, n.get_switchable_as_dense("Load", "p_set").min(), year
     )
-    for plant in plants:
-        steel_bus = n.links.loc[plant, "bus1"]
-        regional_demand = steel_loads_by_bus.get(steel_bus, 0.0)
-        if regional_demand <= 0.0:
-            logger.info(
-                f"Zeroing fixed steel capacity '{plant}' at {steel_bus}: "
-                f"regional demand is zero, min-part-load would make bus balance infeasible."
-            )
-            n.links.loc[plant, "p_nom"] = 0.0
+    limit_existing_smr(n, plants, year)
 
 
 def adjust_renewable_capacity_limits(

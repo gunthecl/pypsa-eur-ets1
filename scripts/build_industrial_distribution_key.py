@@ -198,6 +198,11 @@ def prepare_chemicals_database(regions):
     df = pd.read_excel(
         f"{snakemake.input.chemicals_ecm}", sheet_name="Database", index_col=0, header=0
     )
+    # one row per production unit: the index (id_site) repeats for sites with
+    # several units (e.g. three crackers in Terneuzen), so it gets a unique row
+    # number; the database writes UK and EL for GB and GR
+    df = df.reset_index()
+    df["Country"] = df["Country"].replace({"UK": "GB", "EL": "GR"})
     df = df[df["Country"].isin(countries)]
     df = df[
         df["Product"] != "Steel, primary"

@@ -1,0 +1,125 @@
+# Nuclear reactors of the model countries in operation in 2026 or under construction,
+# with policy retirement (existing_capacities.nuclear_fleet, scripts/add_existing_baseyear.py).
+# start_year / end_year: first and last full year of operation; a reactor runs in the
+# periods p with start_year <= p <= end_year (build year = start year rounded up to a
+# multiple of 5). Reactors closed before 2026 are not listed (BE: Doel 1-3, Tihange 1-2;
+# DE: all). capacity_mw: net, powerplantmatching 0.8.1 where listed. Lifetimes: legal
+# phase-out or licence end where decided; announced long-term operation otherwise;
+# 60 years by default. Status of the decisions: as of 2025.
+country,name,capacity_mw,start_year,end_year,status,basis
+BE,Doel 4,1090,1985,2035,operating,10-year extension to 2035 (Belgian government / ENGIE agreement 2023)
+BE,Tihange 3,1089,1985,2035,operating,10-year extension to 2035 (Belgian government / ENGIE agreement 2023)
+BG,Kozloduy 5,1040,1988,2047,operating,60 years (licence renewals planned)
+BG,Kozloduy 6,1040,1993,2052,operating,60 years (licence renewals planned)
+CH,Beznau 1,380,1969,2033,operating,Axpo decision (2024): operation until 2033
+CH,Beznau 2,380,1971,2032,operating,Axpo decision (2024): operation until 2032
+CH,Goesgen,1060,1979,2038,operating,60 years (no fixed licence term)
+CH,Leibstadt,1275,1984,2043,operating,60 years (no fixed licence term)
+CZ,Dukovany 1,500,1985,2044,operating,60 years (CEZ long-term operation plan)
+CZ,Dukovany 2,500,1986,2045,operating,60 years (CEZ long-term operation plan)
+CZ,Dukovany 3,500,1986,2045,operating,60 years (CEZ long-term operation plan)
+CZ,Dukovany 4,500,1987,2046,operating,60 years (CEZ long-term operation plan)
+CZ,Temelin 1,1082,2002,2061,operating,60 years
+CZ,Temelin 2,1082,2003,2062,operating,60 years
+ES,Almaraz 1,1049,1983,2027,operating,phase-out schedule 2019: closure Nov 2027
+ES,Almaraz 2,1044,1984,2028,operating,phase-out schedule 2019: closure Oct 2028
+ES,Asco 1,1033,1983,2030,operating,phase-out schedule 2019: closure 2030
+ES,Cofrentes,1102,1985,2030,operating,phase-out schedule 2019: closure 2030
+ES,Asco 2,1027,1985,2032,operating,phase-out schedule 2019: closure 2032
+ES,Vandellos 2,1087,1987,2035,operating,phase-out schedule 2019: closure 2035
+ES,Trillo 1,1066,1988,2035,operating,phase-out schedule 2019: closure 2035
+FI,Loviisa 1,531,1977,2050,operating,operating licence until end of 2050 (granted 2023)
+FI,Loviisa 2,531,1981,2050,operating,operating licence until end of 2050 (granted 2023)
+FI,Olkiluoto 1,920,1979,2038,operating,operating licence until end of 2038
+FI,Olkiluoto 2,920,1982,2038,operating,operating licence until end of 2038
+FI,Olkiluoto 3,1720,2023,2082,operating,60 years
+FR,Belleville 1,1363,1988,2047,operating,60 years (EDF long-term operation)
+FR,Belleville 2,1363,1989,2048,operating,60 years (EDF long-term operation)
+FR,Blayais 1,951,1981,2040,operating,60 years (EDF long-term operation)
+FR,Blayais 2,951,1983,2042,operating,60 years (EDF long-term operation)
+FR,Blayais 3,951,1983,2042,operating,60 years (EDF long-term operation)
+FR,Blayais 4,951,1983,2042,operating,60 years (EDF long-term operation)
+FR,Bugey 2,945,1979,2038,operating,60 years (EDF long-term operation)
+FR,Bugey 3,945,1979,2038,operating,60 years (EDF long-term operation)
+FR,Bugey 4,917,1979,2038,operating,60 years (EDF long-term operation)
+FR,Bugey 5,917,1980,2039,operating,60 years (EDF long-term operation)
+FR,Cattenom 1,1362,1987,2046,operating,60 years (EDF long-term operation)
+FR,Cattenom 2,1362,1988,2047,operating,60 years (EDF long-term operation)
+FR,Cattenom 3,1362,1991,2050,operating,60 years (EDF long-term operation)
+FR,Cattenom 4,1362,1992,2051,operating,60 years (EDF long-term operation)
+FR,Chinon B 1,954,1984,2043,operating,60 years (EDF long-term operation)
+FR,Chinon B 2,954,1984,2043,operating,60 years (EDF long-term operation)
+FR,Chinon B 3,954,1987,2046,operating,60 years (EDF long-term operation)
+FR,Chinon B 4,954,1988,2047,operating,60 years (EDF long-term operation)
+FR,Chooz B 1,1560,2000,2059,operating,60 years (EDF long-term operation)
+FR,Chooz B 2,1560,2000,2059,operating,60 years (EDF long-term operation)
+FR,Civaux 1,1561,2002,2061,operating,60 years (EDF long-term operation)
+FR,Civaux 2,1561,2002,2061,operating,60 years (EDF long-term operation)
+FR,Cruas 1,956,1984,2043,operating,60 years (EDF long-term operation)
+FR,Cruas 2,956,1985,2044,operating,60 years (EDF long-term operation)
+FR,Cruas 3,956,1984,2043,operating,60 years (EDF long-term operation)
+FR,Cruas 4,956,1985,2044,operating,60 years (EDF long-term operation)
+FR,Dampierre 1,937,1980,2039,operating,60 years (EDF long-term operation)
+FR,Dampierre 2,937,1981,2040,operating,60 years (EDF long-term operation)
+FR,Dampierre 3,937,1981,2040,operating,60 years (EDF long-term operation)
+FR,Dampierre 4,937,1981,2040,operating,60 years (EDF long-term operation)
+FR,Flamanville 1,1382,1986,2045,operating,60 years (EDF long-term operation)
+FR,Flamanville 2,1382,1987,2046,operating,60 years (EDF long-term operation)
+FR,Flamanville 3,1650,2024,2083,operating,60 years
+FR,Golfech 1,1363,1991,2050,operating,60 years (EDF long-term operation)
+FR,Golfech 2,1363,1994,2053,operating,60 years (EDF long-term operation)
+FR,Gravelines 1,951,1980,2039,operating,60 years (EDF long-term operation)
+FR,Gravelines 2,951,1980,2039,operating,60 years (EDF long-term operation)
+FR,Gravelines 3,951,1981,2040,operating,60 years (EDF long-term operation)
+FR,Gravelines 4,951,1981,2040,operating,60 years (EDF long-term operation)
+FR,Gravelines 5,951,1985,2044,operating,60 years (EDF long-term operation)
+FR,Gravelines 6,951,1985,2044,operating,60 years (EDF long-term operation)
+FR,Nogent 1,1363,1988,2047,operating,60 years (EDF long-term operation)
+FR,Nogent 2,1363,1989,2048,operating,60 years (EDF long-term operation)
+FR,Paluel 1,1382,1985,2044,operating,60 years (EDF long-term operation)
+FR,Paluel 2,1382,1985,2044,operating,60 years (EDF long-term operation)
+FR,Paluel 3,1382,1986,2045,operating,60 years (EDF long-term operation)
+FR,Paluel 4,1382,1986,2045,operating,60 years (EDF long-term operation)
+FR,Penly 1,1382,1990,2049,operating,60 years (EDF long-term operation)
+FR,Penly 2,1382,1992,2051,operating,60 years (EDF long-term operation)
+FR,Saint Laurent B 1,956,1983,2042,operating,60 years (EDF long-term operation)
+FR,Saint Laurent B 2,956,1983,2042,operating,60 years (EDF long-term operation)
+FR,St Alban 1,1381,1986,2045,operating,60 years (EDF long-term operation)
+FR,St Alban 2,1381,1987,2046,operating,60 years (EDF long-term operation)
+FR,Tricastin 1,955,1980,2039,operating,60 years (EDF long-term operation)
+FR,Tricastin 2,955,1980,2039,operating,60 years (EDF long-term operation)
+FR,Tricastin 3,955,1981,2040,operating,60 years (EDF long-term operation)
+FR,Tricastin 4,955,1981,2040,operating,60 years (EDF long-term operation)
+GB,Hartlepool 1,590,1984,2027,operating,EDF: generation until March 2028
+GB,Hartlepool 2,590,1985,2027,operating,EDF: generation until March 2028
+GB,Heysham 1-1,585,1984,2027,operating,EDF: generation until March 2028
+GB,Heysham 1-2,585,1985,2027,operating,EDF: generation until March 2028
+GB,Heysham 2-1,615,1989,2029,operating,EDF: generation until March 2030
+GB,Heysham 2-2,615,1989,2029,operating,EDF: generation until March 2030
+GB,Torness 1,595,1988,2029,operating,EDF: generation until March 2030
+GB,Torness 2,595,1989,2029,operating,EDF: generation until March 2030
+GB,Sizewell B,1198,1995,2034,operating,licence end 2035 (20-year extension sought; not decided)
+GB,Hinkley Point C 1,1630,2030,2089,under construction,EDF base case: unit 1 in 2030; 60 years
+GB,Hinkley Point C 2,1630,2031,2090,under construction,EDF base case: unit 2 one year after unit 1; 60 years
+HU,Paks 1,509,1983,2052,operating,70 years (lifetime extension approved by parliament 2022)
+HU,Paks 2,506,1984,2053,operating,70 years (lifetime extension approved by parliament 2022)
+HU,Paks 3,506,1986,2055,operating,70 years (lifetime extension approved by parliament 2022)
+HU,Paks 4,506,1987,2056,operating,70 years (lifetime extension approved by parliament 2022)
+HU,Paks II 5,1200,2032,2091,under construction,expected early 2030s; 60 years
+HU,Paks II 6,1200,2033,2092,under construction,expected early 2030s; 60 years
+NL,Borssele,515,1973,2033,operating,legal closure 2033 (extension planned; law not yet changed)
+RO,Cernavoda 1,706,1996,2055,operating,60 years incl. refurbishment 2027-2029 (outage not modelled)
+RO,Cernavoda 2,705,2007,2066,operating,60 years
+SE,Forsmark 1,1078,1980,2059,operating,80 years (Vattenfall long-term operation plan)
+SE,Forsmark 2,1160,1981,2060,operating,80 years (Vattenfall long-term operation plan)
+SE,Forsmark 3,1208,1985,2064,operating,80 years (Vattenfall long-term operation plan)
+SE,Ringhals 3,1117,1981,2060,operating,80 years (Vattenfall long-term operation plan)
+SE,Ringhals 4,1171,1983,2062,operating,80 years (Vattenfall long-term operation plan)
+SE,Oskarshamn 3,1450,1985,2044,operating,60 years (no decision on 80 years)
+SI,Krsko,727,1983,2043,operating,lifetime extension to 2043 (environmental approval 2023)
+SK,Bohunice 3,500,1985,2044,operating,60 years
+SK,Bohunice 4,500,1985,2044,operating,60 years
+SK,Mochovce 1,500,1998,2057,operating,60 years
+SK,Mochovce 2,500,2000,2059,operating,60 years
+SK,Mochovce 3,471,2023,2082,operating,60 years
+SK,Mochovce 4,471,2025,2085,under construction,commissioning 2025-26: counted from the 2025 period (2026-27); 60 years

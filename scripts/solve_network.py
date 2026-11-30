@@ -479,14 +479,18 @@ def fix_zero_cost_capacities(n: pypsa.Network, size: float = 1e7) -> None:
     huge values (~1e9 MW), which hurts conditioning. Fixing them removes the
     capacity variables altogether. Excluded are links whose capacity enters
     other constraints (charger/discharger ratios, reversed link pairs, CHP
-    ratios, pipeline retrofits, DC vintages) and anything with a minimum load,
-    which a large fixed capacity would turn into a huge must-run. ``size`` must
-    stay well above the largest flow these components ever carry: the EU gas
-    supply alone peaks at ~1.3e6 MW in the 730seg EU27 runs.
+    ratios, pipeline retrofits, DC vintages), anything with a minimum load,
+    which a large fixed capacity would turn into a huge must-run, and anything
+    with a finite p_nom_max, whose bound would be lost (e.g. the fleet renewal
+    limit of the alternative-fuel ships). ``size`` must stay well above the
+    largest flow these components ever carry: the EU gas supply alone peaks at ~1.3e6 MW in the 730seg EU27 runs.
     """
     gens = n.generators
     gens_i = gens.index[
-        gens.p_nom_extendable & (gens.capital_cost == 0) & (gens.p_min_pu <= 0)
+        gens.p_nom_extendable
+        & (gens.capital_cost == 0)
+        & (gens.p_min_pu <= 0)
+        & np.isinf(gens.p_nom_max)
     ]
     links = n.links
     reversed_ = links.get("reversed", pd.Series(False, index=links.index))
@@ -497,6 +501,7 @@ def fix_zero_cost_capacities(n: pypsa.Network, size: float = 1e7) -> None:
         links.p_nom_extendable
         & (links.capital_cost == 0)
         & (links.p_min_pu <= 0)
+        & np.isinf(links.p_nom_max)
         & ~coupled
     ]
     for c, idx in [("Generator", gens_i), ("Link", links_i)]:
@@ -1813,6 +1818,30 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             logger.info(
                 f"ETS removal credit (Mt, over the solved snapshots): {credits}"
             )
+        # e-fuels from DAC/biogenic CO2 zero-rated in the ETS
+        # (ETS_EFUEL_ZERO_RATING): also subtracted from the gross ETS emissions
+        zero_rated = {
+            c: float(n.model.solution[c]) / 1e6
+            for c in n.model.variables
+            if re.fullmatch(r"EtsEfuelZeroRating(-\d{4})?", c)
+        }
+        if zero_rated:
+            config["ets_efuel_zero_rating_mt"] = zero_rated
+            logger.info(
+                f"ETS e-fuel zero-rating (Mt, over the solved snapshots): {zero_rated}"
+            )
+        # fossil CO2 captured but not stored, charged at the source
+        # (ETS_FOSSIL_CCU_CHARGE): added to the gross ETS emissions
+        charged = {
+            c: float(n.model.solution[c]) / 1e6
+            for c in n.model.variables
+            if re.fullmatch(r"EtsFossilCcuCharge(-\d{4})?", c)
+        }
+        if charged:
+            config["ets_fossil_ccu_charge_mt"] = charged
+            logger.info(
+                f"ETS fossil CCU source charge (Mt, over the solved snapshots): {charged}"
+            )
 
     # Non-ETS cap (NonEtsCap-{period}, NON_ETS_CAP_MT in
     # data/custom_extra_functionality.py): EUR/t in the period's own year
@@ -1829,19 +1858,30 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             config["non_ets_price_eur_per_t_by_year"] = non_ets
             logger.info(f"Non-ETS cap shadow prices (EUR/t): {non_ets}")
 
-    # Cap outside the ETS countries (OutsideEtsCap-{period}, OUTSIDE_ETS_CAP_MT)
+    # Caps outside the EU ETS (OutsideEtsCap-[<country>-]<period>,
+    # OUTSIDE_ETS_CAP_MT) and the Effort Sharing cap (EsrCap-<period>,
+    # ESR_CAP_MT): EUR/t in the period's own year, keyed "[<country>-]<period>"
+    def cap_prices(prefix: str) -> dict[str, float]:
+        prices = {}
+        for c in n.model.constraints:
+            if not c.startswith(prefix + "-"):
+                continue
+            key = c.removeprefix(prefix + "-")
+            period = int(key.rsplit("-", 1)[-1])
+            weights = n.investment_period_weightings.objective
+            weight = float(weights[period]) if period in weights.index else 1.0
+            prices[key] = -float(n.model.dual[c].values) / weight
+        return prices
+
     if optimal and n.model is not None:
-        outside = {
-            c.removeprefix("OutsideEtsCap-"): -float(n.model.dual[c].values)
-            / n.investment_period_weightings.objective[
-                int(c.removeprefix("OutsideEtsCap-"))
-            ]
-            for c in n.model.constraints
-            if c.startswith("OutsideEtsCap-")
-        }
+        outside = cap_prices("OutsideEtsCap")
         if outside:
             config["outside_ets_price_eur_per_t_by_year"] = outside
             logger.info(f"Outside-ETS cap shadow prices (EUR/t): {outside}")
+        esr = cap_prices("EsrCap")
+        if esr:
+            config["esr_price_eur_per_t_by_year"] = esr
+            logger.info(f"Effort Sharing cap shadow prices (EUR/t): {esr}")
 
     # Banking with explicit bank variables (TnacBalance-{period}, see
     # data/custom_extra_functionality.py). One more allowance per year in
@@ -1867,7 +1907,7 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             config["ets_tnac_balance_dual_by_year"] = duals
             config["ets_tnac_price_eur_per_t_by_year"] = prices
             config["ets_bank_mt_by_year"] = {
-                p: float(n.model.solution[f"EtsBank-{p}"]) / 1e6 for p in prices
+                p: float(n.model.solution[f"TNAC_model-{p}"]) / 1e6 for p in prices
             }
             logger.info(f"Allowance prices with banking (EUR/t): {prices}")
             logger.info(f"Bank at end of period (Mt): {config['ets_bank_mt_by_year']}")

@@ -27,8 +27,13 @@ from scripts.add_electricity import (
     sanitize_carriers,
     sanitize_locations,
 )
+from scripts.add_existing_baseyear import apply_nuclear_fleet
 from scripts.add_existing_baseyear import main as add_existing_capacities
 from scripts.build_grid_path import scale_lines_to_existing
+from scripts.calibrate_renewables import (
+    calibrate_nuclear_availability,
+    calibrate_renewable_profiles,
+)
 from scripts.ets_workflow import fix_horizon_at_solution
 from scripts.prepare_network import (
     apply_co2_budget_constraints,
@@ -39,6 +44,7 @@ from scripts.prepare_network import main as prepare_network_for_solving
 from scripts.prepare_perfect_foresight import apply_phase_outs
 from scripts.prepare_perfect_foresight import main as prepare_perfect_foresight
 from scripts.prepare_sector_network import cluster_heat_buses
+from scripts.prepare_sector_network import add_existing_shipping_fleet
 from scripts.prepare_sector_network import (
     main as add_sector_components,
 )
@@ -46,6 +52,17 @@ from scripts.prepare_sector_network import (
 logger = logging.getLogger(__name__)
 
 SECTOR_RENEWABLE_CARRIERS = {"solar rooftop"}
+
+# wind and solar carriers (existing_capacities.baseyear_renewables_fixed)
+CALIBRATED_RENEWABLES = [
+    "solar",
+    "solar rooftop",
+    "solar-hsat",
+    "onwind",
+    "offwind-ac",
+    "offwind-dc",
+    "offwind-float",
+]
 
 
 if __name__ == "__main__":
@@ -102,11 +119,31 @@ if __name__ == "__main__":
     # of the existing capacities of the base year
     window_brownfield = inputs.get("window_brownfield") if is_first_horizon else None
 
-    if foresight != "overnight" and is_first_horizon and not window_brownfield:
+    existing_added = (
+        foresight != "overnight" and is_first_horizon and not window_brownfield
+    )
+    if existing_added:
         add_existing_capacities(n, inputs, params, costs)
+        if sector_mode:
+            # alternative-fuel ships in service (sector.shipping_endogenous)
+            add_existing_shipping_fleet(n, params.sector, current_horizon)
         if foresight == "myopic":
             adjust_renewable_capacity_limits(
                 n, str(current_horizon), renewable_carriers
+            )
+        if params.existing_capacities.get("baseyear_renewables_fixed"):
+            # the base year is history: wind and solar as installed (IRENA,
+            # incl. the base year's additions), no further endogenous builds
+            fixed = n.generators.index[
+                n.generators.carrier.isin(CALIBRATED_RENEWABLES)
+                & n.generators.p_nom_extendable
+            ]
+            n.generators.loc[fixed, "p_nom_max"] = n.generators.loc[
+                fixed, "p_nom_min"
+            ]
+            logger.info(
+                f"Base year {current_horizon}: {len(fixed)} wind and solar generators "
+                "limited to their installed capacity (no new builds)"
             )
     elif window_brownfield and sector_mode and params.sector["cluster_heat_buses"]:
         # add_sector_components leaves this to add_existing_capacities, skipped here
@@ -126,6 +163,7 @@ if __name__ == "__main__":
             pypsa.Network(inputs.fixed_first_horizon),
             current_horizon,
             config["ets_window"]["fixed_first_horizon_margin"],
+            config["ets_window"].get("fixed_first_horizon_threshold", 0.0),
         )
 
     if foresight == "myopic" and not is_first_horizon:
@@ -140,6 +178,41 @@ if __name__ == "__main__":
             params,
             current_horizon,
             renewable_carriers,
+        )
+
+    # nuclear policy fleet: after the brownfield, which carries over the
+    # vintages of previous horizons and windows
+    if inputs.get("nuclear_fleet"):
+        apply_nuclear_fleet(n, inputs.nuclear_fleet, current_horizon)
+
+    # nuclear availability of the latest observed years (absolute values: all
+    # nuclear generators, every horizon)
+    if params.existing_capacities.get("nuclear_availability_calibration"):
+        calibrate_nuclear_availability(
+            n,
+            inputs.eurostat_balances,
+            params.countries,
+            years=params.existing_capacities.get("nuclear_availability_years", 1),
+            fleet_file=inputs.get("nuclear_fleet"),
+        )
+
+    # wind and solar profiles scaled to observed full-load hours: the fleet
+    # added in this horizon (all generators where the existing fleet was just
+    # added; otherwise the new, extendable ones, as the brownfield copies keep
+    # the profiles they were calibrated with)
+    if params.existing_capacities.get("renewable_flh_calibration"):
+        if existing_added:
+            calibrated = n.generators.index
+        else:
+            calibrated = n.generators.index[n.generators.p_nom_extendable]
+        calibrate_renewable_profiles(
+            n,
+            inputs.eurostat_balances,
+            params.countries,
+            calibrated,
+            years=params.existing_capacities.get(
+                "renewable_flh_calibration_years", 4
+            ),
         )
 
     if foresight == "perfect":
