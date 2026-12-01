@@ -84,7 +84,6 @@ SUFFIX = "pfmsrc" + rolling.CREDIT_TAG + "_cov_crk_tg_li_rt_ns_av"
 # 2060, so both floored TNACs are 0 there whatever the late supply. No
 # inherited gap (one horizon) and no look-ahead swing (no committed period)
 GAP_TOL_MT = rolling.GAP_TOL_MT
-INTERPOLATION = "midpoint"  # --interpolation, see msr.INTERPOLATION_METHODS
 FIXED_POINT_TOL_MT = rolling.FIXED_POINT_TOL_MT
 MAX_ITERATIONS = rolling.MAX_ITERATIONS
 SUPPLY_RELAXATION = 1.0  # weight of the MSR supply in the updated guess (halved if the gap does not shrink)
@@ -195,7 +194,7 @@ class PerfectRun:
 
 
 def msr_response(
-    net_real: dict[int, float], horizons: list[int]
+    net_real: dict[int, float], horizons: list[int], method: str
 ) -> tuple[dict, dict, list, dict]:
     """
     Step the MSR through the periods' years (2026-2062); return TNAC at the
@@ -205,7 +204,7 @@ def msr_response(
     state = rolling.seed_state()  # with the UK bank when GB is linked
     # annual emissions interpolated within each period (period means kept)
     annual = msr.interpolate_period_emissions(
-        net_real, {p: period_years(p) for p in horizons}, method=INTERPOLATION
+        net_real, {p: period_years(p) for p in horizons}, method=method
     )
     tnac, supply, steps, unfloored = {}, {}, [], {}
     running = state.tnac_mt
@@ -347,7 +346,9 @@ def run(args) -> None:
         )
         res = pr.solve(loose, supply_real, bank_real, networks / f"iteration_{k:02d}.nc")
         net_real = {p: res["net_model_mt"][p] for p in horizons}
-        msr_tnac, msr_supply, _, msr_raw = msr_response(net_real, horizons)
+        msr_tnac, msr_supply, _, msr_raw = msr_response(
+            net_real, horizons, args.interpolation
+        )
         cum, model_tnac, gap = bank_real, {}, {}
         for p in horizons:
             cum += len(period_years(p)) * (supply_real[p] - net_real[p])
@@ -414,7 +415,7 @@ def run(args) -> None:
         print("[pfmsr] final solve with BarConvTol 1e-5", flush=True)
         res = pr.solve(tight, supply_real, bank_real, networks / "final.nc")
         net_real = {p: res["net_model_mt"][p] for p in horizons}
-        msr_tnac, _, steps, _ = msr_response(net_real, horizons)
+        msr_tnac, _, steps, _ = msr_response(net_real, horizons, args.interpolation)
         state["final"] = {
             "price_eur_per_t": {str(p): v for p, v in res["price_eur_per_t"].items()},
             "net_real": {str(p): v for p, v in net_real.items()},
@@ -489,9 +490,9 @@ def main() -> None:
     parser.add_argument(
         "--interpolation",
         choices=msr.INTERPOLATION_METHODS,
-        default="midpoint",
+        default=rolling.INTERPOLATION,
         help="annual emissions for the MSR from the period means, as in the rolling "
-        "driver (default 'midpoint', run suffix _im; 'line': the old method)",
+        "driver (default 'midpoint', run suffix _im; 'line': no suffix)",
     )
     parser.add_argument(
         "--skip-final", action="store_true", help="skip the final BarConvTol 1e-5 solve"
@@ -554,8 +555,6 @@ def main() -> None:
     args = parser.parse_args()
     if args.cores is None:
         args.cores = args.threads
-    global INTERPOLATION
-    INTERPOLATION = args.interpolation
     logging.basicConfig(level=logging.INFO, format="[pfmsr] %(message)s")
     if args.no_tunnel:
         run(args)

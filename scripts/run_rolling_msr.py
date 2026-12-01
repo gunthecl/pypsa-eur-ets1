@@ -341,9 +341,9 @@ MIN_RELAXATION = 0.25
 # taken on at EU airports); FuelEU Maritime (Regulation (EU) 2023/1805,
 # Art. 4(2)) GHG intensity reduction against 91.16 gCO2e/MJ, taken as the
 # non-fossil share of the covered shipping energy (100 % intra-EU, 50 %
-# extra-EU voyages = the maritime ETS coverage). Sources checked 2026-11-30:
-# EASA "Fit for 55 and ReFuelEU Aviation", European Parliament procedure
-# summary, European Commission FuelEU Maritime page (EUR-Lex not reachable).
+# extra-EU voyages = the maritime ETS coverage). Sources: EASA "Fit for 55
+# and ReFuelEU Aviation", European Parliament procedure summary, European
+# Commission FuelEU Maritime page.
 REFUELEU_SAF = {2025: 0.02, 2030: 0.06, 2035: 0.20, 2040: 0.34, 2045: 0.42, 2050: 0.70}
 REFUELEU_SYNTHETIC = {2030: 0.012, 2032: 0.02, 2035: 0.05, 2040: 0.10, 2045: 0.15, 2050: 0.35}
 FUELEU_GHG_CUT = {2025: 0.02, 2030: 0.06, 2035: 0.145, 2040: 0.31, 2045: 0.62, 2050: 0.80}
@@ -355,23 +355,28 @@ def _from_year(table: dict[int, float], year: int) -> float:
     return table[max(keys)] if keys else 0.0
 
 
+def _period_mean(table: dict[int, float], years: list[int]) -> float:
+    return sum(_from_year(table, y) for y in years) / len(years)
+
+
 def fuel_mandates(horizons: list[int]) -> dict[str, dict[str, float]]:
     """TRANSPORT_FUEL_MANDATES per period: mean of the annual shares over the
     period's calendar years."""
     out = {}
     for p in horizons:
         ys = period_years(p)
-        mean = lambda t: sum(_from_year(t, y) for y in ys) / len(ys)  # noqa: E731
         out[str(p)] = {
-            "saf": round(mean(REFUELEU_SAF), 5),
-            "synthetic": round(mean(REFUELEU_SYNTHETIC), 5),
-            "shipping": round(mean(FUELEU_GHG_CUT) * w.MARITIME_ETS_COVERAGE, 5),
+            "saf": round(_period_mean(REFUELEU_SAF, ys), 5),
+            "synthetic": round(_period_mean(REFUELEU_SYNTHETIC, ys), 5),
+            "shipping": round(
+                _period_mean(FUELEU_GHG_CUT, ys) * w.MARITIME_ETS_COVERAGE, 5
+            ),
         }
     return out
 
 
 # annual emissions from period means for the MSR (--interpolation, default
-# "midpoint", run suffix _im; "line" keeps the old run names), see
+# "midpoint", run suffix _im; "line": no suffix), see
 # msr.INTERPOLATION_METHODS
 INTERPOLATION = "midpoint"
 # band jump: in the 833-1096 Mt band the intake is TNAC - 833, so the TNAC at the
@@ -820,6 +825,7 @@ class RollingRun:
         ef += "_fc" if self.fossil_ccu_charge else ""
         # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
         self.uk_linked = bool(getattr(args, "uk_linked", False))
+        self.fuel_mandates = bool(getattr(args, "fuel_mandates", False))
         ef += "_ukl" if self.uk_linked else ""
         # _fs: refining and oil and gas production emissions in the model
         # (industry.oil_refining_emissions and gas_upstream_emissions), so the
@@ -844,7 +850,7 @@ class RollingRun:
         conv += "_im" if getattr(args, "interpolation", INTERPOLATION) == "midpoint" else ""
         # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
         # single-period seed has no mandate)
-        conv += "_fm" if getattr(args, "fuel_mandates", False) else ""
+        conv += "_fm" if self.fuel_mandates else ""
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
@@ -1368,11 +1374,11 @@ def parse_args():
     parser.add_argument(
         "--interpolation",
         choices=msr.INTERPOLATION_METHODS,
-        default="midpoint",
+        default=INTERPOLATION,
         help="annual emissions for the MSR from the period means: 'midpoint' (default: a "
         "line through the period midpoints, each period rescaled to its mean; run "
         "suffix _im) or 'line' (a straight line per period from the previous year; "
-        "the method of the runs before 2026-11-30, no suffix)",
+        "no suffix)",
     )
     parser.add_argument(
         "--grid-path",
@@ -1418,7 +1424,7 @@ def apply_policy_options(rr: RollingRun, args) -> None:
         rr.env["ETS_EFUEL_ZERO_RATING"] = "1"
     if rr.fossil_ccu_charge:
         rr.env["ETS_FOSSIL_CCU_CHARGE"] = "1"
-    if getattr(args, "fuel_mandates", False):
+    if rr.fuel_mandates:
         rr.env["TRANSPORT_FUEL_MANDATES"] = json.dumps(fuel_mandates(rr.horizons))
         print(f"[rolling-msr] fuel mandates {rr.env['TRANSPORT_FUEL_MANDATES']}", flush=True)
 

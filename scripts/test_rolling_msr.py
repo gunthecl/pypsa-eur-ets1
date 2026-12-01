@@ -303,4 +303,8 @@ def test_fuel_mandates_period_means():
     # 2050 period = 2048-2052: 42, 42, 70, 70, 70 %; shipping cut x coverage
     assert m["2050"]["saf"] == pytest.approx(0.588)
     assert m["2050"]["shipping"] == pytest.approx(0.728 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4)
-    assert m["2060"] == {"saf": 0.7, "synthetic": 0.35, "shipping": pytest.approx(0.8 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4)}
+    assert m["2060"] == {
+        "saf": 0.7,
+        "synthetic": 0.35,
+        "shipping": pytest.approx(0.8 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4),
+    }

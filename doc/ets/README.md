@@ -68,7 +68,7 @@
 
 **Symbols.** c̄<sub>c</sub>, K<sub>c,t</sub> – annualised investment cost and capacity of component c active in t (existing extendable capacity as a constant); o<sub>c,τ</sub>, p<sub>c,τ</sub> – marginal cost (fuel, variable O&M) and dispatch in snapshot τ; w<sub>τ</sub> – snapshot objective weighting (hours); W<sub>t</sub> – investment period objective weighting n.investment_period_weightings.objective; ρ – social discount rate (costs.social_discountrate); t<sub>0</sub> – first model year of the network.
 
-**Code:** <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L186">optimize.py:186</a> period weighting · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L311">optimize.py:311</a> investment × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L245">optimize.py:245</a> operation: w<sub>τ</sub> × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L253">optimize.py:253</a> marginal costs · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L426">optimize.py:426</a> objective = capex + opex · <a href="../../scripts/prepare_perfect_foresight.py#L241">prepare_perfect_foresight.py:241</a> PyPSA-Eur default W<sub>t</sub> · <a href="../../scripts/prepare_perfect_foresight.py#L180">prepare_perfect_foresight.py:180</a> discount sum · <a href="../../scripts/solve_network.py#L1530">solve_network.py:1530</a> PF_PERIOD_YEARS · <a href="../../scripts/solve_network.py#L1542">solve_network.py:1542</a> apply_period_years (our change) · <a href="../../scripts/solve_network.py#L1952">solve_network.py:1952</a> called before the solve
+**Code:** <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L186">optimize.py:186</a> period weighting · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L311">optimize.py:311</a> investment × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L245">optimize.py:245</a> operation: w<sub>τ</sub> × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L253">optimize.py:253</a> marginal costs · <a href="https://github.com/PyPSA/PyPSA/blob/v1.2.4/pypsa/optimization/optimize.py#L426">optimize.py:426</a> objective = capex + opex · <a href="../../scripts/prepare_perfect_foresight.py#L241">prepare_perfect_foresight.py:241</a> PyPSA-Eur default W<sub>t</sub> · <a href="../../scripts/prepare_perfect_foresight.py#L180">prepare_perfect_foresight.py:180</a> discount sum · <a href="../../scripts/solve_network.py#L1530">solve_network.py:1530</a> PF_PERIOD_YEARS · <a href="../../scripts/solve_network.py#L1542">solve_network.py:1542</a> apply_period_years (our change) · <a href="../../scripts/solve_network.py#L1994">solve_network.py:1994</a> called before the solve
 
 ### c. Scope of the EU ETS
 
@@ -112,7 +112,7 @@
 
 **Symbols.** EtsRate<sub>τ</sub> – emission rate; Link-p – link flow; ε – CO<sub>2</sub> per MWh at the atmosphere port; scope – scope share (A.2); t(τ) – model year of snapshot τ.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L323">custom_extra_functionality.py:323</a> _emission_rate_variable · <a href="../../scripts/run_rolling_msr.py#L890">run_rolling_msr.py:890</a> ETS_SPARSE_EMISSIONS
+**Code:** <a href="../../data/custom_extra_functionality.py#L323">custom_extra_functionality.py:323</a> _emission_rate_variable · <a href="../../scripts/run_rolling_msr.py#L896">run_rolling_msr.py:896</a> ETS_SPARSE_EMISSIONS
 
 #### (A.5) Gross ETS emissions
 
@@ -143,7 +143,7 @@
 
 **Symbols.** ETS_CREDIT_MAX_MT – credit cap (credit_max_real_mt); outside_ets_cap_mt, eu_ets_cap_mt – UK and EU ETS caps 2030; nyears – years of the snapshots.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L573">custom_extra_functionality.py:573</a> -max · <a href="../../scripts/run_rolling_msr.py#L395">run_rolling_msr.py:395</a> credit_max_real_mt · <a href="../../scripts/run_rolling_msr.py#L409">run_rolling_msr.py:409</a> credit_env
+**Code:** <a href="../../data/custom_extra_functionality.py#L573">custom_extra_functionality.py:573</a> -max · <a href="../../scripts/run_rolling_msr.py#L400">run_rolling_msr.py:400</a> credit_max_real_mt · <a href="../../scripts/run_rolling_msr.py#L414">run_rolling_msr.py:414</a> credit_env
 
 #### (A.8) Removal credit: permanence
 
@@ -218,7 +218,7 @@
 
 **Symbols.** deductions – what is subtracted from the gross ETS emissions; net_model_mt – net ETS emissions per year read by the drivers (Mt/yr); EUA – EU allowance.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L861">custom_extra_functionality.py:861</a> _ets_deductions · <a href="../../scripts/run_rolling_msr.py#L1183">run_rolling_msr.py:1183</a> net emissions read by the driver
+**Code:** <a href="../../data/custom_extra_functionality.py#L861">custom_extra_functionality.py:861</a> _ets_deductions · <a href="../../scripts/run_rolling_msr.py#L1189">run_rolling_msr.py:1189</a> net emissions read by the driver
 
 #### (A.15) Supply of allowances (EUA)
 
@@ -229,7 +229,7 @@
 
 **Symbols.** supply<sub>t</sub> – allowance supply per year (code: supply_by_year; supply_real in the drivers); pool_cap_mt – pool cap: model-year mean, or annual for t2 (A.22); |Y<sub>t</sub>| – number of years represented by t.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L1488">run_rolling_msr.py:1488</a> first guess (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L259">run_perfect_msr_2060.py:259</a> first guess (PF) · <a href="../../scripts/run_rolling_msr.py#L1138">run_rolling_msr.py:1138</a> passed to the LP (ETS_TNAC_WINDOW)
+**Code:** <a href="../../scripts/run_rolling_msr.py#L1494">run_rolling_msr.py:1494</a> first guess (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L258">run_perfect_msr_2060.py:258</a> first guess (PF) · <a href="../../scripts/run_rolling_msr.py#L1144">run_rolling_msr.py:1144</a> passed to the LP (ETS_TNAC_WINDOW)
 
 #### (A.16) Banking of allowances
 
@@ -240,7 +240,7 @@
 
 **Symbols.** TNAC<sup>model</sup> – bank of the model = its TNAC (LP variable TNAC_model); |Y<sub>t</sub>| – number of years represented by t; emissions, deductions – gross ETS emissions and deductions of the representative year (A.5, A.14); initial_tnac_mt – starting bank (Mt).
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1418">custom_extra_functionality.py:1418</a> TnacBalance-t · <a href="../../scripts/run_rolling_msr.py#L434">run_rolling_msr.py:434</a> Y<sub>t</sub> (period_years)
+**Code:** <a href="../../data/custom_extra_functionality.py#L1418">custom_extra_functionality.py:1418</a> TnacBalance-t · <a href="../../scripts/run_rolling_msr.py#L439">run_rolling_msr.py:439</a> Y<sub>t</sub> (period_years)
 
 #### (A.17) Allowance price
 
@@ -250,7 +250,7 @@
 
 **Symbols.** ets_tnac_price_eur_per_t_by_year – allowance price (EUR/t), stored in n.meta; dual – n.model.dual of TnacBalance-t; n_years – years of t; weightings.objective – n.investment_period_weightings.objective (Table A3).
 
-**Code:** <a href="../../scripts/solve_network.py#L1886">solve_network.py:1886</a> price recovery · <a href="../../scripts/run_rolling_msr.py#L1200">run_rolling_msr.py:1200</a> read by the driver
+**Code:** <a href="../../scripts/solve_network.py#L1886">solve_network.py:1886</a> price recovery · <a href="../../scripts/run_rolling_msr.py#L1206">run_rolling_msr.py:1206</a> read by the driver
 
 ### f. Other caps
 
@@ -263,7 +263,7 @@
 
 **Symbols.** ESR – Effort Sharing Regulation; L<sup>ESR-</sup> – links outside the ESR scope; ℓ(y) – ESR emissions relative to 2005; E<sup>ESR</sup><sub>2025</sub> – seed emissions in this scope; HVC – high-value chemicals.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1589">custom_extra_functionality.py:1589</a> EsrCap-t · <a href="../../data/custom_extra_functionality.py#L1049">custom_extra_functionality.py:1049</a> excluded rate · <a href="../../scripts/run_rolling_msr.py#L237">run_rolling_msr.py:237</a> esr_level · <a href="../../scripts/run_rolling_msr.py#L1065">run_rolling_msr.py:1065</a> non_ets_policy_env
+**Code:** <a href="../../data/custom_extra_functionality.py#L1589">custom_extra_functionality.py:1589</a> EsrCap-t · <a href="../../data/custom_extra_functionality.py#L1049">custom_extra_functionality.py:1049</a> excluded rate · <a href="../../scripts/run_rolling_msr.py#L237">run_rolling_msr.py:237</a> esr_level · <a href="../../scripts/run_rolling_msr.py#L1071">run_rolling_msr.py:1071</a> non_ets_policy_env
 
 #### (A.19) Cap of a carbon market outside the pool
 
@@ -274,7 +274,7 @@
 
 **Symbols.** c – country of the outside market; scope<sup>c</sup> – scope of c: own links fully, EU-level links with c's demand share, own transport coverage; OUTSIDE_ETS_CAP_MT – its cap.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1526">custom_extra_functionality.py:1526</a> OutsideEtsCap · <a href="../../data/custom_extra_functionality.py#L584">custom_extra_functionality.py:584</a> outside credit · <a href="../../scripts/run_rolling_msr.py#L1019">run_rolling_msr.py:1019</a> outside_ets_env
+**Code:** <a href="../../data/custom_extra_functionality.py#L1526">custom_extra_functionality.py:1526</a> OutsideEtsCap · <a href="../../data/custom_extra_functionality.py#L584">custom_extra_functionality.py:584</a> outside credit · <a href="../../scripts/run_rolling_msr.py#L1025">run_rolling_msr.py:1025</a> outside_ets_env
 
 #### (A.20) Seed cap of 2025
 
@@ -284,7 +284,7 @@
 
 **Symbols.** ETS_CAP_MT – seed cap; CO2Limit – PyPSA's economy-wide CO<sub>2</sub> constraint.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1331">custom_extra_functionality.py:1331</a> EtsCap · <a href="../../data/custom_extra_functionality.py#L1356">custom_extra_functionality.py:1356</a> NonEtsCap · <a href="../../scripts/run_rolling_msr.py#L957">run_rolling_msr.py:957</a> seed cap
+**Code:** <a href="../../data/custom_extra_functionality.py#L1331">custom_extra_functionality.py:1331</a> EtsCap · <a href="../../data/custom_extra_functionality.py#L1356">custom_extra_functionality.py:1356</a> NonEtsCap · <a href="../../scripts/run_rolling_msr.py#L963">run_rolling_msr.py:963</a> seed cap
 
 ### g.1 The Market Stability Reserve (MSR)
 
@@ -401,7 +401,7 @@
 
 **Symbols.** tnac_mt – TNAC; emissions_mt – allowance demand.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L331">msr_simulation.py:331</a> · <a href="../../scripts/msr_simulation.py#L464">msr_simulation.py:464</a> initial state · <a href="../../scripts/msr_simulation.py#L85">msr_simulation.py:85</a> published values · <a href="../../scripts/run_rolling_msr.py#L191">run_rolling_msr.py:191</a> seed_state (UK bank) · <a href="../../scripts/run_rolling_msr.py#L179">run_rolling_msr.py:179</a> UK_BANK_END_2025_MT
+**Code:** <a href="../../scripts/msr_simulation.py#L331">msr_simulation.py:331</a> · <a href="../../scripts/msr_simulation.py#L459">msr_simulation.py:459</a> initial state · <a href="../../scripts/msr_simulation.py#L85">msr_simulation.py:85</a> published values · <a href="../../scripts/run_rolling_msr.py#L191">run_rolling_msr.py:191</a> seed_state (UK bank) · <a href="../../scripts/run_rolling_msr.py#L179">run_rolling_msr.py:179</a> UK_BANK_END_2025_MT
 
 #### Translation between model years and calendar years
 
@@ -416,7 +416,7 @@
 
 **Symbols.** x<sub>t</sub> – midpoint of the calendar years of model year t (year; 2026.5 for 2025, 2030 for 2030); L – line through the midpoints (Mt/yr); c – last committed model year before the window (rolling; anchor in window_annual); net_real<sub>t</sub> – net_model_mt of the model year (Mt/yr); emissions_mt – annual demand passed to the MSR step (Mt/yr); previous – "line": last annual value before t (start_value; the last committed year in window_annual; Mt/yr); k – "line": position of the year in Y<sub>t</sub>; n – "line": number of years of t; slope – "line": annual change (Mt/yr per year).
 
-**Code:** <a href="../../scripts/msr_simulation.py#L425">msr_simulation.py:425</a> interpolate_midpoint · <a href="../../scripts/msr_simulation.py#L361">msr_simulation.py:361</a> interpolate_period_emissions ("line") · <a href="../../scripts/msr_simulation.py#L358">msr_simulation.py:358</a> INTERPOLATION_METHODS · <a href="../../scripts/run_rolling_msr.py#L455">run_rolling_msr.py:455</a> window_annual · <a href="../../scripts/run_rolling_msr.py#L376">run_rolling_msr.py:376</a> INTERPOLATION (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L87">run_perfect_msr_2060.py:87</a> INTERPOLATION (perfect foresight)
+**Code:** <a href="../../scripts/msr_simulation.py#L420">msr_simulation.py:420</a> interpolate_midpoint · <a href="../../scripts/msr_simulation.py#L356">msr_simulation.py:356</a> interpolate_period_emissions ("line") · <a href="../../scripts/msr_simulation.py#L353">msr_simulation.py:353</a> INTERPOLATION_METHODS · <a href="../../scripts/run_rolling_msr.py#L460">run_rolling_msr.py:460</a> window_annual · <a href="../../scripts/run_rolling_msr.py#L381">run_rolling_msr.py:381</a> INTERPOLATION (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L493">run_perfect_msr_2060.py:493</a> --interpolation (perfect foresight)
 
 #### (A.32) Supply and TNAC per model year
 
@@ -426,7 +426,7 @@
 
 **Symbols.** msr_supply – supply returned by the MSR; msr_tnac – translated MSR TNAC.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L697">run_rolling_msr.py:697</a> · <a href="../../cluster/run_perfect_msr_2060.py#L197">run_perfect_msr_2060.py:197</a> msr_response
+**Code:** <a href="../../scripts/run_rolling_msr.py#L702">run_rolling_msr.py:702</a> · <a href="../../cluster/run_perfect_msr_2060.py#L196">run_perfect_msr_2060.py:196</a> msr_response
 
 #### (A.33) Supply update
 
@@ -438,7 +438,7 @@
 
 **Symbols.** k – iteration; f<sub>t</sub> – step factor (secant_factor; perfect foresight: relaxation); r<sub>t</sub> – residual: MSR supply minus the supply guess; msr_supply<sub>t</sub> – supply issued by the MSR (A.32); q – ratio of successive steps.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L495">run_rolling_msr.py:495</a> secant_factor · <a href="../../scripts/run_rolling_msr.py#L782">run_rolling_msr.py:782</a> secant step · <a href="../../cluster/run_perfect_msr_2060.py#L392">run_perfect_msr_2060.py:392</a> perfect foresight
+**Code:** <a href="../../scripts/run_rolling_msr.py#L500">run_rolling_msr.py:500</a> secant_factor · <a href="../../scripts/run_rolling_msr.py#L787">run_rolling_msr.py:787</a> secant step · <a href="../../cluster/run_perfect_msr_2060.py#L393">run_perfect_msr_2060.py:393</a> perfect foresight
 
 #### (A.34) Convergence
 
@@ -453,7 +453,7 @@
 
 **Symbols.** model_raw, msr_raw – TNAC of the model and of the MSR without the floor at zero; gap – model minus MSR TNAC, less the inherited gap; inherited – gap handed on by an earlier window; fixed point – the MSR issues the supply the model was given; GtC – gigatonnes of carbon; P1, P2 – first and second model year of the window.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L713">run_rolling_msr.py:713</a> gap rule · <a href="../../scripts/run_rolling_msr.py#L293">run_rolling_msr.py:293</a> lookahead_swing · <a href="../../scripts/run_rolling_msr.py#L710">run_rolling_msr.py:710</a> fixed point · <a href="../../scripts/run_rolling_msr.py#L258">run_rolling_msr.py:258</a> tolerances · <a href="../../scripts/run_rolling_msr.py#L740">run_rolling_msr.py:740</a> limit cycle · <a href="../../cluster/run_perfect_msr_2060.py#L356">run_perfect_msr_2060.py:356</a> perfect foresight: gap · <a href="../../cluster/run_perfect_msr_2060.py#L385">run_perfect_msr_2060.py:385</a> perfect foresight: test
+**Code:** <a href="../../scripts/run_rolling_msr.py#L718">run_rolling_msr.py:718</a> gap rule · <a href="../../scripts/run_rolling_msr.py#L293">run_rolling_msr.py:293</a> lookahead_swing · <a href="../../scripts/run_rolling_msr.py#L715">run_rolling_msr.py:715</a> fixed point · <a href="../../scripts/run_rolling_msr.py#L258">run_rolling_msr.py:258</a> tolerances · <a href="../../scripts/run_rolling_msr.py#L745">run_rolling_msr.py:745</a> limit cycle · <a href="../../cluster/run_perfect_msr_2060.py#L357">run_perfect_msr_2060.py:357</a> perfect foresight: gap · <a href="../../cluster/run_perfect_msr_2060.py#L386">run_perfect_msr_2060.py:386</a> perfect foresight: test
 
 #### (A.35) Band jump (rolling only)
 
@@ -465,7 +465,7 @@
 
 **Symbols.** drift – same-sign changes of the P1 TNAC between successive iterations (Mt, raw, not scaled by the step factor); rate – the latest of them; q – ratio of successive changes; m – stretch factor of the last demand change; net, previous_net – net_real of this and the previous iteration; P1 – first model year of the window (y1).
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L554">run_rolling_msr.py:554</a> · <a href="../../scripts/run_rolling_msr.py#L571">run_rolling_msr.py:571</a> extend_to_target
+**Code:** <a href="../../scripts/run_rolling_msr.py#L559">run_rolling_msr.py:559</a> · <a href="../../scripts/run_rolling_msr.py#L576">run_rolling_msr.py:576</a> extend_to_target
 
 <div class="fig"><img src="figure_1.svg" width="100%" alt="Figure 1">
 <div class="tcap">Figure A1. Iterative coupling of the optimisation with the MSR simulation.</div></div>
@@ -483,7 +483,7 @@
 
 **Symbols.** P1 – first model year of the window; P1<sup>+</sup> – next window; K – installed capacities.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L1566">run_rolling_msr.py:1566</a> commit P1, hand the bank on · <a href="../../scripts/run_rolling_msr.py#L619">run_rolling_msr.py:619</a> iterate_window · <a href="../../scripts/run_rolling_msr.py#L1095">run_rolling_msr.py:1095</a> window_overlay (brownfield)
+**Code:** <a href="../../scripts/run_rolling_msr.py#L1572">run_rolling_msr.py:1572</a> commit P1, hand the bank on · <a href="../../scripts/run_rolling_msr.py#L624">run_rolling_msr.py:624</a> iterate_window · <a href="../../scripts/run_rolling_msr.py#L1101">run_rolling_msr.py:1101</a> window_overlay (brownfield)
 
 <div class="fig"><img src="figure_2.svg" width="100%" alt="Figure 2">
 <div class="tcap">Figure A2. Perfect and myopic foresight.</div></div>
@@ -504,7 +504,7 @@
 
 **Symbols.** share(t2) – legal share in calendar year t2 (–); saf – minimum share of sustainable aviation fuel (SAF) in aviation kerosene, ReFuelEU Aviation (REFUELEU_SAF; –); synthetic – minimum share of synthetic aviation fuel, part of the SAF share (REFUELEU_SYNTHETIC; –); cut – GHG intensity reduction of FuelEU Maritime (FUELEU_GHG_CUT; –); shipping<sub>t</sub> – required non-fossil share of all shipping energy of model year t (–); κ<sup>ship</sup> – maritime coverage share (MARITIME_ETS_COVERAGE; –); GHG – greenhouse gas.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L347">run_rolling_msr.py:347</a> REFUELEU_SAF · <a href="../../scripts/run_rolling_msr.py#L348">run_rolling_msr.py:348</a> REFUELEU_SYNTHETIC · <a href="../../scripts/run_rolling_msr.py#L349">run_rolling_msr.py:349</a> FUELEU_GHG_CUT · <a href="../../scripts/run_rolling_msr.py#L358">run_rolling_msr.py:358</a> fuel_mandates · <a href="../../scripts/run_rolling_msr.py#L1422">run_rolling_msr.py:1422</a> TRANSPORT_FUEL_MANDATES (apply_policy_options) · <a href="../../scripts/ets_workflow.py#L68">ets_workflow.py:68</a> MARITIME_ETS_COVERAGE
+**Code:** <a href="../../scripts/run_rolling_msr.py#L347">run_rolling_msr.py:347</a> REFUELEU_SAF · <a href="../../scripts/run_rolling_msr.py#L348">run_rolling_msr.py:348</a> REFUELEU_SYNTHETIC · <a href="../../scripts/run_rolling_msr.py#L349">run_rolling_msr.py:349</a> FUELEU_GHG_CUT · <a href="../../scripts/run_rolling_msr.py#L362">run_rolling_msr.py:362</a> fuel_mandates · <a href="../../scripts/run_rolling_msr.py#L1428">run_rolling_msr.py:1428</a> TRANSPORT_FUEL_MANDATES (apply_policy_options) · <a href="../../scripts/ets_workflow.py#L68">ets_workflow.py:68</a> MARITIME_ETS_COVERAGE
 
 <div class="tcap">Table A7. Mandate shares per model year (A.37), in %.</div>
 
@@ -531,7 +531,7 @@
 
 **Symbols.** oil<sub>t</sub>, LNG<sub>t</sub>, ammonia<sub>t</sub>, methanol<sub>t</sub> – fuel used by the links "shipping oil" (fossil, biogenic and synthetic), "shipping LNG", "shipping ammonia", "shipping methanol", weighted sum over T<sub>t</sub> (MWh); bio_ship<sub>t</sub> – biogenic oil moved to shipping by the zero-rating links "bio shipping oil" (MWh); FtClaimShipping<sub>t</sub> – Fischer-Tropsch fuel claimed for shipping, LP variable FtClaimShipping-t (MWh); FT<sub>t</sub> – Fischer-Tropsch fuel output (MWh); η<sub>l</sub> – efficiency of Fischer-Tropsch link l (MWh fuel/MWh input); LNG – liquefied natural gas.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1703">custom_extra_functionality.py:1703</a> ShippingMandate-t · <a href="../../data/custom_extra_functionality.py#L1691">custom_extra_functionality.py:1691</a> FtClaims-t · <a href="../../scripts/run_rolling_msr.py#L847">run_rolling_msr.py:847</a> run suffix _fm
+**Code:** <a href="../../data/custom_extra_functionality.py#L1703">custom_extra_functionality.py:1703</a> ShippingMandate-t · <a href="../../data/custom_extra_functionality.py#L1691">custom_extra_functionality.py:1691</a> FtClaims-t · <a href="../../scripts/run_rolling_msr.py#L853">run_rolling_msr.py:853</a> run suffix _fm
 
 ## B. Status in the current runs
 

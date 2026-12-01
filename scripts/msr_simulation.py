@@ -349,12 +349,7 @@ def step(
     )
 
 
-# Annual emissions from period means (interpolate_period_emissions):
-# "line": a straight line per period from the previous period's last annual
-#   value that keeps the period mean (zig-zags when the means fall fast);
-# "midpoint": a line through the period midpoints (value = period mean),
-#   each period then rescaled to its mean. Set by the drivers
-#   (--interpolation, run suffix _im).
+# methods of interpolate_period_emissions (drivers: --interpolation, run suffix _im)
 INTERPOLATION_METHODS = ("line", "midpoint")
 
 

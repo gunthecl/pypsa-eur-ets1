@@ -173,20 +173,19 @@ MID_YEARS = {
     2035: list(range(2033, 2038)),
     2040: list(range(2038, 2043)),
 }
+MID_MEANS = {2025: 1271.3, 2030: 713.8, 2035: 477.6, 2040: 135.4}
 
 
 def test_midpoint_keeps_period_means():
-    means = {2025: 1271.3, 2030: 713.8, 2035: 477.6, 2040: 135.4}
-    annual = msr.interpolate_period_emissions(means, MID_YEARS, method="midpoint")
+    annual = msr.interpolate_period_emissions(MID_MEANS, MID_YEARS, method="midpoint")
     for p, ys in MID_YEARS.items():
-        assert sum(annual[y] for y in ys) / len(ys) == pytest.approx(means[p])
+        assert sum(annual[y] for y in ys) / len(ys) == pytest.approx(MID_MEANS[p])
 
 
 def test_midpoint_no_zigzag_when_means_fall():
     # the "line" method rises within 2033-2037 for these means; "midpoint" falls
-    means = {2025: 1271.3, 2030: 713.8, 2035: 477.6, 2040: 135.4}
-    line = msr.interpolate_period_emissions(means, MID_YEARS, start_value=1271.3)
-    mid = msr.interpolate_period_emissions(means, MID_YEARS, method="midpoint")
+    line = msr.interpolate_period_emissions(MID_MEANS, MID_YEARS, start_value=1271.3)
+    mid = msr.interpolate_period_emissions(MID_MEANS, MID_YEARS, method="midpoint")
     assert line[2037] > line[2033]
     assert mid[2037] < mid[2033]
 
