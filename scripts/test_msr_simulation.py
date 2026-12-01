@@ -167,6 +167,53 @@ def test_interpolation_never_negative_and_keeps_mean():
     assert abs(sum(annual.values()) / 5 - 5.0) < 1e-9
 
 
+MID_YEARS = {
+    2025: [2026, 2027],
+    2030: list(range(2028, 2033)),
+    2035: list(range(2033, 2038)),
+    2040: list(range(2038, 2043)),
+}
+
+
+def test_midpoint_keeps_period_means():
+    means = {2025: 1271.3, 2030: 713.8, 2035: 477.6, 2040: 135.4}
+    annual = msr.interpolate_period_emissions(means, MID_YEARS, method="midpoint")
+    for p, ys in MID_YEARS.items():
+        assert sum(annual[y] for y in ys) / len(ys) == pytest.approx(means[p])
+
+
+def test_midpoint_no_zigzag_when_means_fall():
+    # the "line" method rises within 2033-2037 for these means; "midpoint" falls
+    means = {2025: 1271.3, 2030: 713.8, 2035: 477.6, 2040: 135.4}
+    line = msr.interpolate_period_emissions(means, MID_YEARS, start_value=1271.3)
+    mid = msr.interpolate_period_emissions(means, MID_YEARS, method="midpoint")
+    assert line[2037] > line[2033]
+    assert mid[2037] < mid[2033]
+
+
+def test_midpoint_linear_path_is_reproduced():
+    # means on a straight line give that line back (no rescaling needed)
+    years = {2030: list(range(2028, 2033)), 2035: list(range(2033, 2038))}
+    annual = msr.interpolate_period_emissions(
+        {2030: 500.0, 2035: 400.0}, years, method="midpoint", anchor=(2025.0, 600.0)
+    )
+    assert [round(annual[y], 6) for y in range(2028, 2033)] == [540, 520, 500, 480, 460]
+
+
+def test_midpoint_zero_and_negative_means_stay_flat():
+    years = {2045: list(range(2043, 2048)), 2050: list(range(2048, 2053))}
+    annual = msr.interpolate_period_emissions(
+        {2045: 0.0, 2050: -1.0}, years, method="midpoint", anchor=(2040.0, 100.0)
+    )
+    assert all(annual[y] == 0.0 for y in years[2045])
+    assert all(annual[y] == -1.0 for y in years[2050])
+
+
+def test_unknown_interpolation_method():
+    with pytest.raises(ValueError):
+        msr.interpolate_period_emissions({2030: 1.0}, {2030: [2030]}, method="spline")
+
+
 def test_aviation_cap_published_figures_and_zero():
     # COM(2025) 735: 26.233302 M issued in 2025, -1.330226 M a year
     assert msr.eu_aviation_cap_mt(2025) == pytest.approx(26.233302)

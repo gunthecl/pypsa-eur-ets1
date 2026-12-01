@@ -73,7 +73,12 @@ def flat_price_model(start_tnac, share, price=52.0):
     return solve
 
 
-def run_window(solve, monkeypatch, max_iterations=20, jump=True, gap_tol=50.0):
+def run_window(
+    solve, monkeypatch, max_iterations=20, jump=True, gap_tol=50.0, interpolation="line"
+):
+    # the iteration tests were set up with the "line" interpolation (their
+    # fixed points depend on the annual path); "midpoint" is tested separately
+    monkeypatch.setattr(r, "INTERPOLATION", interpolation)
     monkeypatch.setattr(r, "MAX_ITERATIONS", max_iterations)
     monkeypatch.setattr(r, "GAP_TOL_MT", gap_tol)
     monkeypatch.setattr(r, "BAND_JUMP_AFTER", 3 if jump else 99)
@@ -260,3 +265,42 @@ def test_gap_rule_with_secant_closes_the_gap_in_both_periods(monkeypatch, model)
     out_strict = run_window(model(), monkeypatch, gap_tol=1.0)
     for p in (Y1, Y2):
         assert out.supply_real[p] == pytest.approx(out_strict.supply_real[p], abs=10.0)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [lambda: linear_model(900, 800, 3), lambda: flat_price_model(1400, 0.4)],
+)
+def test_gap_rule_converges_with_the_midpoint_interpolation(monkeypatch, model):
+    out = run_window(model(), monkeypatch, interpolation="midpoint")
+    assert out.converged and out.iterations <= 5
+    out_strict = run_window(model(), monkeypatch, gap_tol=1.0, interpolation="midpoint")
+    # within the 50 Mt gap over the period's 5 years (plus a margin)
+    for p in (Y1, Y2):
+        assert out.supply_real[p] == pytest.approx(out_strict.supply_real[p], abs=15.0)
+
+
+def test_window_annual_midpoint_uses_the_last_committed_period(monkeypatch):
+    # committed 2026-2027 at 1271.3 (period 2025): the midpoint line of the window
+    # 2030-2035 starts from that period's midpoint 2026.5 and keeps both means
+    monkeypatch.setattr(r, "INTERPOLATION", "midpoint")
+    years = {2030: r.period_years(2030), 2035: r.period_years(2035)}
+    committed = {2026: 1271.3, 2027: 1271.3}
+    annual = r.window_annual({2030: 713.8, 2035: 477.6}, years, committed)
+    assert sum(annual[y] for y in years[2030]) / 5 == pytest.approx(713.8)
+    assert sum(annual[y] for y in years[2035]) / 5 == pytest.approx(477.6)
+    assert annual[2028] > annual[2032] > annual[2033] > annual[2037]
+
+
+def test_fuel_mandates_period_means():
+    m = r.fuel_mandates([2025, 2030, 2050, 2060])
+    # 2025 period = 2026-2027: 2 % SAF, no synthetic share yet
+    assert m["2025"]["saf"] == pytest.approx(0.02)
+    assert m["2025"]["synthetic"] == 0.0
+    # 2030 period = 2028-2032: SAF 2, 2, 6, 6, 6 %; synthetic 0, 0, 1.2, 1.2, 2 %
+    assert m["2030"]["saf"] == pytest.approx(0.044)
+    assert m["2030"]["synthetic"] == pytest.approx(0.0088)
+    # 2050 period = 2048-2052: 42, 42, 70, 70, 70 %; shipping cut x coverage
+    assert m["2050"]["saf"] == pytest.approx(0.588)
+    assert m["2050"]["shipping"] == pytest.approx(0.728 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4)
+    assert m["2060"] == {"saf": 0.7, "synthetic": 0.35, "shipping": pytest.approx(0.8 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4)}

@@ -349,18 +349,34 @@ def step(
     )
 
 
+# Annual emissions from period means (interpolate_period_emissions):
+# "line": a straight line per period from the previous period's last annual
+#   value that keeps the period mean (zig-zags when the means fall fast);
+# "midpoint": a line through the period midpoints (value = period mean),
+#   each period then rescaled to its mean. Set by the drivers
+#   (--interpolation, run suffix _im).
+INTERPOLATION_METHODS = ("line", "midpoint")
+
+
 def interpolate_period_emissions(
     period_means: dict[int, float],
     years_of: dict[int, list[int]],
     start_value: float | None = None,
+    method: str = "line",
+    anchor: tuple[float, float] | None = None,
 ) -> dict[int, float]:
     """
-    Annual emissions from period means: within each period a straight line that starts from the
+    Annual emissions from period means, each period's mean kept.
+
+    method "line": within each period a straight line that starts from the
     previous period's last annual value a and keeps the period mean b,
     E_k = a + k * s for the period's years k = 1..n with s = 2 (b - a) / (n + 1)
     (n = 5: s = (b - a) / 3). Negative values are set to zero and the rest
     rescaled so the mean stays b. The first period is flat unless start_value
     (the last annual value before it) is given.
+
+    method "midpoint": see interpolate_midpoint; `anchor` is the (midpoint year,
+    mean) of the period before the first one, start_value is not used.
 
     Parameters
     ----------
@@ -370,12 +386,20 @@ def interpolate_period_emissions(
     years_of : dict[int, list[int]]
         Calendar years each period stands for, in order.
     start_value : float, optional
-        Annual emissions in the year before the first period.
+        Annual emissions in the year before the first period ("line").
+    method : str
+        One of INTERPOLATION_METHODS.
+    anchor : (float, float), optional
+        Midpoint year and mean of the period before the first one ("midpoint").
 
     Returns
     -------
     dict[int, float] of annual emissions by calendar year.
     """
+    if method == "midpoint":
+        return interpolate_midpoint(period_means, years_of, anchor)
+    if method != "line":
+        raise ValueError(f"unknown interpolation method {method!r}")
     annual, previous = {}, start_value
     for p in sorted(period_means):
         years, b = years_of[p], period_means[p]
@@ -395,6 +419,45 @@ def interpolate_period_emissions(
                 )
         annual.update(zip(years, values))
         previous = values[-1]
+    return annual
+
+
+def interpolate_midpoint(
+    period_means: dict[int, float],
+    years_of: dict[int, list[int]],
+    anchor: tuple[float, float] | None = None,
+) -> dict[int, float]:
+    """
+    Annual emissions from a straight line through the points
+    (midpoint of each period's years, period mean), flat before the first and
+    after the last point, then each period's years rescaled so that their mean
+    equals the period mean. `anchor` adds the point of the period before (the
+    last committed one in a rolling window). Negative only where a period
+    mean is negative (net removals; that period is then flat).
+    """
+    points = sorted(
+        [(sum(ys) / len(ys), period_means[p]) for p, ys in years_of.items() if p in period_means]
+        + ([anchor] if anchor is not None else [])
+    )
+    xs, vs = [x for x, _ in points], [v for _, v in points]
+
+    def line(year: float) -> float:
+        if year <= xs[0]:
+            return vs[0]
+        if year >= xs[-1]:
+            return vs[-1]
+        k = next(i for i in range(1, len(xs)) if year <= xs[i])
+        w = (year - xs[k - 1]) / (xs[k] - xs[k - 1])
+        return vs[k - 1] + w * (vs[k] - vs[k - 1])
+
+    annual = {}
+    for p in sorted(period_means):
+        years, b = years_of[p], period_means[p]
+        raw = [max(line(y), 0.0) for y in years]
+        mean = sum(raw) / len(raw)
+        # a zero or negative mean (net removals) stays flat, so the mean is kept
+        values = [v * b / mean for v in raw] if mean > 0 and b > 0 else [b] * len(years)
+        annual.update(zip(years, values))
     return annual
 
 

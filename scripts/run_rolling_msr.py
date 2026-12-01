@@ -332,6 +332,48 @@ CYCLE_REPEATS = 2
 FIXED_POINT_TOL_MT = 0.01
 # lower bound of the secant step factor
 MIN_RELAXATION = 0.25
+# --fuel-mandates (run suffix _fm): transport fuel mandates in every
+# multi-period solve (data/custom_extra_functionality.py
+# _transport_fuel_mandates, TRANSPORT_FUEL_MANDATES), from the year given on:
+# ReFuelEU Aviation (Regulation (EU) 2023/2405, Annex I) minimum share of
+# sustainable aviation fuels and its synthetic sub-share (averages 2030-2031
+# and 2032-2034), on all kerosene for aviation (the mandate covers all fuel
+# taken on at EU airports); FuelEU Maritime (Regulation (EU) 2023/1805,
+# Art. 4(2)) GHG intensity reduction against 91.16 gCO2e/MJ, taken as the
+# non-fossil share of the covered shipping energy (100 % intra-EU, 50 %
+# extra-EU voyages = the maritime ETS coverage). Sources checked 2026-11-30:
+# EASA "Fit for 55 and ReFuelEU Aviation", European Parliament procedure
+# summary, European Commission FuelEU Maritime page (EUR-Lex not reachable).
+REFUELEU_SAF = {2025: 0.02, 2030: 0.06, 2035: 0.20, 2040: 0.34, 2045: 0.42, 2050: 0.70}
+REFUELEU_SYNTHETIC = {2030: 0.012, 2032: 0.02, 2035: 0.05, 2040: 0.10, 2045: 0.15, 2050: 0.35}
+FUELEU_GHG_CUT = {2025: 0.02, 2030: 0.06, 2035: 0.145, 2040: 0.31, 2045: 0.62, 2050: 0.80}
+
+
+def _from_year(table: dict[int, float], year: int) -> float:
+    """Value of a 'from year on' table in `year` (0 before its first year)."""
+    keys = [k for k in table if k <= year]
+    return table[max(keys)] if keys else 0.0
+
+
+def fuel_mandates(horizons: list[int]) -> dict[str, dict[str, float]]:
+    """TRANSPORT_FUEL_MANDATES per period: mean of the annual shares over the
+    period's calendar years."""
+    out = {}
+    for p in horizons:
+        ys = period_years(p)
+        mean = lambda t: sum(_from_year(t, y) for y in ys) / len(ys)  # noqa: E731
+        out[str(p)] = {
+            "saf": round(mean(REFUELEU_SAF), 5),
+            "synthetic": round(mean(REFUELEU_SYNTHETIC), 5),
+            "shipping": round(mean(FUELEU_GHG_CUT) * w.MARITIME_ETS_COVERAGE, 5),
+        }
+    return out
+
+
+# annual emissions from period means for the MSR (--interpolation, default
+# "midpoint", run suffix _im; "line" keeps the old run names), see
+# msr.INTERPOLATION_METHODS
+INTERPOLATION = "midpoint"
 # band jump: in the 833-1096 Mt band the intake is TNAC - 833, so the TNAC at the
 # end of P1 feeds back almost one to one and drifts by nearly the same amount
 # every iteration. After BAND_JUMP_AFTER changes of the same sign with that TNAC
@@ -417,8 +459,21 @@ def window_annual(
 ) -> dict[int, float]:
     """
     Annual net emissions of a window's years, interpolated within each period
-    (period means kept), starting from the last committed year.
+    (period means kept, msr.interpolate_period_emissions with INTERPOLATION):
+    "line" starts from the last committed year, "midpoint" draws its line from
+    the midpoint and mean of the last committed period.
     """
+    if INTERPOLATION == "midpoint":
+        before = period_years(min(years) - 5)
+        anchor = None
+        if before and all(y in committed_net for y in before):
+            anchor = (
+                sum(before) / len(before),
+                sum(committed_net[y] for y in before) / len(before),
+            )
+        return msr.interpolate_period_emissions(
+            net_real, years, method="midpoint", anchor=anchor
+        )
     start = committed_net[max(committed_net)] if committed_net else None
     return msr.interpolate_period_emissions(net_real, years, start_value=start)
 
@@ -785,6 +840,11 @@ class RollingRun:
             conv = f"_gt{gap_tol:g}" + ("swr" if suffix == SUFFIX else "")
         # _ukb: linked GB brings its end-2025 bank into the pool (run only)
         conv += "_ukb" if self.uk_linked else ""
+        # _im: annual emissions for the MSR through the period midpoints (run only)
+        conv += "_im" if getattr(args, "interpolation", INTERPOLATION) == "midpoint" else ""
+        # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
+        # single-period seed has no mandate)
+        conv += "_fm" if getattr(args, "fuel_mandates", False) else ""
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
@@ -1300,6 +1360,21 @@ def parse_args():
         "unchanged look-ahead supply (run suffix _gt<tol>swr)",
     )
     parser.add_argument(
+        "--fuel-mandates",
+        action="store_true",
+        help="ReFuelEU Aviation (SAF and synthetic shares) and FuelEU Maritime "
+        "mandates in every window (run suffix _fm), see fuel_mandates",
+    )
+    parser.add_argument(
+        "--interpolation",
+        choices=msr.INTERPOLATION_METHODS,
+        default="midpoint",
+        help="annual emissions for the MSR from the period means: 'midpoint' (default: a "
+        "line through the period midpoints, each period rescaled to its mean; run "
+        "suffix _im) or 'line' (a straight line per period from the previous year; "
+        "the method of the runs before 2026-11-30, no suffix)",
+    )
+    parser.add_argument(
         "--grid-path",
         default=None,
         help="transmission path CSV instead of the one built from the shared resources",
@@ -1343,12 +1418,16 @@ def apply_policy_options(rr: RollingRun, args) -> None:
         rr.env["ETS_EFUEL_ZERO_RATING"] = "1"
     if rr.fossil_ccu_charge:
         rr.env["ETS_FOSSIL_CCU_CHARGE"] = "1"
+    if getattr(args, "fuel_mandates", False):
+        rr.env["TRANSPORT_FUEL_MANDATES"] = json.dumps(fuel_mandates(rr.horizons))
+        print(f"[rolling-msr] fuel mandates {rr.env['TRANSPORT_FUEL_MANDATES']}", flush=True)
 
 
 def main() -> None:
-    global GAP_TOL_MT
+    global GAP_TOL_MT, INTERPOLATION
     args = parse_args()
     GAP_TOL_MT = args.gap_tol
+    INTERPOLATION = args.interpolation
     rr = RollingRun(args)
     apply_policy_options(rr, args)
 

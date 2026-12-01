@@ -259,13 +259,14 @@ RANGES = {('msr', 'prelim_auction_mt = cap_mt * (1 - free_allocation_share)'): (
 
 
 add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
-<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 10, 2026-11-29 (changes in section D).</p>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 13, 2026-12-01 (changes in section D).</p>
 <p><b>In short.</b></p>
 <ul>
 <li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.16). The dual of this constraint is the allowance price (A.17).</li>
 <li>Allowance demand is computed bottom-up from the CO<sub>2</sub> flows of the covered technologies: power, district heating, industry, hydrogen, refining and oil and gas production, aviation and shipping (sections c–e). Removal credits from 2040, zero-rated e-fuels and a charge on captured fossil CO<sub>2</sub> that is not stored adjust it (section d).</li>
 <li>Allowance supply is set by the MSR, simulated year by year outside the optimisation from the model's emissions. Optimisation and simulation are iterated until the bank of the model and the TNAC of the MSR agree (section g.1).</li>
 <li>Two foresight modes: perfect foresight over 2025–2060, or rolling windows of two model years (section g.2).</li>
+<li>Optional: the fuel mandates of ReFuelEU Aviation and FuelEU Maritime (section h; off by default).</li>
 <li>Differences from PyPSA-Eur and from current legislation are stated where they occur. Assumptions are marked as such.</li>
 </ul>
 <div class="toc">
@@ -279,6 +280,7 @@ add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
 <div>&nbsp;&nbsp;f. Other caps</div>
 <div>&nbsp;&nbsp;g.1 The Market Stability Reserve (MSR)</div>
 <div>&nbsp;&nbsp;g.2 Myopia representation (rolling windows)</div>
+<div>&nbsp;&nbsp;h. Transport fuel mandates (option)</div>
 <div>B. Status in the current runs</div>
 <div>C. Running the model</div>
 <div>D. Changes in this version</div>
@@ -572,10 +574,13 @@ add(eq("TNAC",
 
 add("<h4>Translation between model years and calendar years</h4>")
 add(eq("Annual allowance demand",
-    [v("emissions_mt<sub>t2<sub>k</sub></sub>") + " = " + v("previous") + " + " + v("k") + " · " + v("slope") + ", &nbsp; " + v("slope") + " = 2(" + v("net_real<sub>t</sub>") + " − " + v("previous") + ")/(" + v("n") + " + 1), &nbsp; k = 1 … " + v("n")],
-    "Each model year stands for the years around it. The annual values are interpolated and normalised so that their mean over Y<sub>t</sub> equals the model value: a straight line from the last annual value before t that keeps the mean. Negative values are set to zero and the rest rescaled; the first model year is flat. Before the window, committed years keep their values.",
-    [("previous", "last annual value before t (start_value; the last committed year in window_annual)"), ("k", "position of the year in Y<sub>t</sub>"), ("n", "number of years of t"), ("net_real<sub>t</sub>", "net_model_mt of the model year (Mt/yr)"), ("emissions_mt", "annual demand passed to the MSR step")],
-    [("msr", 'def interpolate_period_emissions(', "interpolate_period_emissions"), ("rrm", 'def window_annual(', "window_annual")]))
+    [v("x<sub>t</sub>") + " = (1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2∈Y<sub>t</sub></sub> t2, &nbsp;&nbsp; " + v("L") + " = piecewise linear through the points (" + v("x<sub>t</sub>") + ", " + v("net_real<sub>t</sub>") + "), constant before the first and after the last point",
+     v("emissions_mt<sub>t2</sub>") + " = max(" + v("L") + "(t2), 0) · " + v("net_real<sub>t</sub>") + " / [(1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2′∈Y<sub>t</sub></sub> max(" + v("L") + "(t2′), 0)], &nbsp; t2 ∈ " + v("Y<sub>t</sub>") + " &nbsp; (" + v("emissions_mt<sub>t2</sub>") + " = " + v("net_real<sub>t</sub>") + " if " + v("net_real<sub>t</sub>") + " ≤ 0)",
+     "rolling: one more point (" + v("x<sub>c</sub>") + ", mean of " + v("emissions_mt<sub>t2</sub>") + " over " + v("Y<sub>c</sub>") + ") for the last committed model year " + v("c"),
+     "option \"line\": " + v("emissions_mt<sub>t2<sub>k</sub></sub>") + " = " + v("previous") + " + " + v("k") + " · " + v("slope") + ", &nbsp; " + v("slope") + " = 2(" + v("net_real<sub>t</sub>") + " − " + v("previous") + ")/(" + v("n") + " + 1), &nbsp; k = 1 … " + v("n")],
+    "Each model year stands for the years around it, and its value is their mean. The MSR needs annual values, because its thresholds act on the TNAC of each year. The annual demand is read from a straight line through the midpoints of the model years (value: the model-year mean) and each model year's years are then rescaled so that their mean equals the model value. The total over Y<sub>t</sub> is therefore the same as in the banking constraint (A.16). Before the first and after the last midpoint the line is flat. Negative points of the line count as zero before the rescaling; a model year with a zero or negative mean (net removals) is flat at its mean. In a rolling window the line also passes through the midpoint and mean of the last committed model year, so the path continues from the committed years; committed years keep their values. \"Midpoint\" is the default of both drivers, rolling and perfect foresight (--interpolation midpoint, run suffix _im). \"Line\" is the earlier method, kept as an option (--interpolation line, Table C1): within each model year a straight line from the last annual value before t that keeps the mean (negative values set to zero and the rest rescaled; the first model year flat). When the model-year means fall fast it zig-zags (a later year above an earlier one although the means fall), which moves MSR threshold crossings from one year to another.",
+    [("x<sub>t</sub>", "midpoint of the calendar years of model year t (year; 2026.5 for 2025, 2030 for 2030)"), ("L", "line through the midpoints (Mt/yr)"), ("c", "last committed model year before the window (rolling; anchor in window_annual)"), ("net_real<sub>t</sub>", "net_model_mt of the model year (Mt/yr)"), ("emissions_mt", "annual demand passed to the MSR step (Mt/yr)"), ("previous", "\"line\": last annual value before t (start_value; the last committed year in window_annual; Mt/yr)"), ("k", "\"line\": position of the year in Y<sub>t</sub>"), ("n", "\"line\": number of years of t"), ("slope", "\"line\": annual change (Mt/yr per year)")],
+    [("msr", 'def interpolate_midpoint(', "interpolate_midpoint"), ("msr", 'def interpolate_period_emissions(', "interpolate_period_emissions (\"line\")"), ("msr", 'INTERPOLATION_METHODS = ("line", "midpoint")', "INTERPOLATION_METHODS"), ("rrm", 'def window_annual(', "window_annual"), ("rrm", 'INTERPOLATION = "midpoint"', "INTERPOLATION (rolling)"), ("pf", 'INTERPOLATION = "midpoint"  # --interpolation, see msr.INTERPOLATION_METHODS', "INTERPOLATION (perfect foresight)")]))
 add(eq("Supply and TNAC per model year",
     [v("msr_supply<sub>t</sub>") + " = (1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2∈Y<sub>t</sub></sub> (" + v("auctioned_mt<sub>t2</sub>") + " + " + v("free_allocated_mt<sub>t2</sub>") + "), &nbsp;&nbsp; " + v("msr_tnac<sub>t</sub>") + " = " + v("tnac_mt") + " in the last year of " + v("Y<sub>t</sub>")],
     "Flows are averaged over the years of the model year, stocks are taken at its last year.",
@@ -662,9 +667,44 @@ add("""<div class="fig"><svg viewBox="0 0 640 200" width="100%" role="img" aria-
 </g></svg>
 <div class="tcap">Figure A2. Perfect and myopic foresight.</div></div>""")
 
+# ---- h fuel mandates
+add('<h3 class="pb">h. Transport fuel mandates (option)</h3>')
+add("""<p>With --fuel-mandates (run suffix _fm) the minimum shares of ReFuelEU Aviation (Regulation (EU) 2023/2405, Annex I) and FuelEU Maritime (Regulation (EU) 2023/1805, Art. 4(2)) enter the optimisation as constraints per model year. The option is off by default. The constraints act in multi-period solves only (rolling windows and perfect foresight); the single-year 2025 seed (A.20) has none. Both mandates are book-and-claim on the EU-wide fuel pools: the compliant fuel is counted against the total, not traced to the plane or ship that uses it. <b>Our change:</b> PyPSA-Eur has no such mandates; aviation and shipping fuels are chosen on cost alone.</p>""")
+add(eq("Mandate shares per model year",
+    [v("share<sub>t</sub>") + " = (1/|<i>Y<sub>t</sub></i>|) Σ<sub>t2∈Y<sub>t</sub></sub> " + v("share(t2)") + ", &nbsp; " + v("share") + " ∈ {" + v("saf, synthetic, cut") + "}, &nbsp; " + v("share(t2)") + " = value of the last listed year ≤ t2 (0 before the first)",
+     v("saf(t2)") + " = 2 % (2025), 6 % (2030), 20 % (2035), 34 % (2040), 42 % (2045), 70 % (2050 and later)",
+     v("synthetic(t2)") + " = 1.2 % (2030–2031), 2 % (2032–2034), 5 % (2035), 10 % (2040), 15 % (2045), 35 % (2050 and later)",
+     v("cut(t2)") + " = 2 % (2025), 6 % (2030), 14.5 % (2035), 31 % (2040), 62 % (2045), 80 % (2050 and later)",
+     v("shipping<sub>t</sub>") + " = " + v("cut<sub>t</sub>") + " · " + v("κ<sup>ship</sup>") + ", &nbsp; " + v("κ<sup>ship</sup>") + " = 87.0 / 125.5 = 0.693"],
+    "Turns the legal shares, which step up in given years, into one share per model year: a model year stands for the years Y<sub>t</sub>, so it takes the mean of their values (Table A7). The SAF share and its synthetic sub-share are those of ReFuelEU Aviation Annex I; the synthetic sub-share of 2030–2034 is the average required for 2030–2031 and 2032–2034. FuelEU Maritime limits the GHG intensity of the energy used on board against 91.16 gCO<sub>2</sub>e/MJ. The model takes the required reduction as the share of shipping energy that must be non-fossil (simplification: compliant fuels at zero GHG intensity, fossil fuels at the reference value). FuelEU covers intra-EU voyages fully and extra-EU voyages by half, as the maritime ETS, so the share is scaled by the maritime coverage share (Table A6, without the 2025 phase-in).",
+    [("share(t2)", "legal share in calendar year t2 (–)"), ("saf", "minimum share of sustainable aviation fuel (SAF) in aviation kerosene, ReFuelEU Aviation (REFUELEU_SAF; –)"), ("synthetic", "minimum share of synthetic aviation fuel, part of the SAF share (REFUELEU_SYNTHETIC; –)"), ("cut", "GHG intensity reduction of FuelEU Maritime (FUELEU_GHG_CUT; –)"), ("shipping<sub>t</sub>", "required non-fossil share of all shipping energy of model year t (–)"), ("κ<sup>ship</sup>", "maritime coverage share (MARITIME_ETS_COVERAGE; –)"), ("GHG", "greenhouse gas")],
+    [("rrm", 'REFUELEU_SAF = {2025: 0.02, 2030: 0.06, 2035: 0.20, 2040: 0.34, 2045: 0.42, 2050: 0.70}', "REFUELEU_SAF"), ("rrm", 'REFUELEU_SYNTHETIC = {2030: 0.012, 2032: 0.02, 2035: 0.05, 2040: 0.10, 2045: 0.15, 2050: 0.35}', "REFUELEU_SYNTHETIC"), ("rrm", 'FUELEU_GHG_CUT = {2025: 0.02, 2030: 0.06, 2035: 0.145, 2040: 0.31, 2045: 0.62, 2050: 0.80}', "FUELEU_GHG_CUT"), ("rrm", 'def fuel_mandates(horizons: list[int]) -> dict[str, dict[str, float]]:', "fuel_mandates"), ("rrm", 'rr.env["TRANSPORT_FUEL_MANDATES"] = json.dumps(fuel_mandates(rr.horizons))', "TRANSPORT_FUEL_MANDATES (apply_policy_options)"), ("ewf", 'MARITIME_ETS_COVERAGE = 87.0 / 125.5', "MARITIME_ETS_COVERAGE")]))
+add(table("Table A7. Mandate shares per model year (A.37), in %.", ["Model year t", "Y<sub>t</sub>", "saf<sub>t</sub>", "synthetic<sub>t</sub>", "cut<sub>t</sub>", "shipping<sub>t</sub>"], [
+    ["2025", "2026–2027", "2.0", "0", "2.0", "1.39"],
+    ["2030", "2028–2032", "4.4", "0.88", "4.4", "3.05"],
+    ["2035", "2033–2037", "14.4", "3.8", "11.1", "7.69"],
+    ["2040", "2038–2042", "28.4", "8.0", "24.4", "16.91"],
+    ["2045", "2043–2047", "38.8", "13.0", "49.6", "34.38"],
+    ["2050", "2048–2052", "58.8", "27.0", "72.8", "50.47"],
+    ["2055, 2060", "2053–2062", "70.0", "35.0", "80.0", "55.46"],
+]))
+add(eq("ReFuelEU Aviation",
+    [v("bio_kero<sub>t</sub>") + " + " + v("FtClaimAviation<sub>t</sub>") + " ≥ " + v("saf<sub>t</sub>") + " · " + v("kerosene<sub>t</sub>") + " &nbsp;&nbsp; ∀ t",
+     v("FtClaimAviation<sub>t</sub>") + " ≥ " + v("synthetic<sub>t</sub>") + " · " + v("kerosene<sub>t</sub>") + " &nbsp;&nbsp; ∀ t",
+     v("kerosene<sub>t</sub>") + " = Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l: kerosene for aviation</sub> " + v("Link-p<sub>τ,l</sub>") + ", &nbsp; " + v("bio_kero<sub>t</sub>") + " = Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l: bio kerosene for aviation</sub> " + v("Link-p<sub>τ,l</sub>")],
+    "Sustainable aviation fuel, biogenic kerosene plus synthetic Fischer-Tropsch fuel, must reach the SAF share of the kerosene used for aviation, and synthetic fuel alone its sub-share. The mandate covers all fuel taken on at EU airports, so the share applies to all aviation kerosene, not only to the ETS-covered intra-EEA part. Simplifications: the mandate applies in every modelled country (NO, CH and GB included); all Fischer-Tropsch output counts as synthetic fuel, whatever the origin of its CO<sub>2</sub>; the claims are independent of the e-fuel zero-rating in the ETS (A.9).",
+    [("kerosene<sub>t</sub>", "kerosene used for aviation in the representative year of t, fossil, biogenic and synthetic (MWh)"), ("bio_kero<sub>t</sub>", "biogenic oil moved to aviation by the zero-rating links \"bio kerosene for aviation\" (MWh)"), ("FtClaimAviation<sub>t</sub>", "Fischer-Tropsch fuel claimed for aviation, LP variable FtClaimAviation-t (MWh)"), ("saf<sub>t</sub>, synthetic<sub>t</sub>", "mandate shares (A.37; –)"), ("SAF", "sustainable aviation fuel")],
+    [("cef", 'def _transport_fuel_mandates(n):', "_transport_fuel_mandates"), ("cef", 'mandates = json.loads(os.environ.get("TRANSPORT_FUEL_MANDATES", "{}"))', "TRANSPORT_FUEL_MANDATES"), ("cef", 'n.model.add_constraints(lhs >= 0, name=f"SafMandate-{period}")', "SafMandate-t"), ("cef", 'n.model.add_constraints(x_av - syn * kerosene >= 0, name=f"SyntheticMandate-{period}")', "SyntheticMandate-t")]))
+add(eq("FuelEU Maritime and Fischer-Tropsch claims",
+    [v("bio_ship<sub>t</sub>") + " + " + v("FtClaimShipping<sub>t</sub>") + " + " + v("ammonia<sub>t</sub>") + " + " + v("methanol<sub>t</sub>") + " ≥ " + v("shipping<sub>t</sub>") + " · (" + v("oil<sub>t</sub>") + " + " + v("LNG<sub>t</sub>") + " + " + v("ammonia<sub>t</sub>") + " + " + v("methanol<sub>t</sub>") + ") &nbsp;&nbsp; ∀ t",
+     v("FtClaimAviation<sub>t</sub>") + " + " + v("FtClaimShipping<sub>t</sub>") + " ≤ " + v("FT<sub>t</sub>") + " = Σ<sub>τ∈T<sub>t</sub></sub> " + v("w<sub>τ</sub>") + " Σ<sub>l: Fischer-Tropsch</sub> " + v("Link-p<sub>τ,l</sub> η<sub>l</sub>") + " &nbsp;&nbsp; ∀ t"],
+    "Non-fossil energy, biogenic shipping oil, claimed Fischer-Tropsch fuel and the fuel of ammonia and methanol ships, must reach the required share of the fuel used by ships (A.37). Simplifications: ammonia and methanol count as compliant whatever their origin, LNG counts as fossil, and the mandate applies in every modelled country. The two Fischer-Tropsch claims together are at most the Fischer-Tropsch output of the model year, so no synthetic fuel counts for both mandates.",
+    [("oil<sub>t</sub>, LNG<sub>t</sub>, ammonia<sub>t</sub>, methanol<sub>t</sub>", "fuel used by the links \"shipping oil\" (fossil, biogenic and synthetic), \"shipping LNG\", \"shipping ammonia\", \"shipping methanol\", weighted sum over T<sub>t</sub> (MWh)"), ("bio_ship<sub>t</sub>", "biogenic oil moved to shipping by the zero-rating links \"bio shipping oil\" (MWh)"), ("FtClaimShipping<sub>t</sub>", "Fischer-Tropsch fuel claimed for shipping, LP variable FtClaimShipping-t (MWh)"), ("FT<sub>t</sub>", "Fischer-Tropsch fuel output (MWh)"), ("η<sub>l</sub>", "efficiency of Fischer-Tropsch link l (MWh fuel/MWh input)"), ("LNG", "liquefied natural gas")],
+    [("cef", 'n.model.add_constraints(lhs >= 0, name=f"ShippingMandate-{period}")', "ShippingMandate-t"), ("cef", 'n.model.add_constraints(x_av + x_sh - (ft if ft is not None else 0) <= 0, name=f"FtClaims-{period}")', "FtClaims-t"), ("rrm", 'conv += "_fm" if getattr(args, "fuel_mandates", False) else ""', "run suffix _fm")]))
+
 # ---- C status
 add("<h2>B. Status in the current runs</h2>")
-add('<p>Setting of the current runs: 28 countries, one node each (EU27 without CY and MT, plus NO, CH and GB); GB linked to the EU ETS with its 2025 bank (--uk-linked); aviation and maritime in the ETS, with the EU aviation allowances in the pool (--ets-transport); refining and oil and gas production in the model (config/config.fuelsupply.yaml); e-fuel zero-rating (--efuel-zero-rating); fossil CCU charge (--fossil-ccu-charge); Effort Sharing cap (--non-ets-policy); industry scenario maintain (config/config.maintain.yaml). Rolling windows converge on the gap rule with the secant step, or are accepted on a look-ahead swing; perfect foresight uses the same gap test in every model year.</p>')
+add('<p>Setting of the current runs: 28 countries, one node each (EU27 without CY and MT, plus NO, CH and GB); GB linked to the EU ETS with its 2025 bank (--uk-linked); aviation and maritime in the ETS, with the EU aviation allowances in the pool (--ets-transport); refining and oil and gas production in the model (config/config.fuelsupply.yaml); e-fuel zero-rating (--efuel-zero-rating); fossil CCU charge (--fossil-ccu-charge); Effort Sharing cap (--non-ets-policy); industry scenario maintain (config/config.maintain.yaml). No transport fuel mandates (--fuel-mandates off). Annual allowance demand by midpoint interpolation (A.31) in both drivers. Rolling windows converge on the gap rule with the secant step, or are accepted on a look-ahead swing; perfect foresight uses the same gap test in every model year.</p>')
 add(table("Table B1. Active equations.", ["Equations", "Status", "Note"], [
     ["(A.1) objective", '<span class="on">active</span>', "PyPSA objective, period weights W<sub>t</sub> from PF_PERIOD_YEARS"],
     ["(A.2)–(A.3), Table A6 scope", '<span class="on">active</span>', "all 28 countries in the pool: EU-level links fully covered"],
@@ -677,7 +717,8 @@ add(table("Table B1. Active equations.", ["Equations", "Status", "Note"], [
     ["(A.19) outside caps", '<span class="off">empty</span>', "GB and CH in the pool"],
     ["(A.20) seed cap", '<span class="on">2025 only</span>', "1324.9 Mt binds, 42.5 EUR/t"],
     ["(A.21)–(A.30) MSR", '<span class="on">active</span>', "release over 12 months; aviation cap in the pool; UK bank in the start TNAC"],
-    ["(A.31)–(A.36) coupling, myopia", '<span class="on">active</span>', "two-model-year windows; gap rule 50 Mt in both model years with the secant step, or look-ahead swing"],
+    ["(A.31)–(A.36) coupling, myopia", '<span class="on">active</span>', "annual demand through the model-year midpoints (A.31); two-model-year windows; gap rule 50 Mt in both model years with the secant step, or look-ahead swing"],
+    ["(A.37)–(A.39) transport fuel mandates", '<span class="off">off</span>', "option --fuel-mandates (run suffix _fm); test runs only"],
 ]))
 
 # ---- D running
@@ -698,6 +739,8 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
     ["--efuel-zero-rating", "zero-rating of e-fuels from DAC or biogenic CO<sub>2</sub> (A.9)–(A.10)", "both"],
     ["--fossil-ccu-charge", "charge on fossil CO<sub>2</sub> captured but not stored (A.11)–(A.13)", "both"],
     ["--gap-tol", "tolerance of the convergence test in Mt, default 50 (A.34); run suffix _gt&lt;tol&gt;swr (rolling), _gt&lt;tol&gt; (perfect foresight)", "both"],
+    ["--interpolation {midpoint, line}", "annual allowance demand from the model-year means (A.31): midpoint (the default of both drivers, rolling and perfect foresight; line through the model-year midpoints, each model year rescaled to its mean; run suffix _im) or line (the earlier method, kept as an option; run names without _im)", "both"],
+    ["--fuel-mandates", "ReFuelEU Aviation and FuelEU Maritime fuel mandates in every multi-period solve (A.37)–(A.39); off by default; run suffix _fm", "both"],
     ["--warm-start &lt;suffix&gt;", "the converged supply of run &lt;base&gt;_&lt;suffix&gt; (base = run.name of the configuration) as the first guess per window (e.g. a coarser temporal resolution first)", "rolling"],
     ["--resume-from &lt;suffix&gt; --resume-windows &lt;n&gt;", "take over the first n committed windows of run &lt;base&gt;_&lt;suffix&gt; and continue with this run's options", "rolling"],
     ["--initial-guess", "first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser)", "perfect foresight"],
@@ -708,7 +751,24 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
 
 # ---- E changes
 add("<h2>D. Changes in this version</h2>")
-add("""<p>Version 11 (2026-11-29), compared with version 10:</p>
+add("""<p>Version 13 (2026-12-01), compared with version 12:</p>
+<ul>
+<li>Annual allowance demand (A.31), Table C1: "midpoint" is the default of both drivers, rolling and perfect foresight; "line" is the earlier method, kept as an option.</li>
+<li>Result at 730 segments, rolling, midpoint against line: run time 7:16 against 9:00 h; 15 against 19 solves; window 2030-2035 converged in 4 against 11 iterations.</li>
+<li>Same runs: prices 2025-2060 51/197/465/633/796/726/600/503 against 50/214/462/659/829/724/597/504 EUR/t; MSR cancellation 1412 against 1566 Mt.</li>
+<li>Same runs: the seeds differ (midpoint run on the rebuilt seed _smr, line run on the earlier seed), so part of the difference may come from the seed.</li>
+<li>Result at 50 segments, perfect foresight, midpoint against line: 4 iterations in 58 min against 3 iterations in 47 min; identical prices 484/518/572/632/698/580/466/404 EUR/t. Midpoint gives no speed gain for perfect foresight.</li>
+<li>New option --fuel-mandates (run suffix _fm, off by default): ReFuelEU Aviation and FuelEU Maritime fuel mandates, section h, (A.37)–(A.39), Table A7; Tables B1 and C1.</li>
+<li>Test at 50 segments, rolling, midpoint with mandates against midpoint without: prices 2025-2060 31/169/357/506/654/475/428/340 against 31/166/368/504/648/498/447/377 EUR/t; window 2030-2035 converged in 8 against 4 iterations, 51 against 41 min. Which mandates bind is not yet checked.</li>
+</ul>
+<p>Version 12 (2026-11-30), compared with version 11:</p>
+<ul>
+<li>Annual allowance demand (A.31): new default "midpoint" - a straight line through the model-year midpoints (value: the model-year mean), each model year rescaled to its mean; in a rolling window the line also passes through the last committed model year. The earlier method stays as option --interpolation line; midpoint runs carry the suffix _im (Table C1).</li>
+<li>Reason: the earlier method zig-zags when the model-year means fall fast (730 segments: 2032 = 342, 2037 = 568 Mt/yr although the means fell), which moved MSR threshold crossings from one year to another.</li>
+<li>Test at 50 segments, midpoint against line: window 2030-2035 converged in 4 instead of 9 iterations, without a look-ahead swing; run time 41 instead of 51 min; price 2030 207 → 166, 2045 725 → 648, 2050 479 → 498 EUR/t; MSR cancellation 1543 → 1272 Mt.</li>
+<li>Header: version number corrected.</li>
+</ul>
+<p>Version 11 (2026-11-29), compared with version 10:</p>
 <ul>
 <li>Band jump (A.35): the drift is the raw change of the first-year MSR TNAC between iterations. The rolling driver no longer halves a step factor when this change flips sign; that factor was no longer applied to the supply (secant step, A.33) but still scaled the drift.</li>
 <li>Rolling run suffix _gt&lt;tol&gt;swr (before _gt&lt;tol&gt;sw), Table C1. The current rolling run takes over the windows 2025–2045 of the previous run, where no band jump occurred.</li>

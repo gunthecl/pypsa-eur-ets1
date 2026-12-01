@@ -84,6 +84,7 @@ SUFFIX = "pfmsrc" + rolling.CREDIT_TAG + "_cov_crk_tg_li_rt_ns_av"
 # 2060, so both floored TNACs are 0 there whatever the late supply. No
 # inherited gap (one horizon) and no look-ahead swing (no committed period)
 GAP_TOL_MT = rolling.GAP_TOL_MT
+INTERPOLATION = "midpoint"  # --interpolation, see msr.INTERPOLATION_METHODS
 FIXED_POINT_TOL_MT = rolling.FIXED_POINT_TOL_MT
 MAX_ITERATIONS = rolling.MAX_ITERATIONS
 SUPPLY_RELAXATION = 1.0  # weight of the MSR supply in the updated guess (halved if the gap does not shrink)
@@ -204,7 +205,7 @@ def msr_response(
     state = rolling.seed_state()  # with the UK bank when GB is linked
     # annual emissions interpolated within each period (period means kept)
     annual = msr.interpolate_period_emissions(
-        net_real, {p: period_years(p) for p in horizons}
+        net_real, {p: period_years(p) for p in horizons}, method=INTERPOLATION
     )
     tnac, supply, steps, unfloored = {}, {}, [], {}
     running = state.tnac_mt
@@ -486,6 +487,13 @@ def main() -> None:
         "rolling driver (run suffix _gt<tol>)",
     )
     parser.add_argument(
+        "--interpolation",
+        choices=msr.INTERPOLATION_METHODS,
+        default="midpoint",
+        help="annual emissions for the MSR from the period means, as in the rolling "
+        "driver (default 'midpoint', run suffix _im; 'line': the old method)",
+    )
+    parser.add_argument(
         "--skip-final", action="store_true", help="skip the final BarConvTol 1e-5 solve"
     )
     parser.add_argument(
@@ -529,6 +537,12 @@ def main() -> None:
     parser.add_argument("--ets-transport", action="store_true")
     parser.add_argument("--non-ets-policy", action="store_true")
     parser.add_argument("--uk-linked", action="store_true")
+    parser.add_argument(
+        "--fuel-mandates",
+        action="store_true",
+        help="ReFuelEU Aviation and FuelEU Maritime mandates (run suffix _fm), "
+        "see run_rolling_msr.fuel_mandates",
+    )
     parser.add_argument("--efuel-zero-rating", action="store_true")
     parser.add_argument("--fossil-ccu-charge", action="store_true")
     parser.add_argument(
@@ -540,6 +554,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.cores is None:
         args.cores = args.threads
+    global INTERPOLATION
+    INTERPOLATION = args.interpolation
     logging.basicConfig(level=logging.INFO, format="[pfmsr] %(message)s")
     if args.no_tunnel:
         run(args)
