@@ -874,20 +874,18 @@ sector:
   shipping_oil_efficiency: 0.4
   shipping_endogenous:
     enable: false
-    fuels: [methanol, LNG, ammonia]
-    annual_distance_km: 180000
+    fuels:
+    - methanol
+    - LNG
+    - ammonia
+    annual_distance_km: 180000.0
     LNG_capex_premium: 0.25
-    # methane slip per LNG engine type, share of the LNG burnt (FuelEU
-    # Maritime Annex II defaults, also used for the EU ETS from 2026)
     LNG_engine_slip:
       otto_medium_speed: 0.031
       otto_slow_speed: 0.017
       diesel_slow_speed: 0.002
       lbsi: 0.026
       steam_turbine: 0.0001
-    # engine mix of new and of existing LNG ships: published shares of the
-    # LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %,
-    # rescaled to 100 %); see deviations_from_pypsa_eur.md
     LNG_engine_mix_new:
       otto_medium_speed: 0.5625
       otto_slow_speed: 0.260417
@@ -898,10 +896,10 @@ sector:
       otto_slow_speed: 0.260417
       diesel_slow_speed: 0.15625
       lbsi: 0.020833
-    methane_gwp100: 28
-    lifetime: 25
+    methane_gwp100: 28.0
+    lifetime: 25.0
     newbuild_share_per_year: 0.04
-    period_years: 5
+    period_years: 5.0
     existing_shares:
       LNG: 0.08
     existing_build_year: 2020
@@ -1208,7 +1206,7 @@ industry:
   biogas_as_gas: false
   reference_year: 2023
   oil_refining_emissions: 0.013
-  gas_upstream_emissions: 0
+  gas_upstream_emissions: 0.0
   additional_process_emissions:
   additional_process_emissions_year: 2024
 

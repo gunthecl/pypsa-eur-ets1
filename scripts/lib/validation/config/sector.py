@@ -259,7 +259,7 @@ class _ShippingEndogenousConfig(BaseModel):
             "lbsi": 0.026,
             "steam_turbine": 0.0001,
         },
-        description="Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS).",
+        description="Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS from 2026).",
     )
     LNG_engine_mix_new: dict[str, float] = Field(
         default_factory=lambda: {
@@ -268,7 +268,7 @@ class _ShippingEndogenousConfig(BaseModel):
             "diesel_slow_speed": 0.15625,
             "lbsi": 0.020833,
         },
-        description="Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1).",
+        description="Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
     )
     LNG_engine_mix_existing: dict[str, float] = Field(
         default_factory=lambda: {
@@ -277,7 +277,7 @@ class _ShippingEndogenousConfig(BaseModel):
             "diesel_slow_speed": 0.15625,
             "lbsi": 0.020833,
         },
-        description="Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1).",
+        description="Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
     )
     methane_gwp100: float = Field(
         28.0,

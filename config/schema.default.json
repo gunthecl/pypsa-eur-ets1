@@ -4914,6 +4914,86 @@
           "description": "The efficiency of oil-powered ships in the conversion of oil to meet shipping needs (propulsion). Base value derived from 2011.",
           "type": "number"
         },
+        "shipping_endogenous": {
+          "description": "Configuration for `sector.shipping_endogenous` settings.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Endogenous shipping fuel choice: one shipping demand bus per node (oil equivalent of the reference diesel ship), met by oil (any ship, no capacity cost) or by methanol, LNG and ammonia ships with their extra investment and fuel use (Danish Energy Agency maritime data sheets, container ship). Replaces the exogenous shipping shares.",
+              "type": "boolean"
+            },
+            "fuels": {
+              "description": "Alternative fuels with their own ships (methanol, LNG, ammonia).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "annual_distance_km": {
+              "default": 180000.0,
+              "description": "Annual distance of the reference container ship (km), to express the extra ship investment per MW of average fuel use.",
+              "type": "number"
+            },
+            "LNG_capex_premium": {
+              "default": 0.25,
+              "description": "Extra investment of an LNG dual-fuel ship as a share of the diesel ship (no Danish Energy Agency data sheet).",
+              "type": "number"
+            },
+            "LNG_engine_slip": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS from 2026).",
+              "type": "object"
+            },
+            "LNG_engine_mix_new": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+              "type": "object"
+            },
+            "LNG_engine_mix_existing": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+              "type": "object"
+            },
+            "methane_gwp100": {
+              "default": 28.0,
+              "description": "GWP100 of methane for the slip (IPCC AR5, as in Delegated Regulation (EU) 2020/1044, which the EU MRV/ETS rules for ships refer to).",
+              "type": "number"
+            },
+            "lifetime": {
+              "default": 25.0,
+              "description": "Lifetime of ships (years).",
+              "type": "number"
+            },
+            "newbuild_share_per_year": {
+              "default": 0.04,
+              "description": "New alternative-fuel ships per year at most this share of the shipping demand (fleet renewal).",
+              "type": "number"
+            },
+            "period_years": {
+              "default": 5.0,
+              "description": "Years between planning horizons, for the fleet renewal.",
+              "type": "number"
+            },
+            "existing_shares": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Base year: alternative-fuel ships in service, share of the shipping demand per fuel.",
+              "type": "object"
+            },
+            "existing_build_year": {
+              "default": 2020,
+              "description": "Build year of the alternative-fuel ships in service.",
+              "type": "integer"
+            }
+          }
+        },
         "aviation_demand_factor": {
           "default": 1.0,
           "description": "The proportion of demand for aviation compared to today's consumption.",
@@ -8298,6 +8378,86 @@
             "type": "string"
           },
           "type": "array"
+        }
+      }
+    },
+    "_ShippingEndogenousConfig": {
+      "description": "Configuration for `sector.shipping_endogenous` settings.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Endogenous shipping fuel choice: one shipping demand bus per node (oil equivalent of the reference diesel ship), met by oil (any ship, no capacity cost) or by methanol, LNG and ammonia ships with their extra investment and fuel use (Danish Energy Agency maritime data sheets, container ship). Replaces the exogenous shipping shares.",
+          "type": "boolean"
+        },
+        "fuels": {
+          "description": "Alternative fuels with their own ships (methanol, LNG, ammonia).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "annual_distance_km": {
+          "default": 180000.0,
+          "description": "Annual distance of the reference container ship (km), to express the extra ship investment per MW of average fuel use.",
+          "type": "number"
+        },
+        "LNG_capex_premium": {
+          "default": 0.25,
+          "description": "Extra investment of an LNG dual-fuel ship as a share of the diesel ship (no Danish Energy Agency data sheet).",
+          "type": "number"
+        },
+        "LNG_engine_slip": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS from 2026).",
+          "type": "object"
+        },
+        "LNG_engine_mix_new": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+          "type": "object"
+        },
+        "LNG_engine_mix_existing": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+          "type": "object"
+        },
+        "methane_gwp100": {
+          "default": 28.0,
+          "description": "GWP100 of methane for the slip (IPCC AR5, as in Delegated Regulation (EU) 2020/1044, which the EU MRV/ETS rules for ships refer to).",
+          "type": "number"
+        },
+        "lifetime": {
+          "default": 25.0,
+          "description": "Lifetime of ships (years).",
+          "type": "number"
+        },
+        "newbuild_share_per_year": {
+          "default": 0.04,
+          "description": "New alternative-fuel ships per year at most this share of the shipping demand (fleet renewal).",
+          "type": "number"
+        },
+        "period_years": {
+          "default": 5.0,
+          "description": "Years between planning horizons, for the fleet renewal.",
+          "type": "number"
+        },
+        "existing_shares": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Base year: alternative-fuel ships in service, share of the shipping demand per fuel.",
+          "type": "object"
+        },
+        "existing_build_year": {
+          "default": 2020,
+          "description": "Build year of the alternative-fuel ships in service.",
+          "type": "integer"
         }
       }
     },
@@ -11904,6 +12064,86 @@
           "default": 0.4,
           "description": "The efficiency of oil-powered ships in the conversion of oil to meet shipping needs (propulsion). Base value derived from 2011.",
           "type": "number"
+        },
+        "shipping_endogenous": {
+          "description": "Configuration for `sector.shipping_endogenous` settings.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Endogenous shipping fuel choice: one shipping demand bus per node (oil equivalent of the reference diesel ship), met by oil (any ship, no capacity cost) or by methanol, LNG and ammonia ships with their extra investment and fuel use (Danish Energy Agency maritime data sheets, container ship). Replaces the exogenous shipping shares.",
+              "type": "boolean"
+            },
+            "fuels": {
+              "description": "Alternative fuels with their own ships (methanol, LNG, ammonia).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "annual_distance_km": {
+              "default": 180000.0,
+              "description": "Annual distance of the reference container ship (km), to express the extra ship investment per MW of average fuel use.",
+              "type": "number"
+            },
+            "LNG_capex_premium": {
+              "default": 0.25,
+              "description": "Extra investment of an LNG dual-fuel ship as a share of the diesel ship (no Danish Energy Agency data sheet).",
+              "type": "number"
+            },
+            "LNG_engine_slip": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Methane slip per LNG engine type, share of the LNG burnt (FuelEU Maritime Annex II defaults, also used for the EU ETS from 2026).",
+              "type": "object"
+            },
+            "LNG_engine_mix_new": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Engine mix of new LNG ships, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+              "type": "object"
+            },
+            "LNG_engine_mix_existing": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Engine mix of the LNG ships in service in the base year, share of the LNG burnt per engine type (sums to 1). Default: shares of the LNG-fuelled fleet by vessel count (Kuittinen et al. 2023: 54/25/15/2 %, rescaled to 100 %).",
+              "type": "object"
+            },
+            "methane_gwp100": {
+              "default": 28.0,
+              "description": "GWP100 of methane for the slip (IPCC AR5, as in Delegated Regulation (EU) 2020/1044, which the EU MRV/ETS rules for ships refer to).",
+              "type": "number"
+            },
+            "lifetime": {
+              "default": 25.0,
+              "description": "Lifetime of ships (years).",
+              "type": "number"
+            },
+            "newbuild_share_per_year": {
+              "default": 0.04,
+              "description": "New alternative-fuel ships per year at most this share of the shipping demand (fleet renewal).",
+              "type": "number"
+            },
+            "period_years": {
+              "default": 5.0,
+              "description": "Years between planning horizons, for the fleet renewal.",
+              "type": "number"
+            },
+            "existing_shares": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Base year: alternative-fuel ships in service, share of the shipping demand per fuel.",
+              "type": "object"
+            },
+            "existing_build_year": {
+              "default": 2020,
+              "description": "Build year of the alternative-fuel ships in service.",
+              "type": "integer"
+            }
+          }
         },
         "aviation_demand_factor": {
           "default": 1.0,

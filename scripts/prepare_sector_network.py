@@ -8016,6 +8016,9 @@ def adjust_renewable_profiles(
                 )
                 variable_name = "Hydropower inflow"
 
+            else:
+                raise ValueError(f"No weather-year time series for carrier {carrier}")
+
             # Construct the path to the directory containing time series data
             dir_path = os.path.join(zenodo_timeseries, folder)
 
