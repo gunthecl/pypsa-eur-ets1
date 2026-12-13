@@ -267,7 +267,9 @@ def repo_path(path: Path | None) -> str | None:
     """Path relative to the repository root (as Snakemake targets and inputs)."""
     if path is None:
         return None
-    return Path(path).resolve().relative_to(REPO_ROOT).as_posix()
+    # absolute without resolving symlinks: a checkout whose resources/ or
+    # results/ link to another checkout keeps its paths inside the repository
+    return Path(os.path.abspath(path)).relative_to(REPO_ROOT).as_posix()
 
 
 def window_config(

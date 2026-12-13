@@ -219,3 +219,41 @@ def test_aviation_cap_published_figures_and_zero():
     assert msr.eu_aviation_cap_mt(2026) == pytest.approx(26.233302 - 1.330226)
     assert msr.eu_aviation_cap_mt(2024) == pytest.approx(26.233302 + 1.330226)
     assert msr.eu_aviation_cap_mt(2043) > 0 and msr.eu_aviation_cap_mt(2045) == 0
+
+
+# --- Commission proposal of 17 July 2026 (REVIEW_2026, --ets-review) ---
+
+
+def test_review_cap_follows_the_proposed_linear_reduction(monkeypatch):
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    ref = msr.REVIEW_LRF_REFERENCE_MT
+    assert msr.eu_ets_cap_mt(2030) == pytest.approx(849.051745)  # unchanged to 2030
+    assert msr.eu_ets_cap_mt(2030) - msr.eu_ets_cap_mt(2031) == pytest.approx(0.037 * ref)
+    assert msr.eu_ets_cap_mt(2035) - msr.eu_ets_cap_mt(2036) == pytest.approx(0.017 * ref)
+    assert msr.eu_ets_cap_mt(2049) > 0 and msr.eu_ets_cap_mt(2050) == 0
+
+
+def test_review_msr_thresholds_decline_from_2029(monkeypatch):
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    assert msr.intake_band_mt(2027) == (833.0, 1096.0)
+    assert msr.intake_band_mt(2028) == pytest.approx((833.0, 833.0 / 0.88))
+    assert msr.upper_threshold_mt(2030) == pytest.approx(833.0 * 0.96**2)
+    assert msr.release_volume_mt(2029) == pytest.approx(96.0)
+    # 12 % from 2028, with the 100 Mt minimum
+    assert msr.intake_decision_mt(2028, 1000.0) == pytest.approx(120.0)
+    assert msr.intake_decision_mt(2028, 900.0) == pytest.approx(67.0)
+
+
+def test_review_release_fills_the_gap_above_the_buffer(monkeypatch):
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    prev = msr.MsrState(year=2027, tnac_mt=350.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)
+    assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).state.release_decision_mt == pytest.approx(50.0)
+    prev = msr.MsrState(year=2027, tnac_mt=250.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)
+    assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).state.release_decision_mt == pytest.approx(100.0)
+
+
+def test_review_invalidation_above_700_from_2027(monkeypatch):
+    prev = msr.MsrState(year=2026, tnac_mt=900.0, msr_stock_mt=900.0, prelim_auction_mt=0.0)
+    assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(500.0)
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(200.0)

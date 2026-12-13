@@ -539,6 +539,12 @@ def main() -> None:
     parser.add_argument("--non-ets-policy", action="store_true")
     parser.add_argument("--uk-linked", action="store_true")
     parser.add_argument(
+        "--ets-review",
+        action="store_true",
+        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvc), "
+        "see run_rolling_msr --ets-review",
+    )
+    parser.add_argument(
         "--fuel-mandates",
         action="store_true",
         help="ReFuelEU Aviation and FuelEU Maritime mandates (run suffix _fm), "

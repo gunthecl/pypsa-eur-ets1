@@ -32,6 +32,10 @@ floor. The decision rule reproduces all three published decisions exactly:
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
 
+REVIEW_2026 (drivers: --ets-review, run suffix _rvc) switches the cap and the
+MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
+2030 (see the constants below the cap functions).
+
 Data:
   - MSR stock at the end of 2025: 400 Mt.
   - The EU ETS cap is a fixed, exogenous trajectory set by the Linear Reduction
@@ -112,11 +116,58 @@ EU_ETS_ONEOFF_REBASING_MT = {
 }  # 2024's own -90Mt rebasing is already baked into the base
 
 
-def _eu_ets_annual_reduction_mt(year: int) -> float:
+# --- Commission proposal COM(2026) 616 of 17 July 2026 (ETS Directive
+# 2003/87/EC and MSR Decision (EU) 2015/1814), the only source:
+# https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:52026PC0616
+# Cap: Art. 1(12)(b) (Art. 9): linear factor 3.7 % in 2031-2035 and 1.7 %
+# from 2036; the factor applies to the unchanged Art. 9 reference, i.e. the
+# one of today's 4.4 % (86 Mt/yr). Not modelled: 2.7 % from 2036 without
+# international credits (Art. 9b(4)), the 260 Mt for international credits
+# 2036-2040 (Art. 9b(1)), the waste incineration cap increase (Art. 9).
+# MSR: Art. 2(2) intake 12 %, band 833-947 Mt; Art. 2(3) release = 400 Mt -
+# TNAC between 300 and 400 Mt, 100 Mt below 300 Mt; from 2029 all these
+# thresholds and the release fall by 4 % a year (Annex, rounded to the
+# nearest Mt there, not here). The text gives no start year for the 12 %
+# rate; 2028 from recital 88 (lower buffer from 2028) and the Annex table
+# starting in 2028. Art. 2(1) (Decision Art. 1(4a)): the TNAC includes the
+# aviation allowances issued 2012-2023 and from 2024; the text gives no
+# number, the 173 Mt one-off reduction (applied to the end-2025 seed,
+# run_rolling_msr.seed_state) is a secondary-source estimate still to be
+# derived from registry data. Invalidation is not in COM(2026) 616: holdings
+# above 700 Mt from 2027 (final compromise text on COM(2026) 153, Council
+# doc. ST 14944/26 of 28 October 2026, assumed for the 2027 invalidation;
+# its recital 3a asks for an annual decrease, not specified, not modelled).
+# Art. 9c(1): 250 Mt auctioned 2031-2040 to buy removals, cancelled by the
+# Commission. Not extra supply here: the drivers credit removals against the
+# cap instead, up to the same volume in 2031-2040 (run_rolling_msr.
+# REVIEW_CREDIT_MAX_REAL_MT); the 10 Mt contingency of Art. 9c(2) not modelled.
+REVIEW_2026 = False
+REVIEW_LRF_REFERENCE_MT = 86.0 / 0.044  # cap reference of the linear reduction
+REVIEW_LRF = {2031: 0.037, 2036: 0.017}  # from the year given on
+REVIEW_MSR_FROM_YEAR = 2028  # 12 % intake rate, lower buffer
+REVIEW_DECLINE_FROM_YEAR = 2029  # thresholds, buffer and release -4 %/yr
+REVIEW_DECLINE_RATE = 0.04
+REVIEW_LOWER_BUFFER_MT = 300.0
+REVIEW_INVALIDATION_FROM_YEAR = 2027
+REVIEW_INVALIDATION_THRESHOLD_MT = 700.0
+REVIEW_TNAC_ADJUSTMENT_MT = -173.0
+
+
+def _review_lrf(year: int, review: bool | None = None) -> float | None:
+    """Review LRF in `year`, None under current law (review: default REVIEW_2026)."""
+    keys = [k for k in REVIEW_LRF if k <= year]
+    on = REVIEW_2026 if review is None else review
+    return REVIEW_LRF[max(keys)] if on and keys else None
+
+
+def _eu_ets_annual_reduction_mt(year: int, review: bool | None = None) -> float:
+    lrf = _review_lrf(year, review)
+    if lrf is not None:
+        return lrf * REVIEW_LRF_REFERENCE_MT
     return 84.0 if year <= 2027 else 86.0
 
 
-def eu_ets_cap_mt(year: int) -> float:
+def eu_ets_cap_mt(year: int, review: bool | None = None) -> float:
     """
     Real EU ETS cap (MtCO2) for `year`, via the Linear Reduction Factor
     trajectory anchored at the real published 2024 cap. Not valid before 2024.
@@ -126,12 +177,13 @@ def eu_ets_cap_mt(year: int) -> float:
     assumption, years beyond 2030 continue the same 2028-2030 rate (-86 Mt/yr)
     indefinitely, floored at 0 once that would otherwise go negative (around
     2039-2040) - not a real legislated figure, an extrapolation assumption.
+    review: the rules of the review proposal (default REVIEW_2026).
     """
     if year < EU_ETS_CAP_BASE_YEAR:
         raise ValueError(f"eu_ets_cap_mt only covers year >= {EU_ETS_CAP_BASE_YEAR}")
     cap = EU_ETS_CAP_BASE_MT
     for y in range(EU_ETS_CAP_BASE_YEAR + 1, year + 1):
-        cap -= _eu_ets_annual_reduction_mt(y)
+        cap -= _eu_ets_annual_reduction_mt(y, review)
         cap -= EU_ETS_ONEOFF_REBASING_MT.get(y, 0.0)
         cap = max(cap, 0.0)
     return cap
@@ -158,11 +210,50 @@ def eu_aviation_cap_mt(year: int) -> float:
     if year < EU_AVIATION_CAP_BASE_YEAR:
         return cap + EU_AVIATION_ANNUAL_REDUCTION_MT
     for y in range(EU_AVIATION_CAP_BASE_YEAR + 1, year + 1):
-        cap -= EU_AVIATION_ANNUAL_REDUCTION_MT * (1.0 if y <= 2027 else 4.4 / 4.3)
+        lrf = _review_lrf(y)
+        scale = lrf / 0.043 if lrf is not None else (1.0 if y <= 2027 else 4.4 / 4.3)
+        cap -= EU_AVIATION_ANNUAL_REDUCTION_MT * scale
     return max(cap, 0.0)
 
 
+def _review_msr(year: int) -> bool:
+    return REVIEW_2026 and year >= REVIEW_MSR_FROM_YEAR
+
+
+def _review_decline(year: int) -> float:
+    """Factor on the MSR thresholds and release volume (1 under current law)."""
+    if not REVIEW_2026:
+        return 1.0
+    return (1 - REVIEW_DECLINE_RATE) ** max(year - REVIEW_DECLINE_FROM_YEAR + 1, 0)
+
+
+def upper_threshold_mt(year: int) -> float:
+    return UPPER_THRESHOLD_MT * _review_decline(year)
+
+
+def lower_threshold_mt(year: int) -> float:
+    return LOWER_THRESHOLD_MT * _review_decline(year)
+
+
+def release_volume_mt(year: int) -> float:
+    return OUTTAKE_RATE_MT * _review_decline(year)
+
+
+def intake_band_mt(year: int) -> tuple[float, float]:
+    """
+    TNAC band (lower, upper] in which the intake is TNAC - upper threshold.
+    Current law: 833-1096 Mt. Proposal: up to where the rate takes over,
+    upper threshold / (1 - 12 %) (947 Mt at 833 Mt).
+    """
+    lower = upper_threshold_mt(year)
+    if _review_msr(year):
+        return lower, lower / (1 - intake_rate_for_year(year))
+    return lower, SPECIAL_REGIME_UPPER_MT
+
+
 def intake_rate_for_year(year: int) -> float:
+    if _review_msr(year):
+        return INTAKE_RATE_AFTER_CUTOVER
     return (
         INTAKE_RATE_BEFORE_CUTOVER
         if year <= INTAKE_RATE_CUTOVER_YEAR
@@ -171,6 +262,10 @@ def intake_rate_for_year(year: int) -> float:
 
 
 def min_intake_threshold_mt(year: int) -> float:
+    # proposal: the 100 Mt of the original Decision with the 12 % rate
+    # (assumption; the doubling to 200 Mt belongs to the 24 % rate)
+    if _review_msr(year):
+        return MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT
     return (
         MIN_INTAKE_THRESHOLD_BEFORE_CUTOVER_MT
         if year <= INTAKE_RATE_CUTOVER_YEAR
@@ -205,9 +300,10 @@ def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
     band = year >= SPECIAL_REGIME_START_YEAR and (
         year <= INTAKE_RATE_CUTOVER_YEAR or SPECIAL_REGIME_AFTER_CUTOVER
     )
-    if band and UPPER_THRESHOLD_MT < tnac_prev_mt <= SPECIAL_REGIME_UPPER_MT:
-        return tnac_prev_mt - UPPER_THRESHOLD_MT
-    if tnac_prev_mt > UPPER_THRESHOLD_MT:
+    upper, band_upper = intake_band_mt(year)
+    if band and upper < tnac_prev_mt <= band_upper:
+        return tnac_prev_mt - upper
+    if tnac_prev_mt > upper:
         volume = intake_rate_for_year(year) * tnac_prev_mt
         return volume if volume >= min_intake_threshold_mt(year) else 0.0
     return 0.0
@@ -289,10 +385,14 @@ def step(
     # 12 months from 1 September (Decision 2015/1814 Art. 1(6), (8)): 1/3 of
     # this year's decision (Sept-Dec) + 2/3 of last year's (Jan-Aug) ---
     pending_mt = 2 * prev_state.release_decision_mt / 3
-    if tnac_prev < LOWER_THRESHOLD_MT:
-        release_decision_mt = min(
-            OUTTAKE_RATE_MT, max(prev_state.msr_stock_mt - pending_mt, 0.0)
-        )
+    lower = lower_threshold_mt(year)
+    if tnac_prev < lower:
+        volume = release_volume_mt(year)
+        # proposal: between the lower buffer and the lower threshold only the
+        # gap to the threshold is released
+        if _review_msr(year) and tnac_prev >= REVIEW_LOWER_BUFFER_MT * _review_decline(year):
+            volume = min(volume, lower - tnac_prev)
+        release_decision_mt = min(volume, max(prev_state.msr_stock_mt - pending_mt, 0.0))
     else:
         release_decision_mt = 0.0
     outtake_mt = min(release_decision_mt / 3 + pending_mt, prev_state.msr_stock_mt)
@@ -307,6 +407,8 @@ def step(
                 "years >= 2024, which use the fixed 400Mt threshold instead."
             )
         cancellation_mt = max(prev_state.msr_stock_mt - AUCTIONED_MT_2022, 0.0)
+    elif REVIEW_2026 and year >= REVIEW_INVALIDATION_FROM_YEAR:
+        cancellation_mt = max(prev_state.msr_stock_mt - REVIEW_INVALIDATION_THRESHOLD_MT, 0.0)
     elif year > INVALIDATION_START_YEAR:
         cancellation_mt = max(
             prev_state.msr_stock_mt - INVALIDATION_THRESHOLD_FROM_2024_MT, 0.0

@@ -93,6 +93,12 @@ DEFAULT_CONFIG = REPO_ROOT / "config" / "config.ets_eur28.yaml"
 # zero cap (2040)
 CREDIT_MAX_REAL_MT = {2045: 50.0, 2060: 100.0}
 CREDIT_TAG = "_cr50to100"
+# with --ets-review: annual cap (real Mt/yr, anchors {year: Mt/yr}, linear in
+# between, 0 before the first, flat after the last) in place of the 250 Mt of
+# COM(2026) 616 Art. 9c(1) auctioned in 2031-2040 for removals: 2 Mt in 2031
+# rising to 48 Mt in 2040 (Art. 9c(4)), 250 Mt in all; then up to 100 Mt in
+# 2060 (assumption). A period's cap is the mean over its years (period_years)
+REVIEW_CREDIT_MAX_REAL_MT = {2031: 2.0, 2040: 48.0, 2060: 100.0}
 
 # stylised ETS cap of the myopic seed solve of the first period (model Mt/yr)
 SEED_CAP_MT = 1000.0
@@ -196,6 +202,8 @@ def seed_state() -> msr.MsrState:
     seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
     if "GB" in LINKED_ETS_COUNTRIES:
         seed = replace(seed, tnac_mt=seed.tnac_mt + UK_BANK_END_2025_MT)
+    if msr.REVIEW_2026:  # TNAC without the net aviation demand 2012-2023
+        seed = replace(seed, tnac_mt=seed.tnac_mt + msr.REVIEW_TNAC_ADJUSTMENT_MT)
     return seed
 
 
@@ -220,24 +228,34 @@ def pool_cap_mt(year: int) -> float:
     scope) the EU aviation allowances count too (run suffix _av).
     """
     aviation = msr.eu_aviation_cap_mt(year) if LINKED_TRANSPORT else 0.0
-    return msr.eu_ets_cap_mt(year) + aviation + sum(
-        outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES
+    return (
+        msr.eu_ets_cap_mt(year)
+        + aviation
+        + sum(outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES)
     )
 
 
 # Effort Sharing (ESR_CAP_MT): emissions relative to 2005. 2025 about -20 %
 # (EEA: -19.8 % in 2023, broadly unchanged in 2024), target -40 % in 2030; no
-# legislation after 2030, so the 2025-2030 pace continues (-4 % of 2005 per
-# year, zero in 2045). The cap is the model's seed-year level in this scope
-# scaled with the path.
+# legislation after 2030, so the path falls linearly from the 2030 target to
+# zero in 2050 (net zero of the European Climate Law, applied to this scope).
+# The cap is the model's seed-year level in this scope scaled with the path.
+# Option ESR_ZERO_YEAR (e.g. 2045 = the 2025-2030 pace of -4 % of 2005 per
+# year continued) moves the zero year.
 ESR_LEVEL_2025 = 0.80
 ESR_LEVEL_2030 = 0.60
+ESR_ZERO_YEAR_DEFAULT = 2050
 
 
 def esr_level(year: int) -> float:
     """Effort Sharing emissions relative to 2005 (path of ESR_CAP_MT)."""
-    pace = (ESR_LEVEL_2025 - ESR_LEVEL_2030) / 5
-    return max(ESR_LEVEL_2025 - pace * (year - 2025), 0.0)
+    if year <= 2030:
+        pace = (ESR_LEVEL_2025 - ESR_LEVEL_2030) / 5
+        return ESR_LEVEL_2025 - pace * (year - 2025)
+    zero_year = int(os.environ.get("ESR_ZERO_YEAR", ESR_ZERO_YEAR_DEFAULT))
+    if zero_year <= 2030:
+        raise ValueError(f"ESR_ZERO_YEAR must be after 2030, got {zero_year}")
+    return max(ESR_LEVEL_2030 * (zero_year - year) / (zero_year - 2030), 0.0)
 
 
 # _cr<N>: credit cap
@@ -397,28 +415,65 @@ BAND_EDGE_MARGIN_MT = 5.0
 MAX_JUMP_FACTOR = 10.0
 
 
-def credit_max_real_mt(period: int) -> float:
-    """Credit cap (real Mt/yr) of a period, from the CREDIT_MAX_REAL_MT anchors."""
-    years = sorted(CREDIT_MAX_REAL_MT)
-    if period <= years[0]:
-        return CREDIT_MAX_REAL_MT[years[0]]
-    if period >= years[-1]:
-        return CREDIT_MAX_REAL_MT[years[-1]]
-    lo = max(y for y in years if y <= period)
-    hi = min(y for y in years if y > period)
-    return CREDIT_MAX_REAL_MT[lo] + (
-        CREDIT_MAX_REAL_MT[hi] - CREDIT_MAX_REAL_MT[lo]
-    ) * (period - lo) / (hi - lo)
+def _interp(anchors: dict[int, float], x: int, before: float | None = None) -> float:
+    """Linear between {x: value} anchors, flat after the last; before the
+    first: `before` if given, else flat."""
+    xs = sorted(anchors)
+    if x < xs[0] and before is not None:
+        return before
+    if x <= xs[0]:
+        return anchors[xs[0]]
+    if x >= xs[-1]:
+        return anchors[xs[-1]]
+    lo = max(y for y in xs if y <= x)
+    hi = min(y for y in xs if y > x)
+    return anchors[lo] + (anchors[hi] - anchors[lo]) * (x - lo) / (hi - lo)
+
+
+def _review(review: bool | None) -> bool:
+    return msr.REVIEW_2026 if review is None else review
+
+
+def credit_max_real_mt(period: int, review: bool | None = None) -> float:
+    """
+    Credit cap (real Mt/yr) of a period, from the CREDIT_MAX_REAL_MT anchors
+    (review rules, default msr.REVIEW_2026: the mean of
+    REVIEW_CREDIT_MAX_REAL_MT over the period's years), times
+    ETS_CREDIT_CAP_SCALE (sensitivity tests; default 1).
+    """
+    scale = float(os.environ.get("ETS_CREDIT_CAP_SCALE", "1"))
+    if _review(review):
+        years = period_years(period)
+        return scale * sum(map(review_credit_max_annual_mt, years)) / len(years)
+    return scale * _interp(CREDIT_MAX_REAL_MT, period)
+
+
+def review_credit_max_annual_mt(year: int) -> float:
+    """Annual credit cap of --ets-review (real Mt/yr), REVIEW_CREDIT_MAX_REAL_MT."""
+    return _interp(REVIEW_CREDIT_MAX_REAL_MT, year, before=0.0)
+
+
+def credit_from_year(review: bool | None = None) -> int:
+    """
+    First period year of the removal credit: the year the current-law EU cap
+    reaches 0 (2040); under the review rules (default msr.REVIEW_2026) the
+    first period whose years (t-2..t+2) reach the first year of
+    REVIEW_CREDIT_MAX_REAL_MT (2029, so from period 2030).
+    """
+    if _review(review):
+        return min(REVIEW_CREDIT_MAX_REAL_MT) - 2
+    return next(y for y in range(2025, 2101) if msr.eu_ets_cap_mt(y, review=False) <= 0.0)
 
 
 def credit_env(horizons) -> dict[str, str]:
     """
-    Environment for crediting carbon removals against the ETS cap: from the
-    first period in which the real cap is 0, up to the credit cap of each
-    period (ETS_CREDIT_MAX_MT, model units).
+    Environment for crediting carbon removals against the ETS cap: from
+    period credit_from_year() on (2040 under current law, 2030 with
+    --ets-review), up to the credit cap of each period (ETS_CREDIT_MAX_MT,
+    real Mt/yr: credit_max_real_mt, times the GB factor when GB is linked).
     """
-    zero_cap = [y for y in horizons if msr.eu_ets_cap_mt(y) <= 0.0]
-    if not zero_cap:  # runs ending before the cap reaches 0
+    credit_years = [y for y in horizons if y >= credit_from_year()]
+    if not credit_years:  # runs ending before the credit starts
         return {}
     # --uk-linked: GB's removals count in the pool's credit, which grows by
     # GB's share as its own credit did (UK 2030 cap relative to the EU's)
@@ -429,7 +484,7 @@ def credit_env(horizons) -> dict[str, str]:
     )
     return {
         "ETS_CREDIT_REMOVALS": "1",
-        "ETS_CREDIT_REMOVALS_FROM_YEAR": str(min(zero_cap)),
+        "ETS_CREDIT_REMOVALS_FROM_YEAR": str(min(credit_years)),
         "ETS_CREDIT_MAX_MT": json.dumps(
             {str(p): credit_max_real_mt(p) * factor for p in horizons}
         ),
@@ -547,7 +602,7 @@ class SupplyUpdate:
         jumped, self.jumped = self.jumped, False
         target = None
         if self.previous_tnac is not None:
-            lower, upper = msr.UPPER_THRESHOLD_MT, msr.SPECIAL_REGIME_UPPER_MT
+            lower, upper = msr.intake_band_mt(period_years(y1)[-1] + 1)
             rate = msr_tnac[y1] - self.previous_tnac[y1]
             if jumped or not lower < msr_tnac[y1] <= upper or rate == 0:
                 # the change a jump causes says nothing about the drift
@@ -818,14 +873,17 @@ class RollingRun:
         self.horizons = [int(y) for y in config["planning_horizons"]]
         self.windows = list(zip(self.horizons[:-1], self.horizons[1:]))
         self.efuel_zero_rating = bool(getattr(args, "efuel_zero_rating", False))
-        # _ef: e-fuels from DAC/biogenic CO2 zero-rated in the ETS
-        ef = "_ef" if self.efuel_zero_rating else ""
+        # _ef: e-fuels from DAC/biogenic CO2 zero-rated in the ETS; _bm: with
+        # biomethane zero-rated as well (default, ETS_BIOMETHANE_ZERO_RATING)
+        bm = os.environ.get("ETS_BIOMETHANE_ZERO_RATING", "1") == "1"
+        ef = ("_ef_bm" if bm else "_ef") if self.efuel_zero_rating else ""
         # _fc: fossil CO2 captured but not stored charged at the source
         self.fossil_ccu_charge = bool(getattr(args, "fossil_ccu_charge", False))
         ef += "_fc" if self.fossil_ccu_charge else ""
         # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
         self.uk_linked = bool(getattr(args, "uk_linked", False))
         self.fuel_mandates = bool(getattr(args, "fuel_mandates", False))
+        self.ets_review = bool(getattr(args, "ets_review", False))
         ef += "_ukl" if self.uk_linked else ""
         # _fs: refining and oil and gas production emissions in the model
         # (industry.oil_refining_emissions and gas_upstream_emissions), so the
@@ -851,6 +909,9 @@ class RollingRun:
         # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
         # single-period seed has no mandate)
         conv += "_fm" if self.fuel_mandates else ""
+        # _rvc: cap and MSR of the Commission's ETS review proposal, its 250 Mt
+        # for removals as a removal credit cap (run only)
+        conv += "_rvc" if self.ets_review else ""
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
@@ -866,7 +927,8 @@ class RollingRun:
         self.results = REPO_ROOT / "results" / self.run
         self.cores = args.cores
         self.grid_path = (
-            Path(args.grid_path).resolve()
+            # absolute, not resolved: w.repo_path keeps symlinked paths
+            Path(os.path.abspath(args.grid_path))
             if args.grid_path
             else self.shared / "grid_path.csv"
         )
@@ -880,9 +942,9 @@ class RollingRun:
             limits = {int(y): float(v) for y, v in json.loads(args.seq_limit).items()}
             self.extra["sector"] = {"co2_sequestration_potential": limits}
             print(f"[ets] CO2 sequestration limits: {limits} Mt/yr", flush=True)
-        # shared resources built per run on top of PER_RUN (windows only, not
-        # the seed): snapshot_weightings for a run at another temporal
-        # resolution than the base (coarse pass of --warm-start)
+        # shared resources built per run on top of PER_RUN (windows and seed):
+        # snapshot_weightings for a run at another temporal resolution than
+        # the base (coarse pass of --warm-start)
         self.extra_exclude = list(getattr(args, "extra_exclude", None) or [])
         self.env = {}
 
@@ -950,7 +1012,8 @@ class RollingRun:
                         "name": self.seed_run,
                         "shared_resources": {
                             "policy": self.base,
-                            "exclude": w.PER_RUN,
+                            # --extra-exclude as for the windows (see __init__)
+                            "exclude": w.PER_RUN + self.extra_exclude,
                         },
                     },
                     "foresight": "myopic",
@@ -1041,13 +1104,14 @@ class RollingRun:
             f"{ {y: {c: round(v, 1) for c, v in cap.items()} for y, cap in caps.items()} }",
             flush=True,
         )
-        # removal credit as for the EU ETS, from the year the EU cap reaches 0:
-        # the EU credit cap scaled by the country's 2030 cap relative to the
-        # EU 2030 cap (model scope)
-        credit_years = [int(y) for y in years if msr.eu_ets_cap_mt(int(y)) <= 0.0]
+        # removal credit as for the EU ETS under current law (the review
+        # proposal does not apply to these markets), from the year the EU cap
+        # reaches 0: the EU credit cap scaled by the country's 2030 cap
+        # relative to the EU 2030 cap
+        credit_years = [int(y) for y in years if int(y) >= credit_from_year(review=False)]
         credit = {
             str(y): {
-                c: credit_max_real_mt(y)
+                c: credit_max_real_mt(y, review=False)
                 * outside_ets_cap_mt(c, 2030, self.ets_transport)
                 / msr.eu_ets_cap_mt(2030)
                 for c in OUTSIDE_ETS_COUNTRIES
@@ -1323,7 +1387,9 @@ def parse_args():
         action="store_true",
         help="zero-rate e-fuels made from CO2 of direct air capture or biogenic capture "
         "in the EU ETS (ETS_EFUEL_ZERO_RATING), jointly bounded with the removal "
-        "credits so no captured tonne counts twice (run and seed suffix _ef)",
+        "credits so no captured tonne counts twice (run and seed suffix _ef); "
+        "biomethane burnt by ETS users zero-rated too unless "
+        "ETS_BIOMETHANE_ZERO_RATING=0 (suffix _ef_bm)",
     )
     parser.add_argument(
         "--fossil-ccu-charge",
@@ -1372,6 +1438,12 @@ def parse_args():
         "mandates in every window (run suffix _fm), see fuel_mandates",
     )
     parser.add_argument(
+        "--ets-review",
+        action="store_true",
+        help="cap and MSR of the European Commission's ETS review proposal of "
+        "17 July 2026 (run suffix _rvc), see msr.REVIEW_2026",
+    )
+    parser.add_argument(
         "--interpolation",
         choices=msr.INTERPOLATION_METHODS,
         default=INTERPOLATION,
@@ -1395,6 +1467,7 @@ def apply_policy_options(rr: RollingRun, args) -> None:
     reads pool_cap_mt from this module). Before rr.seed().
     """
     global LINKED_TRANSPORT
+    msr.REVIEW_2026 = rr.ets_review
     # no scope scale: the real cap only fits a model that covers the whole ETS
     # scope, aviation and maritime included and the fuel supply
     if not args.ets_transport or not rr.fuel_supply:

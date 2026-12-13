@@ -34,6 +34,8 @@ Each block is switched on by an environment variable set by the drivers
     ESR_CAP_MT          EsrCap-<period>: Effort Sharing-like cap (all countries
                         in one pool, without the ETS-covered carriers, aviation,
                         shipping and the cracker plastics carbon)
+    ESR_NO_REMOVALS     EsrUncreditedRemoval-<period>: stored removals not
+                        credited to an ETS do not lower the EsrCap emissions
     ETS_CREDIT_REMOVALS removals (DAC, BECCS) credited against the ETS, from
                         ETS_CREDIT_REMOVALS_FROM_YEAR, at most ETS_CREDIT_MAX_MT
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
@@ -361,7 +363,8 @@ def _removal_credit_enabled(period=None):
     """
     Carbon removals are credited against the ETS cap if ETS_CREDIT_REMOVALS
     is set. For multi-period models, ETS_CREDIT_REMOVALS_FROM_YEAR restricts
-    the credit to periods from that year on (the year the cap reaches 0);
+    the credit to periods from that year on (set by the drivers: 2040, the
+    year the current-law cap reaches 0, or 2030 with the review rules);
     single-year (myopic) drivers switch it per horizon instead.
     """
     if os.environ.get("ETS_CREDIT_REMOVALS") != "1":
@@ -691,6 +694,41 @@ def _efuel_zero_rating_enabled():
     return os.environ.get("ETS_EFUEL_ZERO_RATING") == "1"
 
 
+# Biomethane zero-rating (with the e-fuel zero-rating; on by default, off with
+# ETS_BIOMETHANE_ZERO_RATING=0): biomass meeting the RED sustainability criteria has an emission
+# factor of zero in the EU ETS (Monitoring and Reporting Regulation (EU)
+# 2018/2066 as amended); biomethane injected into the gas grid can be claimed
+# by ETS gas users via purchase records.
+# The carbon of the gas made by biogas upgrading (gas output x the CO2
+# intensity of natural gas) may be zero-rated at the users of the gas pool.
+BIOMETHANE_CARRIERS = ["biogas to gas", "biogas to gas CC"]
+
+
+def _biomethane_zero_rating_enabled():
+    return os.environ.get("ETS_BIOMETHANE_ZERO_RATING", "1") == "1"
+
+
+def _biomethane_carbon(n, snapshots):
+    """tCO2 in the gas made from biogas in the snapshots, None if off or absent."""
+    if not _biomethane_zero_rating_enabled():
+        return None
+    links = n.links[n.links.carrier.isin(BIOMETHANE_CARRIERS)]
+    if links.empty:
+        return None
+    # both upgrading links take the carbon of their gas output out of the
+    # atmosphere ("biogas to gas CC": efficiency3 net of the captured CO2)
+    plain = links[links.carrier == "biogas to gas"]
+    if not plain.empty:
+        intensity = float(-plain.efficiency2.iloc[0])
+    else:
+        cc = links.iloc[0]
+        intensity = float(-(cc.efficiency3 + cc.efficiency2))
+    gas = _co2_port_flows(
+        n, snapshots, lambda L: L.carrier.isin(BIOMETHANE_CARRIERS), "gas", 1
+    )
+    return None if gas is None else gas * intensity
+
+
 def _efuel_zero_rating(n, snapshots, name, horizon=None):
     """
     ETS emissions of e-fuels zero-rated in the snapshots (tCO2), a
@@ -704,7 +742,9 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
     The joint bound with the removal credits - zero-rated tonnes plus
     credited removals at most the CO2 captured by DAC and BECCS, so no tonne
     counts both as removal and as e-fuel - is added once all credits exist
-    (_efuel_origin_constraints). None if no pool has synthesis links.
+    (_efuel_origin_constraints). The gas pool has one more variable for
+    biomethane (_biomethane_carbon), kept out of that bound and sharing the
+    pool's user bound. None if no pool has synthesis links or biomethane.
     """
     if name in n.model.variables:
         return n.model[name]
@@ -715,7 +755,8 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
         ccu = _co2_port_flows(
             n, snapshots, lambda L, s=synthesis: L.carrier.isin(s), "co2 stored", -1
         )
-        if ccu is None:
+        bio = _biomethane_carbon(n, snapshots) if pool == "gas" else None
+        if ccu is None and bio is None:
             continue
         port_map = {c: ETS_CO2_PORTS[c] for c in users if c in ETS_CO2_PORTS}
         rate = _emission_rate_variable(n, port_map, f"EfuelUserRate-{pool}", horizon)
@@ -726,10 +767,19 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
                 weighting.values, dims="snapshot", coords={"snapshot": snapshots}
             )
         use = (rate.sel(snapshot=snapshots) * w).sum()
-        z = n.model.add_variables(lower=0, name=f"{name}-{pool}")
-        n.model.add_constraints(z - ccu <= 0, name=f"{name}-{pool}-ccu")
-        n.model.add_constraints(z - use <= 0, name=f"{name}-{pool}-use")
-        pools.append(z)
+        claimed = []
+        if ccu is not None:
+            z = n.model.add_variables(lower=0, name=f"{name}-{pool}")
+            n.model.add_constraints(z - ccu <= 0, name=f"{name}-{pool}-ccu")
+            claimed.append(z)
+        if bio is not None:
+            # biogenic carbon of biomethane, not backed by captured CO2 (kept
+            # out of the origin bound, _efuel_origin_constraints)
+            zb = n.model.add_variables(lower=0, name=f"{name}-biomethane")
+            n.model.add_constraints(zb - bio <= 0, name=f"{name}-biomethane-carbon")
+            claimed.append(zb)
+        pools += claimed
+        n.model.add_constraints(sum(claimed) - use <= 0, name=f"{name}-{pool}-use")
     if not pools:
         return None
     total = n.model.add_variables(lower=0, name=name)
@@ -846,6 +896,56 @@ def _fossil_ccu_constraints(n, horizon=None):
         )
 
 
+# Removals outside the Effort Sharing scope (ESR_NO_REMOVALS=1, test option):
+# by default every removal not credited to an ETS stays in the "co2
+# atmosphere" balance of EsrCap and lowers the Effort Sharing emissions, so
+# credited and uncredited removals are interchangeable and the ETS price is
+# tied to the Effort Sharing price. The Effort Sharing Regulation counts no
+# technical removals (only a limited LULUCF flexibility), so with this option
+# stored removals not credited to an ETS count nowhere. E-fuels from DAC or
+# biogenic CO2 burnt in non-ETS sectors stay carbon-neutral there: only CO2
+# that is sequestered is taken out.
+def _esr_no_removals_enabled():
+    return os.environ.get("ESR_NO_REMOVALS") == "1"
+
+
+def _esr_removal_constraints(n):
+    """
+    Per period: EsrUncreditedRemoval-<period> (added to the Effort Sharing
+    emissions) at least the CO2 sequestered beyond the credited removals (EU
+    ETS, UK/Swiss) and the fossil CO2 stored - the storage backs the credits
+    first, then fossil capture (as _fossil_ccu_constraints: fossil CO2 not
+    stored is the charge plus the non-ETS part), the rest is uncredited
+    removal. All modelled countries, which share the storage.
+    """
+    all_snapshots = n.model["Link-p"].indexes["snapshot"]
+    for name in [v for v in n.model.variables if re.fullmatch(r"EsrUncreditedRemoval-\d{4}", v)]:
+        period = int(name.rsplit("-", 1)[1])
+        snapshots = all_snapshots[all_snapshots.get_level_values("period") == period]
+        seq = _co2_port_flows(
+            n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
+        )
+        if seq is None:
+            continue
+        rhs = seq
+        fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
+        if fossil is not None:
+            rhs = rhs - fossil
+            for v in (f"EtsFossilCcuCharge-{period}", f"EtsFossilCcuOutside-{period}"):
+                if v in n.model.variables:
+                    rhs = rhs + n.model[v]
+        for v in n.model.variables:
+            if v == f"EtsRemovalCredit-{period}" or (
+                v.startswith("OutsideEtsCredit-") and v.endswith(f"-{period}")
+            ):
+                rhs = rhs - n.model[v]
+        n.model.add_constraints(n.model[name] - rhs >= 0, name=f"{name}-bound")
+        print(
+            f"{name}: stored removals not credited to an ETS left out of EsrCap",
+            flush=True,
+        )
+
+
 def _ets_charges(n, period=None):
     """
     What is added to the gross ETS emissions of one period (or of a
@@ -899,6 +999,8 @@ def _efuel_origin_constraints(n):
             snapshots = snapshots[snapshots.get_level_values("period") == period]
         captured = _co2_port_flows(n, snapshots, _is_removal, "co2 stored", 1)
         lhs = n.model[name]
+        if f"{name}-biomethane" in n.model.variables:
+            lhs = lhs - n.model[f"{name}-biomethane"]
         # fossil CO2 already charged at its source backs zero-rated fuel too
         if _fossil_ccu_charge_enabled():
             lhs = lhs - _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
@@ -1623,6 +1725,11 @@ def custom_extra_functionality(n, snapshots, snakemake):
             for name in n.model.variables:
                 if name.startswith("OutsideEtsCredit-") and name.endswith(f"-{period}"):
                     lhs = lhs + n.model[name]
+            # ESR_NO_REMOVALS: bounded in _esr_removal_constraints
+            if _esr_no_removals_enabled():
+                lhs = lhs + n.model.add_variables(
+                    lower=0, name=f"EsrUncreditedRemoval-{period}"
+                )
             n.model.add_constraints(
                 lhs <= float(cap_mt) * 1e6 * nyears, name=f"EsrCap-{period}"
             )
@@ -1638,6 +1745,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # --- fossil CCU source charge: lower bound, once every credit exists ---
     if _fossil_ccu_charge_enabled():
         _fossil_ccu_constraints(n, horizon)
+    # --- ESR_NO_REMOVALS bound: after all credit and fossil CCU variables exist ---
+    if _esr_no_removals_enabled():
+        _esr_removal_constraints(n)
     # --- transport fuel mandates (TRANSPORT_FUEL_MANDATES, test) ---
     _transport_fuel_mandates(n)
 

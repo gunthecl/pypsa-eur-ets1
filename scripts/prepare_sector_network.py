@@ -6208,10 +6208,16 @@ def add_cement_industry(
 
     # Capital costs
     discount_rate = 0.04
+    # investment 263 EUR(2010) per t/yr of cement capacity (with CCS 558)
+    # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf
+    # annualised, then per unit of link capacity (t limestone/h): x 8760 h/yr x
+    # t cement per t limestone (the link's efficiency)
     capex_cement = (
-        eur2025(263, 2010) * calculate_annuity(lifetime_cement, discount_rate)
-    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement (2010 euros)
-    # * 8760 h/a (?)
+        eur2025(263, 2010)
+        * calculate_annuity(lifetime_cement, discount_rate)
+        * 8760
+        / 1.28
+    )
     min_part_load_cement = options["min_part_load_cement"]
     gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
 
@@ -6228,7 +6234,7 @@ def add_cement_industry(
         p_min_pu=min_part_load_cement,
         capital_cost=capex_cement,
         efficiency=1
-        / 1.28,  # kt limestone/ kt clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974
+        / 1.28,  # t cement per t limestone (1.28 t limestone per t output, see cement_plant_flows) https://www.sciencedirect.com/science/article/pii/S2214157X22005974
         efficiency2=-gas_per_limestone,
         efficiency3=co2_per_limestone,
         lifetime=lifetime_cement,
@@ -6574,9 +6580,15 @@ def add_hvc(
         carrier="naphtha steam cracker",
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
-        capital_cost=eur2025(2050 * 0.8865, 2017) / naphtha_to_hvc,
-        # capex 2050 USD/t HVC (2017, x 0.8865 EUR/USD) https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
-        # Raillard Cazanove says 725 but prices were too low
+        # investment 2050 USD(2017) per t/yr of HVC capacity (x 0.8865 EUR/USD)
+        # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
+        # (Raillard Cazanove says 725 but prices were too low); annualised over
+        # 30 years at 4 % (as the cement plant), then per MW of naphtha input:
+        # x 8760 h/yr / MWh naphtha per t HVC
+        capital_cost=eur2025(2050 * 0.8865, 2017)
+        * calculate_annuity(30, 0.04)
+        * 8760
+        / naphtha_to_hvc,
         efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
         efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
         # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
@@ -7048,6 +7060,7 @@ def add_shipping_endogenous(
     # fleet renewal: new alternative-fuel ships of this horizon (horizons
     # period_years apart; the base year has none, add_existing_shipping_fleet)
     years = float(cfg["period_years"])
+    newbuild_max = float(cfg["newbuild_share_per_year"]) * years * p_set
     n.add(
         "Bus", alternative, location=nodes, carrier="shipping alternative", unit="MWh_LHV"
     )
@@ -7058,7 +7071,7 @@ def add_shipping_endogenous(
         bus1=demand,
         carrier="shipping alternative fleet",
         p_nom_extendable=True,
-        p_nom_max=(float(cfg["newbuild_share_per_year"]) * years * p_set).values,
+        p_nom_max=newbuild_max.values,
         lifetime=lifetime,
     )
 
@@ -7097,6 +7110,10 @@ def add_shipping_endogenous(
             efficiency=efficiency,
             capital_cost=capital_cost,
             p_nom_extendable=True,
+            # new ships of one fuel at most the fleet renewal of this horizon
+            # (fuel input); without it a ship type with no extra cost over the
+            # diesel ship (methanol from 2040) has an arbitrary capacity
+            p_nom_max=(newbuild_max / efficiency).values,
             lifetime=lifetime,
         )
         if fuel == "methanol":
@@ -7137,6 +7154,11 @@ def add_existing_shipping_fleet(n: pypsa.Network, options: dict, baseyear: int) 
     demand.index = demand.index.str.removesuffix(" shipping")
     fleet = n.links.index[n.links.carrier == "shipping alternative fleet"]
     n.links.loc[fleet, "p_nom_max"] = 0.0
+    new_ships = n.links.index[
+        n.links.carrier.isin([f"shipping {fuel}" for fuel in cfg["fuels"]])
+        & n.links.p_nom_extendable
+    ]
+    n.links.loc[new_ships, "p_nom_max"] = 0.0
     build_year = int(cfg["existing_build_year"])
     total = pd.Series(0.0, index=demand.index)
     for fuel, share in cfg.get("existing_shares", {}).items():

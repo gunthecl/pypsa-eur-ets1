@@ -308,3 +308,32 @@ def test_fuel_mandates_period_means():
         "synthetic": 0.35,
         "shipping": pytest.approx(0.8 * r.w.MARITIME_ETS_COVERAGE, abs=1e-4),
     }
+
+
+def test_review_credit_cap(monkeypatch):
+    # current law: 50 Mt/yr to 2045, linear to 100 in 2060, from 2040
+    assert r.credit_max_real_mt(2040) == pytest.approx(50.0)
+    assert r.credit_from_year() == 2040
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    # review: 250 Mt in 2031-2040 rising to 48 Mt, then linear to 100 in 2060
+    annual = [r.review_credit_max_annual_mt(y) for y in range(2031, 2041)]
+    assert annual[0] == pytest.approx(2.0) and annual[-1] == pytest.approx(48.0)
+    assert sum(annual) == pytest.approx(250.0)
+    assert r.review_credit_max_annual_mt(2030) == 0.0
+    assert r.review_credit_max_annual_mt(2050) == pytest.approx(74.0)
+    assert r.review_credit_max_annual_mt(2070) == pytest.approx(100.0)
+    # period caps: means over t-2..t+2, from period 2030
+    assert r.credit_max_real_mt(2030) == pytest.approx((2.0 + 2.0 + 46 / 9) / 5)
+    assert 5 * sum(r.credit_max_real_mt(p) for p in (2030, 2035)) + sum(
+        r.review_credit_max_annual_mt(y) for y in (2038, 2039, 2040)
+    ) == pytest.approx(250.0)
+    env = r.credit_env([2025, 2030, 2035])
+    assert env["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2030"
+
+
+def test_outside_credit_keeps_current_law(monkeypatch):
+    # markets outside the pool (UK, Swiss ETS) keep the current-law credit
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    assert r.credit_from_year() == 2029
+    assert r.credit_from_year(review=False) == 2040
+    assert r.credit_max_real_mt(2040, review=False) == pytest.approx(50.0)

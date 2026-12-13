@@ -604,6 +604,219 @@ def add_load_balance_components(n, config, sign=1):
         )
 
 
+INDUSTRY_RETIREMENT_CARRIERS = [
+    "BF-BOF",
+    "EAF",
+    "DRI",
+    "cement plant",
+    "naphtha steam cracker",
+    "Haber-Bosch",
+    "SMR",
+    "SMR CC",
+    "gas to methanol",
+    "methanolisation",
+]
+
+
+def allow_industry_retirement(n: pypsa.Network) -> None:
+    """
+    Option INDUSTRY_EARLY_RETIREMENT=<first year> (run tag _er): the
+    minimum load of industrial plants applies only in the period they are
+    built in (plants older than <first year> count as built then); later
+    their output may fall to zero, i.e. they can retire early. Multi-period
+    networks only (perfect foresight and every rolling window), so PF and RW
+    treat plants alike; the single-period seed is unchanged. The fixed costs
+    of a plant are sunk, so retiring saves only its operating costs.
+    """
+    first_year = os.environ.get("INDUSTRY_EARLY_RETIREMENT")
+    if not first_year or n.investment_periods.empty:
+        return
+    links = n.links.index[
+        n.links.carrier.isin(INDUSTRY_RETIREMENT_CARRIERS) & (n.links.p_min_pu > 0)
+    ]
+    if links.empty:
+        return
+    build_period = n.links.loc[links, "build_year"].clip(lower=int(first_year))
+    period = n.snapshots.get_level_values(0).to_numpy()[:, None]
+    p_min = pd.DataFrame(
+        np.where(
+            period == build_period.to_numpy()[None, :],
+            n.links.loc[links, "p_min_pu"].to_numpy()[None, :],
+            0.0,
+        ),
+        index=n.snapshots,
+        columns=links,
+    )
+    n.links_t.p_min_pu = pd.concat(
+        [n.links_t.p_min_pu.drop(columns=links, errors="ignore"), p_min], axis=1
+    )
+    logger.info(
+        f"Industry early retirement: minimum load only in the build period for "
+        f"{len(links)} links ({', '.join(sorted(n.links.carrier[links].unique()))})"
+    )
+
+
+# Industry transition limit (INDUSTRY_TRANSITION_LIMIT="1" for the defaults or
+# "<share>[,<share 2030>]", run tag _itl): industrial decarbonisation cannot happen all at once. Per
+# sector, the low-carbon routes built in a model year (new vintage, build_year
+# = period) may serve at most <share> of the sector's size, 2030 at most
+# <share 2030> (first-of-a-kind projects); default 0.25 per 5-year period (a
+# whole sector takes at least 20 years, about one reinvestment cycle of large
+# plants) and 0.10 in 2030. Size = the sector's demand in the model year
+# (load of the product), for hydrogen the H2 for industry plus the H2 the
+# Haber-Bosch plants need for the ammonia demand. A route's capacity counts
+# in product served at full load: outputs by their efficiency (DRI's HBI as
+# steel through the EAF ratio), capture units
+# by the product whose process emissions they capture (the conventional
+# route's emissions per product). Multi-period networks only, from 2030 on
+# (PF and every rolling window); conventional plants and electrolysis are
+# not limited.
+INDUSTRY_TRANSITION_SHARES = (0.25, 0.10)
+INDUSTRY_TRANSITION_FIRST_YEAR = 2030
+# carrier: (sector, kind, detail) - kind "output": product made, "capture":
+# conventional route whose process emissions the unit captures
+INDUSTRY_TRANSITION_ROUTES = {
+    "DRI": ("steel", "output", "HBI"),
+    "steel process emissions CC": ("steel", "capture", "BF-BOF"),
+    "cement process emissions CC": ("cement", "capture", "cement plant"),
+    "HVC process emissions CC": ("HVC", "capture", "naphtha steam cracker"),
+    "methanol-to-olefins/aromatics": ("HVC", "output", "HVC"),
+    "SMR CC": ("H2", "output", "H2"),
+    "gas for industry CC": ("gas for industry", "output", "gas for industry"),
+    "solid biomass for industry CC": (
+        "solid biomass for industry",
+        "output",
+        "solid biomass for industry",
+    ),
+}
+
+
+def industry_transition_shares() -> tuple[float, float] | None:
+    """(share per period, share in INDUSTRY_TRANSITION_FIRST_YEAR) or None if off."""
+    value = os.environ.get("INDUSTRY_TRANSITION_LIMIT")
+    if not value:
+        return None
+    if value == "1":
+        return INDUSTRY_TRANSITION_SHARES
+    parts = [float(v) for v in value.split(",")]
+    return (parts[0], parts[1] if len(parts) > 1 else parts[0])
+
+
+def _port_efficiency(n: pypsa.Network, links: pd.DataFrame, bus_carrier: str) -> pd.Series:
+    """Efficiency of each link to its port(s) at buses of bus_carrier (0 if none)."""
+    eff = pd.Series(0.0, index=links.index)
+    for col in [c for c in links.columns if re.fullmatch(r"bus[1-9]\d*", c)]:
+        k = col[3:]
+        eff_col = "efficiency" if k == "1" else f"efficiency{k}"
+        if eff_col not in links:
+            continue
+        at = links[col].map(n.buses.carrier) == bus_carrier
+        eff = eff + links[eff_col].where(at, 0.0)
+    return eff
+
+
+def _period_load(n: pypsa.Network, carrier: str, period: int) -> float:
+    """Mean demand of the loads of carrier in period (per hour, all nodes)."""
+    loads = n.loads.index[n.loads.carrier == carrier]
+    if loads.empty:
+        return 0.0
+    sns = n.snapshots[n.snapshots.get_level_values(0) == period]
+    w = n.snapshot_weightings.generators.loc[sns]
+    p = n.get_switchable_as_dense("Load", "p_set", sns)[loads]
+    return float(p.sum(axis=1).mul(w).sum() / w.sum())
+
+
+def industry_transition_terms(
+    n: pypsa.Network, shares: tuple[float, float]
+) -> list[tuple[str, int, pd.Series, float]]:
+    """
+    (sector, period, product served per unit of p_nom of each new extendable
+    route link, limit in product per hour) for every sector and model year
+    from INDUSTRY_TRANSITION_FIRST_YEAR on.
+    """
+    links = n.links
+    factor = {}
+    for carrier, (sector, kind, detail) in INDUSTRY_TRANSITION_ROUTES.items():
+        route = links[links.carrier == carrier]
+        if route.empty:
+            continue
+        if kind == "output":
+            a = _port_efficiency(n, route, detail)
+            if detail == "HBI":
+                eaf = links[links.carrier == "EAF"]
+                ratio = (
+                    _port_efficiency(n, eaf, "steel") / -_port_efficiency(n, eaf, "HBI")
+                ).replace([np.inf, -np.inf], np.nan).dropna()
+                if ratio.empty:
+                    logger.warning(f"IndustryTransition: no EAF, {carrier} not limited")
+                    continue
+                a = a * float(ratio.mean())
+        else:
+            conv = links[links.carrier == detail]
+            emitted = route.bus0.map(n.buses.carrier).iloc[0]
+            per_product = _port_efficiency(n, conv, emitted) / _port_efficiency(
+                n, conv, sector
+            )
+            per_product = per_product.replace([np.inf, -np.inf], np.nan).dropna()
+            per_product = per_product[per_product > 0]
+            if per_product.empty:
+                continue
+            a = pd.Series(1.0 / float(per_product.mean()), index=route.index)
+        factor[carrier] = a[a > 0]
+
+    # hydrogen: industrial demand = H2 for industry + H2 of the Haber-Bosch
+    # plants for the ammonia demand
+    hb = links[links.carrier == "Haber-Bosch"]
+    h2_per_nh3 = 0.0
+    if not hb.empty:
+        ratio = -_port_efficiency(n, hb, "H2") / _port_efficiency(n, hb, "NH3")
+        ratio = ratio.replace([np.inf, -np.inf], np.nan).dropna()
+        h2_per_nh3 = float(ratio.mean()) if not ratio.empty else 0.0
+
+    terms = []
+    for period in n.investment_periods:
+        if period < INDUSTRY_TRANSITION_FIRST_YEAR:
+            continue
+        share = shares[1] if period == INDUSTRY_TRANSITION_FIRST_YEAR else shares[0]
+        sectors = {}
+        for carrier, a in factor.items():
+            sector = INDUSTRY_TRANSITION_ROUTES[carrier][0]
+            new = links.loc[a.index]
+            new = new[new.p_nom_extendable & (new.build_year == period)]
+            if not new.empty:
+                sectors.setdefault(sector, []).append(a[new.index])
+        for sector, parts in sectors.items():
+            if sector == "H2":
+                size = _period_load(n, "H2 for industry", period) + h2_per_nh3 * (
+                    _period_load(n, "NH3", period)
+                )
+            else:
+                size = _period_load(n, sector, period)
+            if size <= 0:
+                continue
+            terms.append((sector, int(period), pd.concat(parts), share * size))
+    return terms
+
+
+def add_industry_transition_limit(n: pypsa.Network) -> None:
+    """Industry transition limit (INDUSTRY_TRANSITION_LIMIT), see above."""
+    shares = industry_transition_shares()
+    if shares is None or not n._multi_invest:
+        return
+    p_nom = n.model["Link-p_nom"]
+    dim = "name" if PYPSA_V1 else "Link-ext"
+    for sector, period, a, limit in industry_transition_terms(n, shares):
+        coef = xr.DataArray(a.values, coords={dim: a.index}, dims=dim)
+        lhs = (p_nom.loc[a.index] * coef).sum()
+        n.model.add_constraints(
+            lhs <= limit, name=f"IndustryTransition-{sector}-{period}"
+        )
+        logger.info(
+            f"IndustryTransition-{sector}-{period}: new low-carbon routes serve at "
+            f"most {limit:.1f} (product per hour; {len(a)} links)"
+        )
+
+
 def prepare_network(
     n: pypsa.Network,
     config: dict,
@@ -613,7 +826,7 @@ def prepare_network(
     co2_sequestration_potential: dict[str, float],
     limit_max_growth: dict[str, Any] | None = None,
     rolling_horizon: bool = False,
-) -> None:
+) -> dict:
     """
     Prepare network with various constraints and modifications.
 
@@ -634,9 +847,12 @@ def prepare_network(
 
     Returns
     -------
-    pypsa.Network
-        Modified PyPSA network with added constraints
+    dict
+        The noise added to the costs (noisy_costs), keyed by (component,
+        attribute), for remove_cost_noise after the solve
     """
+    allow_industry_retirement(n)
+
     if "clip_p_max_pu" in solve_opts:
         for df in (
             n.generators_t.p_max_pu,
@@ -674,21 +890,24 @@ def prepare_network(
             p_nom=1e6,
         )
 
+    cost_noise = {}
     if solve_opts.get("noisy_costs"):
         for t in n.components:
             # if 'capital_cost' in t.static:
             #    t.static['capital_cost'] += 1e1 + 2.*(np.random.random(len(t.static)) - 0.5)
             if "marginal_cost" in t.static:
-                t.static["marginal_cost"] += 1e-2 + 2e-3 * (
-                    np.random.random(len(t.static)) - 0.5
-                )
+                noise = 1e-2 + 2e-3 * (np.random.random(len(t.static)) - 0.5)
+                t.static["marginal_cost"] += noise
+                cost_noise[(t.name, "marginal_cost")] = pd.Series(noise, t.static.index)
 
         for t in n.components[["Line", "Link"]]:
             if t.static.empty:
                 continue
-            t.static["capital_cost"] += (
+            noise = (
                 1e-1 + 2e-2 * (np.random.random(len(t.static)) - 0.5)
             ) * t.static["length"]
+            t.static["capital_cost"] += noise
+            cost_noise[(t.name, "capital_cost")] = pd.Series(noise, t.static.index)
 
     if solve_opts.get("nhours"):
         nhours = solve_opts["nhours"]
@@ -718,6 +937,21 @@ def prepare_network(
         n.storage_units.state_of_charge_initial = 0
         n.stores.e_cyclic = False
         n.stores.e_initial = 0
+
+    return cost_noise
+
+
+def remove_cost_noise(n: pypsa.Network, cost_noise: dict) -> None:
+    """
+    Take the noise of noisy_costs out of the solved network before it is
+    saved: myopic and rolling runs carry solved assets into the next solve,
+    which adds noise again, so older assets would accumulate it (about 0.01
+    EUR/MWh per solve) and look dearer to operate than new ones.
+    """
+    for (component, attr), noise in cost_noise.items():
+        static = n.components[component].static
+        idx = noise.index.intersection(static.index)
+        static.loc[idx, attr] -= noise[idx]
 
 
 def add_CCL_constraints(
@@ -1468,6 +1702,7 @@ def extra_functionality(
         if config.get("perfect_foresight", {}).get("retrofit_gas_boilers", True):
             add_retrofit_gas_boiler_constraint(n, snapshots)
         add_dc_vintage_expansion_limit(n)
+        add_industry_transition_limit(n)
     else:
         add_co2_atmosphere_constraint(n, snapshots)
 
@@ -1913,6 +2148,48 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             logger.info(f"Bank at end of period (Mt): {config['ets_bank_mt_by_year']}")
 
 
+# component constraints per snapshot (nodal balances, dispatch limits): too
+# large to dump and read through the bus prices instead
+_PER_SNAPSHOT_COMPONENTS = (
+    "Bus-", "Generator-", "Link-", "Store-", "StorageUnit-", "Line-",
+    "Transformer-", "Kirchhoff",
+)
+
+
+def dump_duals(n: pypsa.Network, directory: str) -> None:
+    """
+    Diagnostic (env ETS_DUALS_DIR): write the non-zero duals of all
+    constraints without a snapshot dimension (custom constraints, global
+    constraints, capacity and energy bounds) and of the custom constraints
+    with one (summed over snapshots) to <directory>/duals_<periods>.csv, in
+    objective units (present value).
+    """
+    frames = []
+    # each constraint's own dual: n.model.dual rebuilds and aligns the duals
+    # of all constraints on every access
+    for name, con in n.model.constraints.items():
+        if "snapshot" in con.dims and name.startswith(_PER_SNAPSHOT_COMPONENTS):
+            continue
+        dual = con.dual
+        if "snapshot" in dual.dims:
+            dual = dual.sum("snapshot")
+        s = dual.to_series() if dual.ndim else pd.Series([float(dual)], index=[""])
+        s = s[s.abs() > 1e-6]
+        if len(s):
+            frames.append(
+                pd.DataFrame(
+                    {"constraint": name, "index": s.index.map(str), "dual": s.values}
+                )
+            )
+    if not frames:
+        return
+    periods = "_".join(str(p) for p in n.investment_periods) or "single"
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"duals_{periods}.csv")
+    pd.concat(frames).to_csv(path, index=False)
+    logger.info(f"Constraint duals written to {path}")
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from scripts._helpers import mock_snakemake
@@ -1939,7 +2216,7 @@ if __name__ == "__main__":
         convert_lines_to_transport_links(n)
 
     # Prepare network (settings before solving)
-    prepare_network(
+    cost_noise = prepare_network(
         n,
         config=snakemake.config,
         solve_opts=snakemake.params.solving["options"],
@@ -2076,7 +2353,14 @@ if __name__ == "__main__":
         )
 
     record_ets_results(n, snakemake.config, condition)
+    if (
+        str(getattr(condition, "value", condition)) == "optimal"
+        and n.model is not None
+        and os.environ.get("ETS_DUALS_DIR")
+    ):
+        dump_duals(n, os.environ["ETS_DUALS_DIR"])
 
+    remove_cost_noise(n, cost_noise)
     n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
     n.export_to_netcdf(snakemake.output.network)
 
