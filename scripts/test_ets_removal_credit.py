@@ -163,3 +163,12 @@ def test_sparse_rates_only_in_credit_periods(monkeypatch):
         periods = n.model[name].indexes["snapshot"].get_level_values("period")
         assert set(periods) == {2045}
         assert len(periods) == HOURS
+
+
+def test_ets_counts_the_uncaptured_emissions_of_every_capture_route():
+    """A process emissions carrier in the ETS comes with its capture unit, so
+    the uncaptured share and the CO2 of its heat count as well."""
+    vents = [c for c in cef.ETS_CO2_PORTS if c.endswith("process emissions")]
+    assert "steel process emissions" in vents
+    for carrier in vents:
+        assert cef.ETS_CO2_PORTS.get(f"{carrier} CC") == ("bus1", "efficiency"), carrier

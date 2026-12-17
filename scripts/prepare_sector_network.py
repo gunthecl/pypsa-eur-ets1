@@ -6058,11 +6058,11 @@ def add_steel_industry(
         costs.at["cement capture", "electricity-input"]
         + costs.at["cement capture", "compression-electricity-input"]
     )  # MWh_el / tCO2
-    heat_input = (
-        costs.at["cement capture", "heat-input"]
-        - costs.at["cement capture", "compression-heat-output"]
-    )  # MWh_th / tCO2
+    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 captured
+    capture_rate = costs.at["cement capture", "capture_rate"]
 
+    # regeneration heat from a gas boiler whose CO2 is vented with the
+    # uncaptured share (as for the cracker capture)
     n.add(
         "Link",
         nodes,
@@ -6071,15 +6071,17 @@ def add_steel_industry(
         bus1="co2 atmosphere",
         bus2=spatial.co2.nodes,
         bus3=nodes,
+        bus4=spatial.gas.df.loc[nodes, "nodes"].values,
         carrier="steel process emissions CC",
         p_nom_extendable=True,
-        # annualised cost per tCO2/h of process CO2 (the overnight "investment"
-        # was used here before, 8.6x too high)
+        # annualised cost per tCO2/h of process CO2
         capital_cost=costs.at["cement capture", "capital_cost"],
-        efficiency=1 - costs.at["cement capture", "capture_rate"],
-        efficiency2=costs.at["cement capture", "capture_rate"],
-        efficiency3=-electricity_input
-        * costs.at["cement capture", "capture_rate"],  # MWh el/tCO2 in
+        efficiency=1
+        - capture_rate
+        + heat_input * capture_rate * costs.at["gas", "CO2 intensity"],
+        efficiency2=capture_rate,
+        efficiency3=-electricity_input * capture_rate,  # MWh el/tCO2 in
+        efficiency4=-heat_input * capture_rate,  # MWh gas/tCO2 in
         lifetime=costs.at["cement capture", "lifetime"],
     )
 

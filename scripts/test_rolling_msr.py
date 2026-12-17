@@ -74,7 +74,13 @@ def flat_price_model(start_tnac, share, price=52.0):
 
 
 def run_window(
-    solve, monkeypatch, max_iterations=20, jump=True, gap_tol=50.0, interpolation="line"
+    solve,
+    monkeypatch,
+    max_iterations=20,
+    jump=True,
+    gap_tol=50.0,
+    interpolation="line",
+    bank=None,
 ):
     # the iteration tests were set up with the "line" interpolation (their
     # fixed points depend on the annual path); "midpoint" is tested separately
@@ -84,14 +90,14 @@ def run_window(
     monkeypatch.setattr(r, "BAND_JUMP_AFTER", 3 if jump else 99)
     seed = msr.seed_state_from_published_tnac(r.LAST_HISTORIC_YEAR)
     steps = r.simulate_msr(seed, sorted(COMMITTED), COMMITTED)
-    bank = seed.tnac_mt + sum(
+    start = seed.tnac_mt + sum(
         s.auctioned_mt + s.free_allocated_mt - COMMITTED[s.year] for s in steps
     )
     supply = {
         p: sum(msr.eu_ets_cap_mt(y) for y in ys) / len(ys) for p, ys in YEARS.items()
     }
     return r.iterate_window(
-        solve, Y1, Y2, YEARS, bank, COMMITTED, seed, supply, log=lambda m: None
+        solve, Y1, Y2, YEARS, start, COMMITTED, seed, supply, log=lambda m: None, bank=bank
     )
 
 
@@ -337,3 +343,20 @@ def test_outside_credit_keeps_current_law(monkeypatch):
     assert r.credit_from_year() == 2029
     assert r.credit_from_year(review=False) == 2040
     assert r.credit_max_real_mt(2040, review=False) == pytest.approx(50.0)
+
+
+class SlowBank:
+    """Industrial bank whose premium needs `solves` solves."""
+
+    def __init__(self, solves):
+        self.left = solves
+
+    def observe(self, res, log):
+        self.left -= 1
+        return self.left <= 0
+
+
+def test_a_settled_msr_is_no_limit_cycle_while_the_premium_is_searched(monkeypatch):
+    out = run_window(linear_model(1500.0, 1400.0, 2.0), monkeypatch, bank=SlowBank(12))
+    assert out.converged
+    assert out.iterations == 12

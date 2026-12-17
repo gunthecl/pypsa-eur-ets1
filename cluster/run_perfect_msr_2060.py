@@ -18,7 +18,9 @@ Per iteration:
    undamped unless the gap stops shrinking (then halved). Converged when the
    solve's and the MSR's TNAC, both without the floor at zero, agree within
    50 Mt (--gap-tol) at the end of every period, or at a fixed point - the
-   same test as the rolling driver.
+   same test as the rolling driver - and, with --investment-booster or
+   --industrial-bank-ccfds, every vintage's premium meets its budget
+   (scripts/industrial_bank.py).
 Intermediate iterations use BarConvTol 1e-4; after convergence one final solve
 with the converged supply uses 1e-5.
 
@@ -140,10 +142,12 @@ class PerfectRun:
         supply_real: dict[int, float],
         bank_real: float,
         keep_as: Path,
+        extra_env: dict[str, str] | None = None,
     ) -> dict:
         """One solve over all periods, the bank starting at bank_real."""
         rr, horizons = self.rr, self.horizons
         env = rr.common_env()
+        env.update(extra_env or {})
         env["PYPSA_SKIP_IIS"] = "1"  # infeasible: fail at once, no IIS
         env["GRID_PATH_IDLE_FIX"] = (
             "1"  # no capacity for links not active in any period
@@ -188,6 +192,7 @@ class PerfectRun:
             "bank_model_mt": {
                 p: n.meta.get("ets_bank_mt_by_year", {}).get(str(p)) for p in horizons
             },
+            "industrial_bank_avoided_mt": n.meta.get("industrial_bank_avoided_mt", {}),
         }
         del n
         return out
@@ -330,6 +335,14 @@ def run(args) -> None:
             "relaxation": SUPPLY_RELAXATION,
             "history": [],
         }
+        # first premiums of the industrial bank: those of the PF guess, if any
+        if args.initial_guess.startswith("pf:"):
+            source = json.loads(Path(args.initial_guess.removeprefix("pf:")).read_text())
+            state["industrial_bank_premium"] = source.get("industrial_bank_premium", {})
+    bank = rolling.industrial_bank(rr, state.get("industrial_bank_premium"))
+    if bank:
+        vintages = [v for v in bank.volumes if v in horizons]
+        bank.start(update=vintages, required=vintages)
     loose = pr.overlay(seed, 1.0e-4)
     tight = pr.overlay(seed, 1.0e-5)
     print(
@@ -344,7 +357,13 @@ def run(args) -> None:
             f"[pfmsr] iteration {k}: supply (real Mt/yr) { {p: round(s, 1) for p, s in supply_real.items()} }",
             flush=True,
         )
-        res = pr.solve(loose, supply_real, bank_real, networks / f"iteration_{k:02d}.nc")
+        res = pr.solve(
+            loose,
+            supply_real,
+            bank_real,
+            networks / f"iteration_{k:02d}.nc",
+            bank.env(horizons) if bank else None,
+        )
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, msr_supply, _, msr_raw = msr_response(
             net_real, horizons, args.interpolation
@@ -382,8 +401,13 @@ def run(args) -> None:
                 "max_gap_mt": worst,
             }
         )
+        budget_met = True
+        if bank:
+            budget_met = bank.observe(res)
+            state["history"][-1]["industrial_bank"] = bank.report()
+            state["industrial_bank_premium"] = bank.saved()
         state["iteration"] = k
-        if worst <= args.gap_tol or fixed_point:
+        if budget_met and (worst <= args.gap_tol or fixed_point):
             state["converged"] = True
         else:
             # halve the step when the largest gap stops shrinking
@@ -413,7 +437,9 @@ def run(args) -> None:
     if not state["final_done"]:
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
         print("[pfmsr] final solve with BarConvTol 1e-5", flush=True)
-        res = pr.solve(tight, supply_real, bank_real, networks / "final.nc")
+        res = pr.solve(
+            tight, supply_real, bank_real, networks / "final.nc", bank.env(horizons) if bank else None
+        )
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, _, steps, _ = msr_response(net_real, horizons, args.interpolation)
         state["final"] = {
@@ -474,7 +500,8 @@ def main() -> None:
         "--initial-guess",
         default="cap",
         help='"cap", "rolling:<rolling_msr_summary.json>" or "pf:<pfmsr_state.json>" '
-        "(e.g. a converged 200-segment PF run: coarse then fine, run name _pfguess)",
+        "(e.g. a converged 200-segment PF run: coarse then fine, run name _pfguess; "
+        "also gives the first industrial bank premiums)",
     )
     parser.add_argument(
         "--no-tunnel", action="store_true", help="local run: no licence tunnel"
@@ -522,7 +549,7 @@ def main() -> None:
     parser.add_argument(
         "--no-credit",
         action="store_true",
-        help="no removal credit against the ETS cap (diagnostics)",
+        help="no removal credit against the ETS cap (diagnostics, run suffix _nocr)",
     )
     parser.add_argument(
         "--seq-limit",
@@ -541,7 +568,7 @@ def main() -> None:
     parser.add_argument(
         "--ets-review",
         action="store_true",
-        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvc), "
+        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvd), "
         "see run_rolling_msr --ets-review",
     )
     parser.add_argument(
@@ -550,6 +577,7 @@ def main() -> None:
         help="ReFuelEU Aviation and FuelEU Maritime mandates (run suffix _fm), "
         "see run_rolling_msr.fuel_mandates",
     )
+    rolling.add_bank_arguments(parser)
     parser.add_argument("--efuel-zero-rating", action="store_true")
     parser.add_argument("--fossil-ccu-charge", action="store_true")
     parser.add_argument(

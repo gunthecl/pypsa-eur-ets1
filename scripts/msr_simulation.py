@@ -13,7 +13,6 @@ ETS law:
   - Lower threshold: 400 MtCO2
   - Intake rate: 24% of TNAC, extended through 2030 by the Fit-for-55 revision;
     the rate drops to 12% only after 2030
-  - Minimum intake threshold: 200 MtCO2 until 2030, 100 after (no intake below it)
   - Outtake rate: 100 MtCO2, released like the intake over 12 months from
     1 September (Art. 1(6) and (8)): R_y/3 + 2 R_{y-1}/3 in calendar year y
   - Invalidation (cancellation): starts in 2023. In 2023, allowances held in the
@@ -23,16 +22,15 @@ ETS law:
 INTAKE TIMING: the Commission decides an intake volume V_x
 in May of year x from the TNAC at the end of x-1 (intake_decision_mt) and
 withholds it from 1 Sept x to 31 Aug x+1, so the calendar-year intake is
-I_y = V_y/3 + 2 V_{y-1}/3, capped at the auctioned volume. The
-200 Mt (100 Mt after 2030) minimum is a threshold (no intake below it), not a
-floor. The decision rule reproduces all three published decisions exactly:
+I_y = V_y/3 + 2 V_{y-1}/3, capped at the auctioned volume. The decision rule
+reproduces all three published decisions exactly:
 24% of TNAC 2023 (1111.74) = 266.82 (2024), 24% of TNAC 2024 (1148.05) =
 275.53 (2025), TNAC 2025 - 833 = 190.49 (2026); see test_msr_simulation.py.
 
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
 
-REVIEW_2026 (drivers: --ets-review, run suffix _rvc) switches the cap and the
+REVIEW_2026 (drivers: --ets-review, run suffix _rvd) switches the cap and the
 MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
 2030 (see the constants below the cap functions).
 
@@ -59,13 +57,9 @@ SPECIAL_REGIME_START_YEAR = 2024  # 833-1096 band: intake = TNAC - 833
 INTAKE_RATE_CUTOVER_YEAR = 2030  # 24% through this year, 12% after (Fit-for-55)
 INTAKE_RATE_BEFORE_CUTOVER = 0.24
 INTAKE_RATE_AFTER_CUTOVER = 0.12
-# Minimum intake volume (Decision 2015/1814 Art. 1(5): no intake "unless the
-# number ... would be less than 100 million", doubled until 31.12.2030 by
-# Decision 2023/852). A THRESHOLD - below it the intake is zero, not a floor.
-MIN_INTAKE_THRESHOLD_BEFORE_CUTOVER_MT = 200.0
-MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT = 100.0
-# Assumption: the 833-1096 band also applies after 2030 (not settled in law;
-# with the 12% rate it creates a step at 1096 Mt: 263 vs 131.5 Mt).
+# The 833-1096 band also applies after 2030 (Decision 2015/1814 Art. 1(5): only
+# the doubling of the rate ends in 2030); with the 12% rate it creates a step
+# at 1096 Mt: 263 vs 131.5 Mt.
 SPECIAL_REGIME_AFTER_CUTOVER = True
 # Auction share of the cap (rest freely allocated): linear from 50% in 2025 to
 # 100% in 2040 (assumption). Only limits the intake (allowances can only be
@@ -117,7 +111,7 @@ EU_ETS_ONEOFF_REBASING_MT = {
 
 
 # --- Commission proposal COM(2026) 616 of 17 July 2026 (ETS Directive
-# 2003/87/EC and MSR Decision (EU) 2015/1814), the only source:
+# 2003/87/EC and MSR Decision (EU) 2015/1814), source except for the invalidation:
 # https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:52026PC0616
 # Cap: Art. 1(12)(b) (Art. 9): linear factor 3.7 % in 2031-2035 and 1.7 %
 # from 2036; the factor applies to the unchanged Art. 9 reference, i.e. the
@@ -127,16 +121,17 @@ EU_ETS_ONEOFF_REBASING_MT = {
 # MSR: Art. 2(2) intake 12 %, band 833-947 Mt; Art. 2(3) release = 400 Mt -
 # TNAC between 300 and 400 Mt, 100 Mt below 300 Mt; from 2029 all these
 # thresholds and the release fall by 4 % a year (Annex, rounded to the
-# nearest Mt there, not here). The text gives no start year for the 12 %
-# rate; 2028 from recital 88 (lower buffer from 2028) and the Annex table
-# starting in 2028. Art. 2(1) (Decision Art. 1(4a)): the TNAC includes the
-# aviation allowances issued 2012-2023 and from 2024; the text gives no
-# number, the 173 Mt one-off reduction (applied to the end-2025 seed,
-# run_rolling_msr.seed_state) is a secondary-source estimate still to be
-# derived from registry data. Invalidation is not in COM(2026) 616: holdings
-# above 700 Mt from 2027 (final compromise text on COM(2026) 153, Council
-# doc. ST 14944/26 of 28 October 2026, assumed for the 2027 invalidation;
-# its recital 3a asks for an annual decrease, not specified, not modelled).
+# nearest Mt there, not here; it ends in 2040, the decline goes on here).
+# 12 % rate and lower buffer from 2028 (detailed explanation of the proposal).
+# Art. 2(1) (Decision Art. 1(4a)): the TNAC includes the net aviation demand of
+# 2012-2023, which lowers the TNAC of 2027 by 173 Mt and applies from 2028
+# (detailed explanation). These allowances are already used, so the bank is
+# lower from the start (run_rolling_msr.seed_state); only the TNAC the MSR
+# decides on still contains them until the 2027 decision (decision_tnac_mt).
+# Invalidation is not in COM(2026) 616: holdings above 700 Mt from 2027
+# (COM(2026) 153 as adopted, PE-CONS 67/26: from its entry into force, assumed
+# before the 2027 invalidation; its recital 4 asks for an annual decrease, not
+# specified, not modelled).
 # Art. 9c(1): 250 Mt auctioned 2031-2040 to buy removals, cancelled by the
 # Commission. Not extra supply here: the drivers credit removals against the
 # cap instead, up to the same volume in 2031-2040 (run_rolling_msr.
@@ -151,6 +146,13 @@ REVIEW_LOWER_BUFFER_MT = 300.0
 REVIEW_INVALIDATION_FROM_YEAR = 2027
 REVIEW_INVALIDATION_THRESHOLD_MT = 700.0
 REVIEW_TNAC_ADJUSTMENT_MT = -173.0
+# Investment Booster, phase 1 of the Industrial Decarbonisation Bank
+# (COM(2026) 616 Art. 10cc(1), --investment-booster): 400 Mt auctioned in
+# 2028-2030 from what is left of the free-allocation buffer (Art. 10a(5b)) and
+# then the New Entrants Reserve (Art. 10a(7)). Neither the published TNAC nor
+# the cap here holds these reserves, so it is extra supply, spread evenly
+INVESTMENT_BOOSTER = False
+INVESTMENT_BOOSTER_MT = (400.0, range(2028, 2031))
 
 
 def _review_lrf(year: int, review: bool | None = None) -> float | None:
@@ -165,6 +167,15 @@ def _eu_ets_annual_reduction_mt(year: int, review: bool | None = None) -> float:
     if lrf is not None:
         return lrf * REVIEW_LRF_REFERENCE_MT
     return 84.0 if year <= 2027 else 86.0
+
+
+def extra_supply_mt(year: int) -> float:
+    """
+    Allowances brought to market in `year` outside the cap: the Investment
+    Booster with INVESTMENT_BOOSTER (also under current law).
+    """
+    total, years = INVESTMENT_BOOSTER_MT
+    return total / len(years) if INVESTMENT_BOOSTER and year in years else 0.0
 
 
 def eu_ets_cap_mt(year: int, review: bool | None = None) -> float:
@@ -261,16 +272,15 @@ def intake_rate_for_year(year: int) -> float:
     )
 
 
-def min_intake_threshold_mt(year: int) -> float:
-    # proposal: the 100 Mt of the original Decision with the 12 % rate
-    # (assumption; the doubling to 200 Mt belongs to the 24 % rate)
-    if _review_msr(year):
-        return MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT
-    return (
-        MIN_INTAKE_THRESHOLD_BEFORE_CUTOVER_MT
-        if year <= INTAKE_RATE_CUTOVER_YEAR
-        else MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT
-    )
+def decision_tnac_mt(year: int, tnac_prev_mt: float) -> float:
+    """
+    TNAC the MSR decisions of `year` use. Review rules: the simulated TNAC is
+    net of the aviation demand 2012-2023, the published one only from the 2028
+    decision on.
+    """
+    if REVIEW_2026 and year < REVIEW_MSR_FROM_YEAR:
+        return tnac_prev_mt - REVIEW_TNAC_ADJUSTMENT_MT
+    return tnac_prev_mt
 
 
 def auction_share(year: int) -> float:
@@ -292,8 +302,7 @@ def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
     Intake volume decided in May of `year` from the TNAC at the end of year-1
     (Decision 2015/1814 Art. 1(5) as amended), withheld from 1 Sept `year` to
     31 Aug `year`+1:
-      TNAC > 1096 (or > 833 before the band existed): rate * TNAC, but zero if
-        that is below the minimum-intake threshold (200 Mt until 2030, 100 after)
+      TNAC > 1096 (or > 833 before the band existed): rate * TNAC
       833 < TNAC <= 1096: TNAC - 833
       otherwise: 0
     """
@@ -304,8 +313,7 @@ def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
     if band and upper < tnac_prev_mt <= band_upper:
         return tnac_prev_mt - upper
     if tnac_prev_mt > upper:
-        volume = intake_rate_for_year(year) * tnac_prev_mt
-        return volume if volume >= min_intake_threshold_mt(year) else 0.0
+        return intake_rate_for_year(year) * tnac_prev_mt
     return 0.0
 
 
@@ -376,7 +384,8 @@ def step(
     # --- Intake: 1/3 of this year's decision (Sept-Dec) + 2/3 of last year's
     # (Jan-Aug), at most the volume up for auction ---
     tnac_prev = prev_state.tnac_mt
-    decision_mt = intake_decision_mt(year, tnac_prev)
+    tnac_decision = decision_tnac_mt(year, tnac_prev)
+    decision_mt = intake_decision_mt(year, tnac_decision)
     intake_mt = min(decision_mt / 3 + 2 * prev_state.decision_mt / 3, prelim_auction_mt)
 
     # --- Outtake: decided in May from the TNAC at the end of y-1 (also at
@@ -386,12 +395,12 @@ def step(
     # this year's decision (Sept-Dec) + 2/3 of last year's (Jan-Aug) ---
     pending_mt = 2 * prev_state.release_decision_mt / 3
     lower = lower_threshold_mt(year)
-    if tnac_prev < lower:
+    if tnac_decision < lower:
         volume = release_volume_mt(year)
         # proposal: between the lower buffer and the lower threshold only the
         # gap to the threshold is released
-        if _review_msr(year) and tnac_prev >= REVIEW_LOWER_BUFFER_MT * _review_decline(year):
-            volume = min(volume, lower - tnac_prev)
+        if _review_msr(year) and tnac_decision >= REVIEW_LOWER_BUFFER_MT * _review_decline(year):
+            volume = min(volume, lower - tnac_decision)
         release_decision_mt = min(volume, max(prev_state.msr_stock_mt - pending_mt, 0.0))
     else:
         release_decision_mt = 0.0

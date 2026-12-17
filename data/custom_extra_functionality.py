@@ -66,6 +66,7 @@ LINK_DIM = "name" if PYPSA_V1 else "Link"
 # carrier -> (bus port that connects to the 'co2' atmosphere bus, matching efficiency attribute)
 INDUSTRY_CO2_PORTS = {
     "steel process emissions": ("bus1", "efficiency"),
+    "steel process emissions CC": ("bus1", "efficiency"),
     "cement process emissions": ("bus1", "efficiency"),
     "cement process emissions CC": ("bus1", "efficiency"),
     # "HVC to air" (end-of-life plastics, waste incineration) is outside ETS1:

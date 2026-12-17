@@ -47,6 +47,7 @@ from scripts._helpers import (
     get,
     set_scenario_config,
 )
+from scripts.add_electricity import calculate_annuity
 
 logger = logging.getLogger(__name__)
 
@@ -817,6 +818,204 @@ def add_industry_transition_limit(n: pypsa.Network) -> None:
         )
 
 
+# Industrial Decarbonisation Bank (INDUSTRIAL_BANK, scripts/industrial_bank.py):
+# premium per tonne of direct emissions avoided by new industrial plants. A
+# plant's avoided emissions per unit of its input flow (bus0) are its
+# products times the direct emissions per unit of the product's conventional
+# route below, minus its own direct emissions (flows to the atmosphere or a
+# process emissions bus); a plant that takes in a process emissions bus (a
+# capture unit) avoids that input minus what it vents. Conventional plants
+# avoid 0; nothing is charged to a plant above its benchmark. The conversion
+# steps without a vintage (fossil syngas for DRI) are shared by all plants of
+# the route: their direct emissions are charged at the mean premium of the
+# vintages under contract in the period. Products without an emitting route
+# (NH3 from H2, HBI) avoid nothing themselves; hydrogen from electrolysis is
+# not an industrial plant here.
+INDUSTRIAL_BANK_ROUTES = {
+    "steel": "BF-BOF",
+    "cement": "cement plant",
+    "HVC": "naphtha steam cracker",
+    "H2": "SMR",
+    "methanol": "gas to methanol",
+    "gas for industry": "gas for industry",
+}
+INDUSTRIAL_BANK_CARRIERS = INDUSTRY_RETIREMENT_CARRIERS + ["gas for industry CC"]
+
+
+def _emission_bus(carrier: str) -> bool:
+    return carrier == "co2" or carrier.endswith("process emissions")
+
+
+def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
+    """Avoided direct emissions (t CO2 per unit of bus0 flow) of the industry
+    links (INDUSTRIAL_BANK_CARRIERS and the process emissions capture units)."""
+    # the conventional routes themselves avoid nothing (whatever their vintage)
+    links = n.links[
+        (
+            n.links.carrier.isin(INDUSTRIAL_BANK_CARRIERS)
+            | n.links.carrier.str.endswith("process emissions CC")
+        )
+        & ~n.links.carrier.isin(INDUSTRIAL_BANK_ROUTES.values())
+    ]
+    ports = [c[3:] for c in n.links.columns if re.fullmatch(r"bus[1-9]\d*", c)]
+
+    def outputs(frame: pd.DataFrame) -> list[tuple[pd.Series, pd.Series]]:
+        """(bus carrier, efficiency) of every output port."""
+        return [
+            (
+                frame[f"bus{k}"].map(n.buses.carrier).fillna(""),
+                frame["efficiency" if k == "1" else f"efficiency{k}"].clip(lower=0),
+            )
+            for k in ports
+        ]
+
+    def emissions(frame: pd.DataFrame) -> pd.Series:
+        return sum(eff.where(bus.map(_emission_bus), 0.0) for bus, eff in outputs(frame))
+
+    benchmark = {}
+    for product, route in INDUSTRIAL_BANK_ROUTES.items():
+        conventional = n.links[n.links.carrier == route]
+        made = sum(eff.where(bus == product, 0.0) for bus, eff in outputs(conventional))
+        rate = (emissions(conventional) / made)[made > 0]
+        if not rate.empty:
+            benchmark[product] = float(rate.median())
+    credit = sum(
+        eff * bus.map(benchmark).fillna(0.0) for bus, eff in outputs(links)
+    ) + links.bus0.map(n.buses.carrier).map(_emission_bus).astype(float)
+    avoided = credit - emissions(links)
+    # plants: no charge above the benchmark; shared steps: charge only
+    avoided = avoided.clip(lower=0).where(
+        np.isfinite(links.lifetime), avoided.clip(upper=0)
+    )
+    return avoided[avoided.abs() > 1e-6]
+
+
+def _industrial_bank_setting(n: pypsa.Network) -> tuple[int, dict[int, float], float] | None:
+    """INDUSTRIAL_BANK of a multi-period solve: contract years, premium (EUR/t)
+    per vintage and WACC cut (as a fraction); None if off."""
+    setting = json.loads(os.environ.get("INDUSTRIAL_BANK", "{}"))
+    if not setting or n.investment_periods.empty:
+        return None
+    premiums = {int(v): p for v, p in setting["premium_eur_per_t"].items()}
+    return setting["contract_years"], premiums, setting.get("wacc_cut", 0.0)
+
+
+def _under_contract(vintage: int, period: int, contract: int) -> bool:
+    return vintage <= period < vintage + contract
+
+
+def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
+    """Premium x avoided emissions (EUR per unit of bus0 flow) per snapshot
+    and link; None if off."""
+    setting = _industrial_bank_setting(n)
+    if setting is None:
+        return None
+    contract, premiums, _ = setting
+    a = industrial_bank_coefficients(n)
+    period = n.snapshots.get_level_values(0).to_numpy()
+    rates = pd.DataFrame(0.0, index=n.snapshots, columns=a.index)
+    vintaged = np.isfinite(n.links.lifetime[a.index])
+    build = n.links.build_year[a.index]
+    shared = a.index[~vintaged]
+    for p in n.investment_periods:
+        active = {v: q for v, q in premiums.items() if _under_contract(v, p, contract)}
+        for v, premium in active.items():
+            cols = a.index[vintaged & (build == v)]
+            rates.loc[period == p, cols] = premium * a[cols].to_numpy()
+        if active:
+            rates.loc[period == p, shared] = np.mean(list(active.values())) * a[shared].to_numpy()
+    return rates.loc[:, (rates != 0).any()]
+
+
+def add_industrial_bank_premium(n: pypsa.Network) -> None:
+    """INDUSTRIAL_BANK: the premium lowers the marginal cost of the plants
+    under contract (raises it for the shared fossil steps) in the contract
+    periods, so the objective counts the payments as a negative cost."""
+    rates = _industrial_bank_rates(n)
+    if rates is None or rates.empty:
+        return
+    base = n.get_switchable_as_dense("Link", "marginal_cost")[rates.columns]
+    others = n.links_t.marginal_cost.drop(columns=rates.columns, errors="ignore")
+    n.links_t.marginal_cost = pd.concat([others, base - rates], axis=1)
+    logger.info(
+        f"Industrial Decarbonisation Bank: premium on {rates.shape[1]} links "
+        f"({', '.join(sorted(n.links.carrier[rates.columns].unique()))})"
+    )
+
+
+# fixed costs (share of the investment per year, cost data) of the routes the
+# bank pays a premium to
+INDUSTRIAL_BANK_FOM = {
+    "EAF": 0.30,
+    "SMR CC": 0.05,
+    "methanolisation": 0.03,
+    "cement process emissions CC": 0.07,
+    "gas for industry CC": 0.03,
+}
+CAPTURE_FOM = 0.03  # other process emissions capture units
+
+
+def lower_industrial_bank_wacc(n: pypsa.Network, config: dict) -> None:
+    """Option --industrial-bank-wacc-cut: plants that get the premium are
+    financed at the WACC of the cost data minus the cut over their lifetime
+    (annuity part of the capital cost; fixed costs unchanged)."""
+    setting = _industrial_bank_setting(n)
+    if setting is None or not setting[2]:
+        return
+    _, premiums, cut = setting
+    wacc = config["costs"]["fill_values"]["discount rate"]
+    a = industrial_bank_coefficients(n)
+    links = n.links.loc[a.index[a > 0]]
+    links = links[np.isfinite(links.lifetime) & links.build_year.isin(list(premiums))]
+    fom = links.carrier.map(INDUSTRIAL_BANK_FOM)
+    capture = links.carrier.str.endswith("process emissions CC")
+    fom = fom.where(fom.notna() | ~capture, CAPTURE_FOM)
+    if fom.isna().any():
+        raise ValueError(f"no fixed costs for {set(links.carrier[fom.isna()])}")
+    factor = (calculate_annuity(links.lifetime, wacc - cut) + fom) / (
+        calculate_annuity(links.lifetime, wacc) + fom
+    )
+    n.links.loc[links.index, "capital_cost"] *= factor
+    logger.info(
+        f"Industrial Decarbonisation Bank: WACC {wacc:.1%} -> {wacc - cut:.1%}, capital "
+        f"cost factors {factor.groupby(links.carrier).mean().round(3).to_dict()}"
+    )
+
+
+def industrial_bank_avoided_mt(
+    n: pypsa.Network,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Avoided emissions (Mt/yr) per vintage, route (link carrier) and period
+    of a solve with INDUSTRIAL_BANK; the shared steps' charge (route
+    "shared") split evenly between the vintages under contract (as their
+    mean premium)."""
+    setting = _industrial_bank_setting(n)
+    if setting is None:
+        return {}
+    contract, premiums, _ = setting
+    vintages = list(premiums)
+    a = industrial_bank_coefficients(n)
+    weight = n.snapshot_weightings.generators
+    flows = n.links_t.p0.reindex(columns=a.index, fill_value=0.0).mul(weight, axis=0) * a
+    by_period = flows.groupby(level=0).sum().T / 1e6  # links x period
+    vintaged = np.isfinite(n.links.lifetime[a.index])
+    build = n.links.build_year[a.index]
+    out = {}
+    for v in vintages:
+        cols = a.index[vintaged & (build == v)]
+        periods = [p for p in n.investment_periods if _under_contract(v, p, contract)]
+        routes = by_period.loc[cols, periods].groupby(n.links.carrier[cols]).sum()
+        out[str(v)] = {
+            r: {str(p): float(x) for p, x in row.items()} for r, row in routes.iterrows()
+        }
+    for p in n.investment_periods:
+        active = [v for v in vintages if _under_contract(v, p, contract)]
+        charge = float(by_period.loc[a.index[~vintaged], p].sum())
+        for v in active:
+            out[str(v)].setdefault("shared", {})[str(p)] = charge / len(active)
+    return out
+
+
 def prepare_network(
     n: pypsa.Network,
     config: dict,
@@ -852,6 +1051,8 @@ def prepare_network(
         attribute), for remove_cost_noise after the solve
     """
     allow_industry_retirement(n)
+    add_industrial_bank_premium(n)
+    lower_industrial_bank_wacc(n, config)
 
     if "clip_p_max_pu" in solve_opts:
         for df in (
@@ -2147,6 +2348,11 @@ def record_ets_results(n: pypsa.Network, config: dict, condition) -> None:
             logger.info(f"Allowance prices with banking (EUR/t): {prices}")
             logger.info(f"Bank at end of period (Mt): {config['ets_bank_mt_by_year']}")
 
+    if optimal and os.environ.get("INDUSTRIAL_BANK"):
+        config["industrial_bank_avoided_mt"] = industrial_bank_avoided_mt(n)
+        logger.info(
+            f"Industrial bank: avoided emissions (Mt/yr) {config['industrial_bank_avoided_mt']}"
+        )
 
 # component constraints per snapshot (nodal balances, dispatch limits): too
 # large to dump and read through the bus prices instead
@@ -2216,6 +2422,8 @@ if __name__ == "__main__":
         convert_lines_to_transport_links(n)
 
     # Prepare network (settings before solving)
+    links_marginal_cost = n.links_t.marginal_cost.copy()
+    links_capital_cost = n.links.capital_cost.copy()
     cost_noise = prepare_network(
         n,
         config=snakemake.config,
@@ -2361,6 +2569,10 @@ if __name__ == "__main__":
         dump_duals(n, os.environ["ETS_DUALS_DIR"])
 
     remove_cost_noise(n, cost_noise)
+    # rolling runs carry solved plants into the next window, which adds the
+    # industrial bank premium and WACC cut itself: save the original costs
+    n.links_t.marginal_cost = links_marginal_cost
+    n.links.loc[links_capital_cost.index, "capital_cost"] = links_capital_cost
     n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
     n.export_to_netcdf(snakemake.output.network)
 

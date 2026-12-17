@@ -37,19 +37,12 @@ def test_decision_bands():
     assert msr.intake_decision_mt(2027, 900.0) == pytest.approx(67.0)  # band
     assert msr.intake_decision_mt(2027, 1096.0) == pytest.approx(263.0)  # band top
     assert msr.intake_decision_mt(2027, 1200.0) == pytest.approx(288.0)  # 24 %
-    assert msr.intake_decision_mt(2031, 1200.0) == pytest.approx(
-        144.0
-    )  # 12 %, no 200 floor
+    assert msr.intake_decision_mt(2031, 1200.0) == pytest.approx(144.0)  # 12 %
 
 
-def test_minimum_is_a_threshold_not_a_floor(monkeypatch):
-    # without the band, 12 % of 840 = 100.8 >= 100 -> taken; 24 % of 840 = 201.6 >= 200
+def test_decision_without_the_band(monkeypatch):
     monkeypatch.setattr(msr, "SPECIAL_REGIME_AFTER_CUTOVER", False)
     assert msr.intake_decision_mt(2031, 840.0) == pytest.approx(100.8)
-    monkeypatch.setattr(msr, "MIN_INTAKE_THRESHOLD_AFTER_CUTOVER_MT", 110.0)
-    assert (
-        msr.intake_decision_mt(2031, 840.0) == 0.0
-    )  # below threshold -> none, not 110
 
 
 def test_calendar_intake_splits_decisions():
@@ -239,9 +232,25 @@ def test_review_msr_thresholds_decline_from_2029(monkeypatch):
     assert msr.intake_band_mt(2028) == pytest.approx((833.0, 833.0 / 0.88))
     assert msr.upper_threshold_mt(2030) == pytest.approx(833.0 * 0.96**2)
     assert msr.release_volume_mt(2029) == pytest.approx(96.0)
-    # 12 % from 2028, with the 100 Mt minimum
+    # 12 % from 2028, no minimum volume
+    assert msr.intake_decision_mt(2035, 750.0) == pytest.approx(90.0)
     assert msr.intake_decision_mt(2028, 1000.0) == pytest.approx(120.0)
     assert msr.intake_decision_mt(2028, 900.0) == pytest.approx(67.0)
+
+
+def test_review_aviation_correction_reaches_the_msr_in_2028(monkeypatch):
+    def decision(year, tnac):
+        prev = msr.MsrState(year=year - 1, tnac_mt=tnac, msr_stock_mt=400.0, prelim_auction_mt=0.0)
+        return msr.step(prev, cap_mt=1100.0, emissions_mt=1100.0).state.decision_mt
+
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    # bank 173 Mt below the published TNAC: the 2026 decision is the published one
+    bank = msr.PUBLISHED_TNAC_MT[2025] - 173.0
+    assert decision(2026, bank) == pytest.approx(msr.PUBLISHED_INTAKE_DECISION_MT[2026], abs=ABS)
+    assert decision(2027, 800.0) == pytest.approx(140.0)  # 973 - 833
+    assert decision(2028, 900.0) == pytest.approx(67.0)  # corrected TNAC
+    monkeypatch.setattr(msr, "REVIEW_2026", False)
+    assert decision(2027, 900.0) == pytest.approx(67.0)
 
 
 def test_review_release_fills_the_gap_above_the_buffer(monkeypatch):
@@ -257,3 +266,16 @@ def test_review_invalidation_above_700_from_2027(monkeypatch):
     assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(500.0)
     monkeypatch.setattr(msr, "REVIEW_2026", True)
     assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(200.0)
+
+
+def test_extra_supply(monkeypatch):
+    assert msr.extra_supply_mt(2035) == 0.0
+    # the review's 250 Mt for removals are a credit cap, not extra supply
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    assert sum(msr.extra_supply_mt(y) for y in range(2025, 2050)) == 0.0
+    # the Investment Booster on its own switch: 400 Mt in 2028-2030
+    monkeypatch.setattr(msr, "INVESTMENT_BOOSTER", True)
+    assert msr.extra_supply_mt(2028) == pytest.approx(400.0 / 3)
+    assert msr.extra_supply_mt(2031) == 0.0
+    monkeypatch.setattr(msr, "REVIEW_2026", False)
+    assert sum(msr.extra_supply_mt(y) for y in range(2025, 2050)) == pytest.approx(400.0)
