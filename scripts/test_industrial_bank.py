@@ -48,7 +48,7 @@ def search_premium(payment, budget, start=ib.INITIAL_PREMIUM):
     budget(solve)."""
     search = ib.PremiumSearch(start)
     for k in range(r.MAX_ITERATIONS):
-        if search.observe(payment(search.premium), budget(k)):
+        if search.observe(payment(search.premium), budget(k), price=80.0):
             return search.premium
     raise AssertionError("not accepted")
 
@@ -87,10 +87,41 @@ def test_premium_search_follows_a_moving_budget(factor, change):
     search, accepted = ib.PremiumSearch(ib.INITIAL_PREMIUM), False
     for k in range(r.MAX_ITERATIONS):
         ratio = payment(search.premium) / budget(k)
-        accepted = search.observe(payment(search.premium), budget(k))
+        accepted = search.observe(payment(search.premium), budget(k), price=budget(k))
         if accepted:
             assert ratio == pytest.approx(1.0, abs=ib.BUDGET_TOL)
     assert accepted
+
+
+@pytest.mark.parametrize("prices", [[30, 34, 50, 57, 59, 69, 67], [80, 70, 60, 55, 50]])
+def test_premium_search_when_the_projects_follow_the_price(prices):
+    # 80 Mt; more projects pay off at a higher ETS price, so a premium too low at
+    # one price can be too high at the next
+    def tonnes(premium, price):
+        return 10.0 * 50.0 / (1.0 + np.exp((110.0 - price - premium) / 4.0))
+
+    search, accepted = ib.PremiumSearch(ib.INITIAL_PREMIUM), False
+    for k in range(r.MAX_ITERATIONS):
+        price = prices[min(k, len(prices) - 1)]
+        payment, budget = search.premium * tonnes(search.premium, price), 80.0 * price
+        accepted = search.observe(payment, budget, price)
+        if accepted:
+            break
+    assert accepted
+    assert payment / budget == pytest.approx(1.0, abs=0.1)
+
+
+def test_premium_search_ends_at_a_step_that_moves_the_price():
+    # the projects that jump in at 100 EUR/t lower the ETS price
+    search = ib.PremiumSearch(ib.INITIAL_PREMIUM)
+    for _ in range(r.MAX_ITERATIONS):
+        above = search.premium >= 100.0
+        price = 72.0 if above else 80.0
+        if search.observe(search.premium * 64.0 * (2.0 if above else 0.5), 64.0 * price, price):
+            break
+    else:
+        raise AssertionError("not accepted")
+    assert search.premium == pytest.approx(100.0, rel=0.02)
 
 
 def test_bank_payment_with_look_ahead():
@@ -242,6 +273,36 @@ def test_premium_in_marginal_cost_and_avoided(monkeypatch):
     avoided = industrial_bank_avoided_mt(n)["2030"]
     assert avoided["EAF"]["2030"] == pytest.approx(8760 * 1.14 / 0.65 * 1.56 / 1e6)
     assert avoided["shared"]["2030"] == pytest.approx(-8760 * 2 * 0.198 / 1e6)
+
+
+def test_replacing_a_standing_capture_plant_earns_nothing(monkeypatch):
+    from scripts.solve_network import add_industrial_bank_premium, industrial_bank_avoided_mt
+
+    def premiums(p2035, extendable=False):
+        setting = {"contract_years": 10, "premium_eur_per_t": {"2035": p2035, "2040": 40.0}}
+        monkeypatch.setenv("INDUSTRIAL_BANK", json.dumps(setting))
+        n = network()
+        n.set_snapshots(pd.MultiIndex.from_product([[2040], [0]], names=["period", "timestep"]))
+        n.investment_periods = [2040]
+        for year in (2035, 2040):
+            for name in ("steel process emissions CC", "EAF"):
+                link = n.links.loc[f"{name}-2030"].dropna().to_dict() | {"build_year": year}
+                n.add("Link", f"{name}-{year}", **link)
+        n.links["p_nom_extendable"] = extendable
+        add_industrial_bank_premium(n)
+        capture = [f"steel process emissions CC-{y}" for y in (2030, 2035, 2040)]
+        n.links_t.p0 = pd.DataFrame(1e6, index=n.snapshots, columns=capture)
+        paid = industrial_bank_avoided_mt(n)
+        assert {v: routes["steel process emissions CC"]["2040"] for v, routes in paid.items()} == (
+            pytest.approx({"2035": 0.95, "2040": 0.95})  # 2030 not paid
+        )
+        mc = n.links_t.marginal_cost.iloc[0]
+        assert "EAF-2030" not in mc.index
+        return [-mc.get(link, 0.0) / 0.95 for link in capture]
+
+    assert premiums(20.0) == pytest.approx([40.0, 40.0, 40.0])
+    assert premiums(60.0) == pytest.approx([60.0, 60.0, 40.0])  # own premium kept if higher
+    assert premiums(20.0, extendable=True) == pytest.approx([0.0, 20.0, 40.0])
 
 
 def test_wacc_cut_lowers_the_annuity_of_supported_plants(monkeypatch):

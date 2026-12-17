@@ -268,6 +268,16 @@ def test_review_invalidation_above_700_from_2027(monkeypatch):
     assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(200.0)
 
 
+def test_no_invalidation(monkeypatch):
+    monkeypatch.setenv("ETS_NO_INVALIDATION", "1")
+    prev = msr.MsrState(year=2027, tnac_mt=900.0, msr_stock_mt=900.0, prelim_auction_mt=0.0)
+    for review in (False, True):
+        monkeypatch.setattr(msr, "REVIEW_2026", review)
+        res = msr.step(prev, cap_mt=1000.0, emissions_mt=900.0)
+        assert res.cancellation_mt == 0.0
+        assert res.state.msr_stock_mt == pytest.approx(900.0 + res.intake_mt)
+
+
 def test_extra_supply(monkeypatch):
     assert msr.extra_supply_mt(2035) == 0.0
     # the review's 250 Mt for removals are a credit cap, not extra supply

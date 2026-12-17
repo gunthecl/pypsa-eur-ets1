@@ -425,6 +425,10 @@ def step(
     else:
         cancellation_mt = 0.0
 
+    # --- Sensitivity (ETS_NO_INVALIDATION=1): no cancellation ---
+    if os.environ.get("ETS_NO_INVALIDATION") == "1":
+        cancellation_mt = 0.0
+
     # --- No MSR (ETS_NO_MSR=1): supply = the legislated cap, the reserve is
     # frozen (no intake, release or cancellation) ---
     if os.environ.get("ETS_NO_MSR") == "1":

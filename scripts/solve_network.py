@@ -917,11 +917,19 @@ def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
     vintaged = np.isfinite(n.links.lifetime[a.index])
     build = n.links.build_year[a.index]
     shared = a.index[~vintaged]
+    # at least the premium of newer vintages, not paid (scripts/industrial_bank.py, Replacement)
+    standing = (
+        vintaged
+        & n.links.carrier[a.index].str.endswith(" CC")
+        & ~n.links.p_nom_extendable[a.index].astype(bool)
+    )
     for p in n.investment_periods:
         active = {v: q for v, q in premiums.items() if _under_contract(v, p, contract)}
         for v, premium in active.items():
-            cols = a.index[vintaged & (build == v)]
-            rates.loc[period == p, cols] = premium * a[cols].to_numpy()
+            cols = a.index[(vintaged & (build == v)) | (standing & (build < v))]
+            rates.loc[period == p, cols] = np.maximum(
+                rates.loc[period == p, cols], premium * a[cols].to_numpy()
+            )
         if active:
             rates.loc[period == p, shared] = np.mean(list(active.values())) * a[shared].to_numpy()
     return rates.loc[:, (rates != 0).any()]
@@ -930,7 +938,8 @@ def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
 def add_industrial_bank_premium(n: pypsa.Network) -> None:
     """INDUSTRIAL_BANK: the premium lowers the marginal cost of the plants
     under contract (raises it for the shared fossil steps) in the contract
-    periods, so the objective counts the payments as a negative cost."""
+    periods, so the objective counts the payments, and the unpaid premium of
+    standing plants, as a negative cost."""
     rates = _industrial_bank_rates(n)
     if rates is None or rates.empty:
         return

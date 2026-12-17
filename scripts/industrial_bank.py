@@ -38,6 +38,11 @@ route (link carrier) and period of the same scenario without the bank
 contract in the solve (the incentive at the margin is the same), so the
 baseline changes the payment and thus the premium that clears the budget.
 
+Replacement: standing capture plants (fixed capacity) get at least the premium
+of newer ones in the objective (not paid), so that idling them after their
+contract and building new ones earns nothing. In perfect foresight only the
+2025 plants are fixed; later ones would anticipate the premium.
+
 WACC cut (--industrial-bank-wacc-cut, percentage points, run suffix _wc<x>):
 the plants that get the premium are also financed at a lower interest rate
 over their lifetime (the contract lowers the revenue risk), see
@@ -63,7 +68,8 @@ MIN_PREMIUM = 0.5  # EUR/t: allowance rule, tonnes avoided without support excee
 BUDGET_TOL = 0.05  # payment (allowance rule: tonnes) within 5 % of the budget
 RULES = ("budget", "allowance")
 MAX_STEP = 4.0  # largest factor of one premium step without a bracket
-BRACKET_TOL = 1.01  # premiums within 1 %: payment jumps there, accepted
+BRACKET_TOL = 1.02  # premiums within 2 %: payment jumps there, accepted
+STALE_BRACKET_TOL = 1.1  # width at which a side from another ETS price is dropped
 
 
 def volumes_by_vintage(
@@ -95,18 +101,25 @@ class PremiumSearch:
     until the root is bracketed, then interpolation in the log of the premium,
     or the midpoint when the same side moves twice in a row. The payment grows
     with the premium (more projects, each paid more), in steps: brackets
-    within BRACKET_TOL are accepted.
+    within BRACKET_TOL are accepted. The payment at a premium also grows with
+    the ETS price (more projects pay off), so a bracket closing on a side
+    measured at another ETS price (BUDGET_TOL) drops that side instead, once
+    per search: where the payment jumps, the bracket would never close.
     """
 
     def __init__(self, premium: float):
         self.premium = premium
-        self.lo: tuple[float, float] | None = None  # (premium, payment < budget)
-        self.hi: tuple[float, float] | None = None  # (premium, payment > budget)
+        # (premium, payment, ETS price) with payment below / above the budget
+        self.lo: tuple[float, float, float] | None = None
+        self.hi: tuple[float, float, float] | None = None
         self.last_low: bool | None = None
+        self.dropped = False
 
-    def observe(self, payment: float, budget: float, max_premium: float = MAX_PREMIUM) -> bool:
-        """Payment of the solve at self.premium; True if accepted, else the
-        next premium is set. max_premium: upper bound (allowance rule: the
+    def observe(
+        self, payment: float, budget: float, price: float, max_premium: float = MAX_PREMIUM
+    ) -> bool:
+        """Payment and ETS price of the solve at self.premium; True if accepted,
+        else the next premium is set. max_premium: upper bound (allowance rule: the
         ETS price, which moves between solves)."""
         p = self.premium
         if budget <= 0:
@@ -128,11 +141,18 @@ class PremiumSearch:
         if self.hi and (self.hi[1] <= budget or (low and self.hi[0] <= p)):
             self.hi = None
         if low:
-            self.lo = (p, payment)
+            self.lo = (p, payment, price)
         else:
-            self.hi = (p, payment)
+            self.hi = (p, payment, price)
+        max_step = MAX_STEP
+        if self.lo and self.hi and self.hi[0] / self.lo[0] <= STALE_BRACKET_TOL:
+            other = self.hi if low else self.lo
+            if not self.dropped and abs(other[2] - price) > BUDGET_TOL * price:
+                self.dropped = True
+                max_step = STALE_BRACKET_TOL**2  # the dropped side was close
+                self.lo, self.hi = (self.lo, None) if low else (None, self.hi)
         if self.lo and self.hi:
-            (p_lo, pay_lo), (p_hi, pay_hi) = self.lo, self.hi
+            (p_lo, pay_lo, _), (p_hi, pay_hi, _) = self.lo, self.hi
             if p_hi / p_lo <= BRACKET_TOL:
                 return True
             same_side = low == self.last_low
@@ -141,7 +161,7 @@ class PremiumSearch:
             self.premium = p_lo * (p_hi / p_lo) ** min(max(x, 0.25), 0.75)
         else:
             factor = budget / payment if payment > 0 else MAX_STEP
-            self.premium = p * min(max(factor, 1 / MAX_STEP), MAX_STEP)
+            self.premium = p * min(max(factor, 1 / max_step), max_step)
         self.last_low = low
         self.premium = min(max(self.premium, MIN_PREMIUM), max_premium)
         return False
@@ -242,9 +262,9 @@ class Bank:
             payment = premium * total  # MEUR (Mt x EUR/t)
             budget = self.volumes[v] * price
             if self.rule == "allowance":  # tonnes paid vs allowances, premium <= price
-                accepted = search.observe(total, self.volumes[v], max(price, MIN_PREMIUM))
+                accepted = search.observe(total, self.volumes[v], price, max(price, MIN_PREMIUM))
             else:
-                accepted = search.observe(payment, budget)
+                accepted = search.observe(payment, budget, price)
             self.premiums[v] = search.premium
             self.last[v] = {
                 "premium_eur_per_t": premium,

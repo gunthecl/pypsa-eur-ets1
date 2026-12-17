@@ -938,6 +938,8 @@ class RollingRun:
         scale = float(os.environ.get("ETS_CREDIT_CAP_SCALE", "1"))
         conv += f"_cs{scale:g}" if scale != 1 else ""
         conv += "_nocr" if getattr(args, "no_credit", False) else ""
+        # _noinv: the MSR cancels no allowances (ETS_NO_INVALIDATION=1; run only)
+        conv += "_noinv" if os.environ.get("ETS_NO_INVALIDATION") == "1" else ""
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
