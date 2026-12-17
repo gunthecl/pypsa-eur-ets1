@@ -275,7 +275,10 @@ def test_premium_in_marginal_cost_and_avoided(monkeypatch):
     assert avoided["shared"]["2030"] == pytest.approx(-8760 * 2 * 0.198 / 1e6)
 
 
-def test_replacing_a_standing_capture_plant_earns_nothing(monkeypatch):
+@pytest.mark.parametrize(
+    "carrier, avoided", [("steel process emissions CC", 0.95), ("EAF", 1.14 / 0.65 * 1.56)]
+)
+def test_replacing_a_standing_plant_earns_nothing(monkeypatch, carrier, avoided):
     from scripts.solve_network import add_industrial_bank_premium, industrial_bank_avoided_mt
 
     def premiums(p2035, extendable=False):
@@ -285,20 +288,18 @@ def test_replacing_a_standing_capture_plant_earns_nothing(monkeypatch):
         n.set_snapshots(pd.MultiIndex.from_product([[2040], [0]], names=["period", "timestep"]))
         n.investment_periods = [2040]
         for year in (2035, 2040):
-            for name in ("steel process emissions CC", "EAF"):
-                link = n.links.loc[f"{name}-2030"].dropna().to_dict() | {"build_year": year}
-                n.add("Link", f"{name}-{year}", **link)
+            link = n.links.loc[f"{carrier}-2030"].dropna().to_dict() | {"build_year": year}
+            n.add("Link", f"{carrier}-{year}", **link)
         n.links["p_nom_extendable"] = extendable
         add_industrial_bank_premium(n)
-        capture = [f"steel process emissions CC-{y}" for y in (2030, 2035, 2040)]
-        n.links_t.p0 = pd.DataFrame(1e6, index=n.snapshots, columns=capture)
+        links = [f"{carrier}-{y}" for y in (2030, 2035, 2040)]
+        n.links_t.p0 = pd.DataFrame(1e6, index=n.snapshots, columns=links)
         paid = industrial_bank_avoided_mt(n)
-        assert {v: routes["steel process emissions CC"]["2040"] for v, routes in paid.items()} == (
-            pytest.approx({"2035": 0.95, "2040": 0.95})  # 2030 not paid
+        assert {v: routes[carrier]["2040"] for v, routes in paid.items()} == (
+            pytest.approx({"2035": avoided, "2040": avoided})  # 2030 not paid
         )
         mc = n.links_t.marginal_cost.iloc[0]
-        assert "EAF-2030" not in mc.index
-        return [-mc.get(link, 0.0) / 0.95 for link in capture]
+        return [-mc.get(link, 0.0) / avoided for link in links]
 
     assert premiums(20.0) == pytest.approx([40.0, 40.0, 40.0])
     assert premiums(60.0) == pytest.approx([60.0, 60.0, 40.0])  # own premium kept if higher

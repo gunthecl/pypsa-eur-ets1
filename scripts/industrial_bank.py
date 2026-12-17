@@ -38,9 +38,9 @@ route (link carrier) and period of the same scenario without the bank
 contract in the solve (the incentive at the margin is the same), so the
 baseline changes the payment and thus the premium that clears the budget.
 
-Replacement: standing capture plants (fixed capacity) get at least the premium
-of newer ones in the objective (not paid), so that idling them after their
-contract and building new ones earns nothing. In perfect foresight only the
+Replacement: standing plants (fixed capacity) on the supported routes get at
+least the premium of newer ones in the objective (not paid), so that idling
+them and building new ones earns nothing. In perfect foresight only the
 2025 plants are fixed; later ones would anticipate the premium.
 
 WACC cut (--industrial-bank-wacc-cut, percentage points, run suffix _wc<x>):

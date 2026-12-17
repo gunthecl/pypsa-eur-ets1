@@ -918,11 +918,7 @@ def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
     build = n.links.build_year[a.index]
     shared = a.index[~vintaged]
     # at least the premium of newer vintages, not paid (scripts/industrial_bank.py, Replacement)
-    standing = (
-        vintaged
-        & n.links.carrier[a.index].str.endswith(" CC")
-        & ~n.links.p_nom_extendable[a.index].astype(bool)
-    )
+    standing = vintaged & ~n.links.p_nom_extendable[a.index].astype(bool)
     for p in n.investment_periods:
         active = {v: q for v, q in premiums.items() if _under_contract(v, p, contract)}
         for v, premium in active.items():
