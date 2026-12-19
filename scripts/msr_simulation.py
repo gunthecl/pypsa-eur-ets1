@@ -34,6 +34,9 @@ REVIEW_2026 (drivers: --ets-review, run suffix _rvd) switches the cap and the
 MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
 2030 (see the constants below the cap functions).
 
+ETS_RULES (environment, JSON) replaces single rules of either rule set from a
+given year on, see rule() below.
+
 Data:
   - MSR stock at the end of 2025: 400 Mt.
   - The EU ETS cap is a fixed, exogenous trajectory set by the Linear Reduction
@@ -46,8 +49,10 @@ Data:
     scripts/run_rolling_msr.py's module docstring for how the two relate.
 """
 
+import json
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 
 UPPER_THRESHOLD_MT = 833.0
 SPECIAL_REGIME_UPPER_MT = 1096.0
@@ -155,15 +160,70 @@ INVESTMENT_BOOSTER = False
 INVESTMENT_BOOSTER_MT = (400.0, range(2028, 2031))
 
 
-def _review_lrf(year: int, review: bool | None = None) -> float | None:
-    """Review LRF in `year`, None under current law (review: default REVIEW_2026)."""
+# --- Scenario rules: ETS_RULES = JSON {rule: {year: value}}, e.g.
+# {"lrf": {"2031": 3.0}, "msr-intake-rate": {"2031": 24}}. A value holds from its
+# year until the rule's next year, instead of the rule of current law or of the
+# review proposal (whose 4 % yearly decline does not apply to it); a plain number
+# holds from RULES_FROM_YEAR on. Earlier years are history: the cap of 2026 and the
+# intake decision of May 2026 are published. Allowed range per rule:
+RULES = {
+    "lrf": (0.0, 20.0),  # linear reduction, % per year of REVIEW_LRF_REFERENCE_MT
+    "msr-upper-threshold": (0.0, 5000.0),  # Mt
+    "msr-lower-threshold": (0.0, 5000.0),  # Mt
+    "msr-intake-rate": (0.0, 99.0),  # % of the TNAC
+    "msr-release": (0.0, 5000.0),  # Mt per decision
+    "msr-invalidation-threshold": (0.0, 100000.0),  # Mt of MSR holdings
+    "removal-credit-from": (2030.0, 2100.0),  # year, see run_rolling_msr.credit_from_year
+}
+RULES_FROM_YEAR = 2027
+
+
+@lru_cache
+def parse_rules(text: str) -> dict[str, dict[int, float]]:
+    """ETS_RULES as {rule: {year: value}}; ValueError for a rule that is not valid."""
+    rules = {}
+    for name, steps in json.loads(text or "{}").items():
+        if name not in RULES:
+            raise ValueError(f"ETS_RULES: unknown rule '{name}', allowed: {', '.join(RULES)}")
+        if name == "removal-credit-from" and isinstance(steps, dict):
+            raise ValueError("ETS_RULES: 'removal-credit-from' takes one year")
+        if not isinstance(steps, dict):
+            steps = {RULES_FROM_YEAR: steps}
+        low, high = RULES[name]
+        rules[name] = {}
+        for year, value in steps.items():
+            if not str(year).isdigit() or not RULES_FROM_YEAR <= int(year) <= 2100:
+                raise ValueError(f"ETS_RULES: '{name}' needs years from {RULES_FROM_YEAR}, got {year}")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"ETS_RULES: '{name}' needs a number, got {value!r}")
+            if not low <= value <= high:
+                raise ValueError(f"ETS_RULES: '{name}' must be {low:g} to {high:g}, got {value}")
+            rules[name][int(year)] = float(value)
+    return rules
+
+
+def rule(name: str, year: int) -> float | None:
+    """Value of a scenario rule in `year`, None where ETS_RULES does not set it."""
+    steps = parse_rules(os.environ.get("ETS_RULES", "")).get(name, {})
+    started = [y for y in steps if y <= year]
+    return steps[max(started)] if started else None
+
+
+def _changed_lrf(year: int, review: bool | None = None) -> float | None:
+    """
+    LRF in `year` where it differs from current law: scenario rule or review
+    proposal, else None. With `review` given, that rule set without ETS_RULES.
+    """
+    lrf = rule("lrf", year) if review is None else None
+    if lrf is not None:
+        return lrf / 100
     keys = [k for k in REVIEW_LRF if k <= year]
     on = REVIEW_2026 if review is None else review
     return REVIEW_LRF[max(keys)] if on and keys else None
 
 
 def _eu_ets_annual_reduction_mt(year: int, review: bool | None = None) -> float:
-    lrf = _review_lrf(year, review)
+    lrf = _changed_lrf(year, review)
     if lrf is not None:
         return lrf * REVIEW_LRF_REFERENCE_MT
     return 84.0 if year <= 2027 else 86.0
@@ -188,7 +248,8 @@ def eu_ets_cap_mt(year: int, review: bool | None = None) -> float:
     assumption, years beyond 2030 continue the same 2028-2030 rate (-86 Mt/yr)
     indefinitely, floored at 0 once that would otherwise go negative (around
     2039-2040) - not a real legislated figure, an extrapolation assumption.
-    review: the rules of the review proposal (default REVIEW_2026).
+    review: True or False for the plain review proposal or current law; default:
+    the rules of the run (REVIEW_2026 and ETS_RULES).
     """
     if year < EU_ETS_CAP_BASE_YEAR:
         raise ValueError(f"eu_ets_cap_mt only covers year >= {EU_ETS_CAP_BASE_YEAR}")
@@ -221,7 +282,7 @@ def eu_aviation_cap_mt(year: int) -> float:
     if year < EU_AVIATION_CAP_BASE_YEAR:
         return cap + EU_AVIATION_ANNUAL_REDUCTION_MT
     for y in range(EU_AVIATION_CAP_BASE_YEAR + 1, year + 1):
-        lrf = _review_lrf(y)
+        lrf = _changed_lrf(y)
         scale = lrf / 0.043 if lrf is not None else (1.0 if y <= 2027 else 4.4 / 4.3)
         cap -= EU_AVIATION_ANNUAL_REDUCTION_MT * scale
     return max(cap, 0.0)
@@ -239,30 +300,38 @@ def _review_decline(year: int) -> float:
 
 
 def upper_threshold_mt(year: int) -> float:
-    return UPPER_THRESHOLD_MT * _review_decline(year)
+    value = rule("msr-upper-threshold", year)
+    return UPPER_THRESHOLD_MT * _review_decline(year) if value is None else value
 
 
 def lower_threshold_mt(year: int) -> float:
-    return LOWER_THRESHOLD_MT * _review_decline(year)
+    value = rule("msr-lower-threshold", year)
+    return LOWER_THRESHOLD_MT * _review_decline(year) if value is None else value
 
 
 def release_volume_mt(year: int) -> float:
-    return OUTTAKE_RATE_MT * _review_decline(year)
+    value = rule("msr-release", year)
+    return OUTTAKE_RATE_MT * _review_decline(year) if value is None else value
 
 
 def intake_band_mt(year: int) -> tuple[float, float]:
     """
     TNAC band (lower, upper] in which the intake is TNAC - upper threshold.
     Current law: 833-1096 Mt. Proposal: up to where the rate takes over,
-    upper threshold / (1 - 12 %) (947 Mt at 833 Mt).
+    upper threshold / (1 - 12 %) (947 Mt at 833 Mt); the same where ETS_RULES
+    sets the upper threshold or the intake rate.
     """
     lower = upper_threshold_mt(year)
-    if _review_msr(year):
+    changed = any(rule(r, year) is not None for r in ("msr-upper-threshold", "msr-intake-rate"))
+    if _review_msr(year) or changed:
         return lower, lower / (1 - intake_rate_for_year(year))
     return lower, SPECIAL_REGIME_UPPER_MT
 
 
 def intake_rate_for_year(year: int) -> float:
+    value = rule("msr-intake-rate", year)
+    if value is not None:
+        return value / 100
     if _review_msr(year):
         return INTAKE_RATE_AFTER_CUTOVER
     return (
@@ -270,6 +339,16 @@ def intake_rate_for_year(year: int) -> float:
         if year <= INTAKE_RATE_CUTOVER_YEAR
         else INTAKE_RATE_AFTER_CUTOVER
     )
+
+
+def invalidation_threshold_mt(year: int) -> float:
+    """MSR holdings above this volume are invalidated in `year` (from 2024)."""
+    value = rule("msr-invalidation-threshold", year)
+    if value is not None:
+        return value
+    if REVIEW_2026 and year >= REVIEW_INVALIDATION_FROM_YEAR:
+        return REVIEW_INVALIDATION_THRESHOLD_MT
+    return INVALIDATION_THRESHOLD_FROM_2024_MT
 
 
 def decision_tnac_mt(year: int, tnac_prev_mt: float) -> float:
@@ -416,12 +495,8 @@ def step(
                 "years >= 2024, which use the fixed 400Mt threshold instead."
             )
         cancellation_mt = max(prev_state.msr_stock_mt - AUCTIONED_MT_2022, 0.0)
-    elif REVIEW_2026 and year >= REVIEW_INVALIDATION_FROM_YEAR:
-        cancellation_mt = max(prev_state.msr_stock_mt - REVIEW_INVALIDATION_THRESHOLD_MT, 0.0)
     elif year > INVALIDATION_START_YEAR:
-        cancellation_mt = max(
-            prev_state.msr_stock_mt - INVALIDATION_THRESHOLD_FROM_2024_MT, 0.0
-        )
+        cancellation_mt = max(prev_state.msr_stock_mt - invalidation_threshold_mt(year), 0.0)
     else:
         cancellation_mt = 0.0
 

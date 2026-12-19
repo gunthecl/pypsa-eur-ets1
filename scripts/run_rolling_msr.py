@@ -66,6 +66,7 @@ starts over).
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -460,8 +461,12 @@ def credit_from_year(review: bool | None = None) -> int:
     First period year of the removal credit: the year the current-law EU cap
     reaches 0 (2040); under the review rules (default msr.REVIEW_2026) the
     first period whose years (t-2..t+2) reach the first year of
-    REVIEW_CREDIT_MAX_REAL_MT (2029, so from period 2030).
+    REVIEW_CREDIT_MAX_REAL_MT (2029, so from period 2030). ETS_RULES can set
+    another year (removal-credit-from); a changed LRF does not move it.
     """
+    year = msr.rule("removal-credit-from", 2100) if review is None else None
+    if year is not None:
+        return int(year)
     if _review(review):
         return min(REVIEW_CREDIT_MAX_REAL_MT) - 2
     return next(y for y in range(2025, 2101) if msr.eu_ets_cap_mt(y, review=False) <= 0.0)
@@ -480,7 +485,7 @@ def credit_env(horizons) -> dict[str, str]:
     # --uk-linked: GB's removals count in the pool's credit, which grows by
     # GB's share as its own credit did (UK 2030 cap relative to the EU's)
     factor = 1.0 + (
-        outside_ets_cap_mt("GB", 2030, LINKED_TRANSPORT) / msr.eu_ets_cap_mt(2030)
+        outside_ets_cap_mt("GB", 2030, LINKED_TRANSPORT) / msr.eu_ets_cap_mt(2030, review=False)
         if "GB" in LINKED_ETS_COUNTRIES
         else 0.0
     )
@@ -940,6 +945,11 @@ class RollingRun:
         conv += "_nocr" if getattr(args, "no_credit", False) else ""
         # _noinv: the MSR cancels no allowances (ETS_NO_INVALIDATION=1; run only)
         conv += "_noinv" if os.environ.get("ETS_NO_INVALIDATION") == "1" else ""
+        # _rules<hash>: single cap and MSR rules changed (ETS_RULES; run only)
+        rules = msr.parse_rules(os.environ.get("ETS_RULES", ""))
+        if rules:
+            text = json.dumps(rules, sort_keys=True)
+            conv += f"_rules{hashlib.sha256(text.encode()).hexdigest()[:6]}"
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
@@ -1141,7 +1151,7 @@ class RollingRun:
             str(y): {
                 c: credit_max_real_mt(y, review=False)
                 * outside_ets_cap_mt(c, 2030, self.ets_transport)
-                / msr.eu_ets_cap_mt(2030)
+                / msr.eu_ets_cap_mt(2030, review=False)
                 for c in OUTSIDE_ETS_COUNTRIES
             }
             for y in credit_years

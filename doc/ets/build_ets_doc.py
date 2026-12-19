@@ -259,7 +259,7 @@ RANGES = {('msr', 'prelim_auction_mt = cap_mt * (1 - free_allocation_share)'): (
 
 
 add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
-<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 17, 2026-12-17 (changes in section D).</p>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 18, 2026-12-19 (changes in section D).</p>
 <p><b>In short.</b></p>
 <ul>
 <li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.16). The dual of this constraint is the allowance price (A.17).</li>
@@ -775,12 +775,17 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
     ["env ESR_ZERO_YEAR=&lt;year&gt;", "year in which the Effort Sharing path reaches zero (A.18), default 2050; runs with 2050 carry the suffix _ez50", "both"],
     ["env ETS_CREDIT_CAP_SCALE=&lt;x&gt;", "scales the cap on the removal credit (A.7); run suffix _cs&lt;x&gt;", "both"],
     ["env ETS_NO_INVALIDATION=1", "sensitivity: the MSR invalidates no allowances (A.27); off by default; run suffix _noinv", "both"],
+    ["env ETS_RULES=&lt;json&gt;", "single cap and MSR rules of a scenario, {rule: {year: value}}, each from its year on instead of the rule of current law or of --ets-review: lrf (% a year, A.21; also scales the aviation cap), msr-upper-threshold (Mt) and msr-intake-rate (% of the TNAC) (A.24; the band then ends at threshold / (1 − rate)), msr-lower-threshold and msr-release (Mt, A.26), msr-invalidation-threshold (Mt, A.27), removal-credit-from (year, A.6; a changed lrf does not move it). Years from 2027; a value set here has no yearly decline. Off by default; run suffix _rules&lt;hash&gt;", "both"],
     ["env ESR_NO_REMOVALS=1", "stored removals not credited to an ETS do not lower the Effort Sharing emissions (A.18); run suffix _esrnr", "both"],
 ]))
 
 # ---- E changes
 add("<h2>D. Changes in this version</h2>")
-add("""<p>Version 17 (2026-12-17), compared with version 16:</p>
+add("""<p>Version 18 (2026-12-19), compared with version 17:</p>
+<ul>
+<li>New option in Table C1: ETS_RULES, which changes the linear reduction factor and single MSR rules from a given year on. Without it, all rules are unchanged.</li>
+</ul>
+<p>Version 17 (2026-12-17), compared with version 16:</p>
 <ul>
 <li>Industrial Decarbonisation Bank (Table C1): replacing existing plants earns no premium; the premium search also follows changes of the ETS price between the solves.</li>
 <li>New option in Table C1: ETS_NO_INVALIDATION, a sensitivity in which the MSR invalidates no allowances. The invalidation under current law (A.27) is unchanged.</li>

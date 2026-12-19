@@ -360,3 +360,16 @@ def test_a_settled_msr_is_no_limit_cycle_while_the_premium_is_searched(monkeypat
     out = run_window(linear_model(1500.0, 1400.0, 2.0), monkeypatch, bank=SlowBank(12))
     assert out.converged
     assert out.iterations == 12
+
+
+def test_rules_credit_start_and_gb_factor(monkeypatch):
+    """A changed LRF moves neither the credit start nor the GB factor; the rule does."""
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH", "GB"])
+    horizons = list(range(2025, 2061, 5))
+    plain = r.credit_env(horizons)
+    monkeypatch.setenv("ETS_RULES", '{"lrf": {"2028": 2.0}}')
+    assert r.credit_env(horizons) == plain
+    monkeypatch.setenv("ETS_RULES", '{"removal-credit-from": 2035}')
+    assert r.credit_from_year() == 2035
+    assert r.credit_env(horizons)["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2035"
+    assert r.credit_from_year(review=False) == 2040

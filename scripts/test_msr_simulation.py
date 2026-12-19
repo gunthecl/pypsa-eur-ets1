@@ -8,6 +8,7 @@ figures and the legal text (Decision 2015/1814 as amended).
     pixi run python -m pytest scripts/test_msr_simulation.py -q
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -289,3 +290,70 @@ def test_extra_supply(monkeypatch):
     assert msr.extra_supply_mt(2031) == 0.0
     monkeypatch.setattr(msr, "REVIEW_2026", False)
     assert sum(msr.extra_supply_mt(y) for y in range(2025, 2050)) == pytest.approx(400.0)
+
+
+# --- Scenario rules (ETS_RULES) ---
+
+
+def _set_rules(monkeypatch, **rules):
+    monkeypatch.setenv("ETS_RULES", json.dumps({k.replace("_", "-"): v for k, v in rules.items()}))
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_rules_lrf_from_its_year_on(monkeypatch, review):
+    monkeypatch.setattr(msr, "REVIEW_2026", review)
+    plain = {y: msr.eu_ets_cap_mt(y) for y in range(2026, 2061)}
+    _set_rules(monkeypatch, lrf={"2031": 3.0, "2036": 2})
+    ref = msr.REVIEW_LRF_REFERENCE_MT
+    assert all(msr.eu_ets_cap_mt(y) == plain[y] for y in range(2026, 2031))
+    assert msr.eu_ets_cap_mt(2030) - msr.eu_ets_cap_mt(2031) == pytest.approx(0.03 * ref)
+    assert msr.eu_ets_cap_mt(2036) - msr.eu_ets_cap_mt(2037) == pytest.approx(0.02 * ref)
+    # with review= the plain rule set, without the scenario rules
+    assert msr.eu_ets_cap_mt(2040, review=review) == plain[2040]
+    aviation = msr.eu_aviation_cap_mt(2030) - msr.eu_aviation_cap_mt(2031)
+    assert aviation == pytest.approx(msr.EU_AVIATION_ANNUAL_REDUCTION_MT * 3.0 / 4.3)
+
+
+def test_rules_todays_lrf_changes_nothing(monkeypatch):
+    plain = [msr.eu_ets_cap_mt(y) for y in range(2026, 2061)]
+    _set_rules(monkeypatch, lrf={"2028": 4.4})
+    assert [msr.eu_ets_cap_mt(y) for y in range(2026, 2061)] == pytest.approx(plain)
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_rules_msr(monkeypatch, review):
+    monkeypatch.setattr(msr, "REVIEW_2026", review)
+    before = (msr.intake_band_mt(2030), msr.intake_rate_for_year(2030), msr.release_volume_mt(2030))
+    _set_rules(
+        monkeypatch,
+        msr_upper_threshold={"2031": 700},
+        msr_intake_rate={"2031": 24},
+        msr_lower_threshold={"2031": 350},
+        msr_release={"2031": 150},
+        msr_invalidation_threshold=600,
+    )
+    assert before == (msr.intake_band_mt(2030), msr.intake_rate_for_year(2030), msr.release_volume_mt(2030))
+    # no yearly decline on top, the band ends where the rate takes over
+    assert msr.intake_band_mt(2035) == pytest.approx((700.0, 700.0 / 0.76))
+    assert msr.intake_decision_mt(2035, 750.0) == pytest.approx(50.0)
+    assert msr.intake_decision_mt(2035, 1000.0) == pytest.approx(240.0)
+    assert (msr.lower_threshold_mt(2035), msr.release_volume_mt(2035)) == (350.0, 150.0)
+    prev = msr.MsrState(year=2026, tnac_mt=900.0, msr_stock_mt=900.0, prelim_auction_mt=0.0)
+    assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).cancellation_mt == pytest.approx(300.0)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"lfr": {"2031": 3}},  # misspelled
+        {"lrf": {"2026": 3}},  # history
+        {"lrf": {"2031": "3 %"}},
+        {"lrf": {"2031": 300}},
+        {"msr-intake-rate": {"2031": True}},
+        {"removal-credit-from": {"2031": 2035}},
+    ],
+)
+def test_rules_refuse_mistakes(monkeypatch, rules):
+    monkeypatch.setenv("ETS_RULES", json.dumps(rules))
+    with pytest.raises(ValueError):
+        msr.eu_ets_cap_mt(2040)
