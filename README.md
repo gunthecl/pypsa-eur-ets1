@@ -3,6 +3,59 @@ SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pyps
 SPDX-License-Identifier: CC-BY-4.0
 -->
 
+# PyPSA-Eur-ETS: the EU Emissions Trading System in a sector-coupled energy system model
+
+PyPSA-Eur-ETS extends the open energy system model
+[PyPSA-Eur](https://github.com/PyPSA/pypsa-eur) with the EU Emissions Trading
+System (EU ETS) and its Market Stability Reserve (MSR). It is developed and
+maintained by [gunthecl](https://github.com/gunthecl).
+
+**What this version adds**
+
+- **EU ETS with banking:** the allowance price results from the optimisation.
+  Allowances can be banked but not borrowed.
+- **Market Stability Reserve:** simulated year by year and iterated with the
+  optimisation until both agree on the allowances in circulation.
+- **Two foresight modes:** perfect foresight for 2025–2060, or rolling windows
+  of two model years.
+- **ETS sectors:** power, district heating, industry, hydrogen, refining, oil
+  and gas production, aviation and shipping.
+- **Policy options:** for example the ETS review proposal, carbon removal
+  credits and the Industrial Decarbonisation Bank.
+- **Industry:** endogenous production routes for basic materials, and
+  optionally endogenous process heat.
+
+The model covers 28 European countries: the EU without Cyprus and Malta, plus
+Norway, Switzerland and the United Kingdom.
+
+**Documentation**
+
+- [EU ETS and MSR: method, equations and how to run the model](doc/ets/README.md)
+- [All assumptions that differ from PyPSA-Eur](deviations_from_pypsa_eur.md)
+
+**Origin and credits**
+
+- [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur) by the PyPSA-Eur
+  contributors is the base model (currently v2026.09.0).
+- The endogenous industry sector builds on
+  [pypsa-eur-adb](https://github.com/cerealice/pypsa-eur-adb) by Alice Di Bella,
+  see: Di Bella, A., Seibold, T., Brown, T., and Tavoni, M. (2026).
+  Decarbonization without deindustrialization in future pathways for European
+  industry. *Cell Reports Sustainability* 3(9), 100837.
+  <https://doi.org/10.1016/j.crsus.2026.100837>
+- The logic of the MSR loop comes from the LIMES-EU model.
+
+This repository is developed independently of these projects. Please report
+problems with this version here, not to them. If you use it, please also cite
+PyPSA-Eur (see [CITATION.cff](CITATION.cff)) and the paper above.
+
+The code is available under the MIT licence. Input data have their own terms,
+see [data sources](doc/data_sources.md).
+
+---
+
+*The text below is the original README of PyPSA-Eur.*
+
 [![GitHub release (latest by date including pre-releases)](https://img.shields.io/github/v/release/pypsa/pypsa-eur?include_prereleases)](https://github.com/PyPSA/pypsa-eur/releases)
 [![Documentation](https://readthedocs.org/projects/pypsa-eur/badge/?version=latest)](https://pypsa-eur.readthedocs.io/en/latest/?badge=latest)
 [![Test workflows](https://github.com/pypsa/pypsa-eur/actions/workflows/test.yaml/badge.svg)](https://github.com/pypsa/pypsa-eur/actions/workflows/test.yaml)
