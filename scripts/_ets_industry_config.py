@@ -113,7 +113,10 @@ class IndustryHeatConfig(BaseModel):
         "district-heating air heat pumps (sector.time_dep_hp_cop).",
     )
     heat_pump_max_share: float = Field(
-        0.5, description="Maximum share of heat pumps in the heat at 100-200 °C per node."
+        0.5,
+        description="Maximum share of heat pumps in the heat at 100-200 °C per "
+        "node. Own estimate, lower end derived from Marina et al. 2021 (57 % of "
+        "the process heat below 200 °C; four sectors, EU28).",
     )
     existing_efficiency: dict[str, float] = Field(
         default_factory=lambda: {

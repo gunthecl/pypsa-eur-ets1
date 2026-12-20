@@ -3125,7 +3125,7 @@
         },
         "heat_pump_max_share": {
           "default": 0.5,
-          "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+          "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
           "type": "number"
         },
         "existing_efficiency": {
@@ -5883,7 +5883,7 @@
             },
             "heat_pump_max_share": {
               "default": 0.5,
-              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
               "type": "number"
             },
             "existing_efficiency": {
@@ -13112,7 +13112,7 @@
             },
             "heat_pump_max_share": {
               "default": 0.5,
-              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
               "type": "number"
             },
             "existing_efficiency": {
