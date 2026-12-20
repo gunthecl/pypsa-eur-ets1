@@ -48,6 +48,7 @@ from scripts._helpers import (
     set_scenario_config,
 )
 from scripts.add_electricity import calculate_annuity
+from scripts.definitions.industry_heat import INDUSTRY_HEAT_BANDS, INDUSTRY_HEAT_CARRIERS
 
 logger = logging.getLogger(__name__)
 
@@ -703,8 +704,22 @@ def industry_transition_shares() -> tuple[float, float] | None:
     return (parts[0], parts[1] if len(parts) > 1 else parts[0])
 
 
+def _mean_efficiency(n: pypsa.Network, links: pd.DataFrame, column: str) -> pd.Series:
+    """Efficiency of each link in an efficiency column, time-varying ones by
+    their mean from the build year on (before it the series holds the default 1)."""
+    value = links[column].copy()
+    if column in n.links_t:
+        series = n.links_t[column]
+        if not n.investment_periods.empty:
+            period = n.snapshots.get_level_values(0).to_numpy()[:, None]
+            series = series.where(period >= n.links.build_year[series.columns].to_numpy())
+        value.update(series.mean())
+    return value
+
+
 def _port_efficiency(n: pypsa.Network, links: pd.DataFrame, bus_carrier: str) -> pd.Series:
-    """Efficiency of each link to its port(s) at buses of bus_carrier (0 if none)."""
+    """Efficiency of each link to its port(s) at buses of bus_carrier (0 if
+    none), time-varying ones by their mean."""
     eff = pd.Series(0.0, index=links.index)
     for col in [c for c in links.columns if re.fullmatch(r"bus[1-9]\d*", c)]:
         k = col[3:]
@@ -712,7 +727,7 @@ def _port_efficiency(n: pypsa.Network, links: pd.DataFrame, bus_carrier: str) ->
         if eff_col not in links:
             continue
         at = links[col].map(n.buses.carrier) == bus_carrier
-        eff = eff + links[eff_col].where(at, 0.0)
+        eff = eff + _mean_efficiency(n, links, eff_col).where(at, 0.0)
     return eff
 
 
@@ -838,6 +853,8 @@ INDUSTRIAL_BANK_ROUTES = {
     "H2": "SMR",
     "methanol": "gas to methanol",
     "gas for industry": "gas for industry",
+    # process heat: per temperature band the gas plant
+    **{f"{band} industry": f"{band} industry gas" for band in INDUSTRY_HEAT_BANDS},
 }
 INDUSTRIAL_BANK_CARRIERS = INDUSTRY_RETIREMENT_CARRIERS + ["gas for industry CC"]
 
@@ -848,11 +865,14 @@ def _emission_bus(carrier: str) -> bool:
 
 def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
     """Avoided direct emissions (t CO2 per unit of bus0 flow) of the industry
-    links (INDUSTRIAL_BANK_CARRIERS and the process emissions capture units)."""
+    links (INDUSTRIAL_BANK_CARRIERS, process heat plants and the process
+    emissions capture units); time-varying efficiencies by their mean, see
+    _industrial_bank_profile."""
     # the conventional routes themselves avoid nothing (whatever their vintage)
     links = n.links[
         (
             n.links.carrier.isin(INDUSTRIAL_BANK_CARRIERS)
+            | n.links.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
             | n.links.carrier.str.endswith("process emissions CC")
         )
         & ~n.links.carrier.isin(INDUSTRIAL_BANK_ROUTES.values())
@@ -864,7 +884,9 @@ def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
         return [
             (
                 frame[f"bus{k}"].map(n.buses.carrier).fillna(""),
-                frame["efficiency" if k == "1" else f"efficiency{k}"].clip(lower=0),
+                _mean_efficiency(
+                    n, frame, "efficiency" if k == "1" else f"efficiency{k}"
+                ).clip(lower=0),
             )
             for k in ports
         ]
@@ -888,6 +910,16 @@ def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
         np.isfinite(links.lifetime), avoided.clip(upper=0)
     )
     return avoided[avoided.abs() > 1e-6]
+
+
+def _industrial_bank_profile(n: pypsa.Network, links: pd.Index) -> pd.DataFrame:
+    """Efficiency of links with a time-varying one (heat pumps below 100 °C)
+    relative to its mean, so that they avoid emissions per heat delivered in
+    every hour."""
+    eff = n.links_t.efficiency
+    eff = eff[eff.columns.intersection(links)]
+    mean = _mean_efficiency(n, n.links.loc[eff.columns], "efficiency")
+    return (eff / mean).reindex(columns=links, fill_value=1.0)
 
 
 def _industrial_bank_setting(n: pypsa.Network) -> tuple[int, dict[int, float], float] | None:
@@ -928,6 +960,7 @@ def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
             )
         if active:
             rates.loc[period == p, shared] = np.mean(list(active.values())) * a[shared].to_numpy()
+    rates *= _industrial_bank_profile(n, a.index)
     return rates.loc[:, (rates != 0).any()]
 
 
@@ -956,6 +989,16 @@ INDUSTRIAL_BANK_FOM = {
     "methanolisation": 0.03,
     "cement process emissions CC": 0.07,
     "gas for industry CC": 0.03,
+    "electric steam cracker": 0.03,
+}
+INDUSTRIAL_BANK_HEAT_FOM = {  # "heat<band> industry <plant>"
+    "heat pump": 0.001,
+    "electric boiler": 0.014,
+    "electric furnace": 0.0,
+    "hydrogen": 0.012,
+    "solid biomass": 0.06,
+    "solid biomass CC": 0.04,
+    "gas CC": 0.03,
 }
 CAPTURE_FOM = 0.03  # other process emissions capture units
 
@@ -973,6 +1016,8 @@ def lower_industrial_bank_wacc(n: pypsa.Network, config: dict) -> None:
     links = n.links.loc[a.index[a > 0]]
     links = links[np.isfinite(links.lifetime) & links.build_year.isin(list(premiums))]
     fom = links.carrier.map(INDUSTRIAL_BANK_FOM)
+    heat_plant = links.carrier.str.extract(r"^heat\S+ industry (.+)$")[0]
+    fom = fom.fillna(heat_plant.map(INDUSTRIAL_BANK_HEAT_FOM))
     capture = links.carrier.str.endswith("process emissions CC")
     fom = fom.where(fom.notna() | ~capture, CAPTURE_FOM)
     if fom.isna().any():
@@ -998,15 +1043,15 @@ def industrial_bank_avoided_mt(
     if setting is None:
         return {}
     contract, premiums, _ = setting
-    vintages = list(premiums)
     a = industrial_bank_coefficients(n)
     weight = n.snapshot_weightings.generators
     flows = n.links_t.p0.reindex(columns=a.index, fill_value=0.0).mul(weight, axis=0) * a
+    flows *= _industrial_bank_profile(n, a.index)
     by_period = flows.groupby(level=0).sum().T / 1e6  # links x period
     vintaged = np.isfinite(n.links.lifetime[a.index])
     build = n.links.build_year[a.index]
     out = {}
-    for v in vintages:
+    for v in premiums:
         cols = a.index[vintaged & (build == v)]
         periods = [p for p in n.investment_periods if _under_contract(v, p, contract)]
         routes = by_period.loc[cols, periods].groupby(n.links.carrier[cols]).sum()
@@ -1014,7 +1059,7 @@ def industrial_bank_avoided_mt(
             r: {str(p): float(x) for p, x in row.items()} for r, row in routes.iterrows()
         }
     for p in n.investment_periods:
-        active = [v for v in vintages if _under_contract(v, p, contract)]
+        active = [v for v in premiums if _under_contract(v, p, contract)]
         charge = float(by_period.loc[a.index[~vintaged], p].sum())
         for v in active:
             out[str(v)].setdefault("shared", {})[str(p)] = charge / len(active)
