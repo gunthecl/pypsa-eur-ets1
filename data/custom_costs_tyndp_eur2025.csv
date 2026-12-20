@@ -63,3 +63,11 @@ all,natural gas direct iron reduction furnace,electricity-input,0.1,MWh_el/t_hbi
 2060,nuclear,fuel,2.2417,EUR/MWh,"TYNDP 2026 Scenarios National Trends (Fuel_CO2_Prices.xlsx); EUR2024 (TYNDP 2026 Methodology Report, Table 6) x EU27 HICP 2025/2024",EUR2025
 all,iron ore DRI-ready,commodity,122.7724,EUR/t,technology-data v0.15.0 (97.73 EUR2020) x EU27 HICP 2025/2020,EUR2025
 all,biomass boiler,pelletizing cost,11.3837,EUR/MWh_pellets,technology-data v0.15.0 (9 EUR2019) x EU27 HICP 2025/2019,EUR2025
+all,industry grid connection,investment,141.60,EUR/kW_el,"Danish Energy Agency, Technology Data for Energy Transport, data sheet 1.1 (50-60 kV main distribution; https://ens.dk/media/7681/download): 72/12 kV station 80.8 + 5 km cable at 6.38 EUR/MW/m = 112.7 EUR2020/kW, x EU27 HICP 2025/2020","EUR2025; the 5 km are an assumption"
+all,industry grid connection,FOM,0.51,%/year,"Danish Energy Agency, Technology Data for Energy Transport, data sheet 1.1 (50-60 kV main distribution; https://ens.dk/media/7681/download), note Q",
+all,industry grid connection,lifetime,40,years,"Danish Energy Agency, Technology Data for Energy Transport, data sheet 1.1 (50-60 kV main distribution; https://ens.dk/media/7681/download)",
+all,direct electric firing,investment,75.97,EUR/kW,"Danish Energy Agency, Technology Data for Industrial Process Heat, direct firing, Table 14 (https://ens.dk/media/8517/download): 60 EUR/kW (gas 15), converted as direct firing gas in technology-data v0.15.0 (15 -> 18.99)",EUR2025; heating elements only
+all,direct electric firing,FOM,0,%/year,"Danish Energy Agency, Technology Data for Industrial Process Heat, data sheet 7.3 (https://ens.dk/media/7758/download)",
+all,direct electric firing,VOM,0.2952,EUR/MWh,"Danish Energy Agency, Technology Data for Industrial Process Heat, data sheet 7.3 (https://ens.dk/media/7758/download) (0.235 EUR2020) x EU27 HICP 2025/2020",EUR2025
+all,direct electric firing,efficiency,1,per unit,"Danish Energy Agency, Technology Data for Industrial Process Heat, data sheet 7.3 (https://ens.dk/media/7758/download)",
+all,direct electric firing,lifetime,20,years,"Danish Energy Agency, Technology Data for Industrial Process Heat, data sheet 7.3 (https://ens.dk/media/7758/download)",

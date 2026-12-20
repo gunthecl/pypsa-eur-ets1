@@ -22,6 +22,7 @@ from scripts.add_existing_baseyear import (
     limit_existing_smr,
     limit_fixed_industry_to_min_load,
 )
+from scripts.definitions.industry_heat import INDUSTRY_HEAT_CARRIERS
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ def add_brownfield(
                 | c.static.index.str.contains("EAF")
                 | c.static.index.str.contains("Cement Plant")
                 | c.static.index.str.contains("Cement TGR")
-                | c.static.index.str.contains("naphtha steam cracker")
+                | c.static.index.str.contains("steam cracker")
             )
         ]
 
@@ -165,6 +166,15 @@ def add_brownfield(
         # copy over assets but fix their capacity
         c.static[f"{attr}_nom"] = c.static[f"{attr}_nom_opt"]
         c.static[f"{attr}_nom_extendable"] = False
+
+        if c.name == "Link":
+            # minimum load only in the period they are built in: reset the value
+            # and the series of the solved window (allow_industry_retirement)
+            heat = c.static.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
+            c.static.loc[heat, "p_min_pu"] = 0.0
+            c.dynamic["p_min_pu"] = c.dynamic["p_min_pu"].drop(
+                columns=c.static.index[heat], errors="ignore"
+            )
 
         n.add(c.name, c.static.index, **c.static)
 

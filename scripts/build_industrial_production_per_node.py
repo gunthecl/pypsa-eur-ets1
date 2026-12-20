@@ -28,6 +28,7 @@ if snakemake.params.endo_industry:
     sector_mapping = {
         "Chlorine": "Chemical industry",
         "Other chemicals": "Chemical industry",
+        "Other basic chemicals": "Chemical industry",
         "Pharmaceutical products etc.": "Chemical industry",
         "Ceramics & other NMM": "Non-metallic mineral products",
         "Glass production": "Glass",
@@ -51,6 +52,7 @@ else:
         "Methanol": "Chemical industry",
         "Chlorine": "Chemical industry",
         "Other chemicals": "Chemical industry",
+        "Other basic chemicals": "Chemical industry",
         "Pharmaceutical products etc.": "Chemical industry",
         "Cement": "Cement",
         "Ceramics & other NMM": "Non-metallic mineral products",

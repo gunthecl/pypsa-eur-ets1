@@ -17,16 +17,17 @@ import powerplantmatching as pm
 import pypsa
 import xarray as xr
 
-from scripts.add_electricity import calculate_annuity
 from scripts.build_energy_totals import cartesian
 from scripts.definitions.heat_system import HeatSystem
+from scripts.definitions.industry_heat import BOILER_BANDS, INDUSTRY_HEAT_CARRIERS
 from scripts.prepare_sector_network import (
     calculate_steel_parameters,
     cement_plant_flows,
     cluster_heat_buses,
     define_spatial,
+    industry_heat_demand,
+    industry_heat_technology,
     latest_statistics,
-    eur2025,
 )
 
 logger = logging.getLogger(__name__)
@@ -1617,6 +1618,7 @@ INDUSTRY_PRODUCT_LOADS = {
     "cement plant": ["cement"],
     "Haber-Bosch": ["NH3"],
     "naphtha steam cracker": ["HVC"],
+    "electric steam cracker": ["HVC"],
     "gas to methanol": ["shipping methanol", "industry methanol"],
     "methanolisation": ["shipping methanol", "industry methanol"],
 }
@@ -1919,11 +1921,6 @@ def add_cement_industry_existing(
     # Lifetimes
     lifetime_cement = 25  # Raillard-Cazanove
 
-    # Capital costs
-    discount_rate = 0.04
-    capex_cement = (
-        eur2025(263, 2010) / nhours * calculate_annuity(lifetime_cement, discount_rate)
-    )  # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf with CCS 558; €/t cement (2010 euros)
     min_part_load_cement = options["min_part_load_cement"]
     gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
 
@@ -2106,6 +2103,71 @@ def add_chemicals_industry_existing(
         )
 
 
+def add_existing_industry_heat(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    industrial_demand_file: str,
+    options: dict,
+    spatial,
+    baseyear: int,
+) -> None:
+    """
+    Existing industrial heat plants (sector.industry_heat): today's fuels supply
+    the base year's heat (1 % spare capacity for feasibility), in five equal
+    vintages. New heat plants are removed in the base year, so that the fuel mix
+    of the statistics is kept.
+    """
+    cf = options["industry_heat"]
+    demand = industry_heat_demand(industrial_demand_file)
+    nodes = demand.index
+    fuels = {
+        "methane": ("gas", spatial.gas.nodes),
+        "biomass": ("solid biomass", spatial.biomass.nodes),
+        "coke": ("coal", spatial.coal.nodes),
+        "naphtha": ("oil", spatial.oil.nodes),
+    }
+    lifetime = cf["existing_lifetime"]
+    ages = [round(lifetime * (i + 0.5) / 5) for i in range(5)]
+
+    for band in cf["technologies"]:
+        for fuel, (tech, bus0) in fuels.items():
+            heat = demand[band, fuel]
+            efficiency = cf["existing_efficiency"][fuel] if band in BOILER_BANDS else 1.0
+            firing = industry_heat_technology(
+                band, "solid biomass" if fuel in ["biomass", "coke"] else "gas"
+            )
+            carrier = f"{band} industry {tech}"
+            link = dict(
+                bus0=bus0,
+                bus1=nodes + f" {band} industry",
+                efficiency=efficiency,
+                marginal_cost=costs.at[firing, "VOM"] * efficiency,
+                p_nom=1.01 * heat.values / efficiency / len(ages),
+                lifetime=lifetime,
+            )
+            if tech != "solid biomass":
+                link |= dict(
+                    bus2="co2 atmosphere",
+                    efficiency2=costs.at[tech, "CO2 intensity"],
+                )
+            for age in ages:
+                n.add(
+                    "Link",
+                    nodes,
+                    suffix=f" {carrier}-{baseyear - age}",
+                    carrier=carrier,
+                    build_year=baseyear - age,
+                    **link,
+                )
+            logger.info(
+                f"Existing industrial heat plants, {carrier}: "
+                f"{heat.sum() / 1e3:.1f} GW heat"
+            )
+
+    heat_plants = n.links.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
+    n.remove("Link", n.links.index[heat_plants & n.links.p_nom_extendable])
+
+
 def main(
     n: pypsa.Network,
     inputs,
@@ -2213,6 +2275,11 @@ def main(
 
     if options.get("cluster_heat_buses", False):
         cluster_heat_buses(n)
+
+    if options["industry_heat"]["enable"]:
+        add_existing_industry_heat(
+            n, costs, inputs.industrial_demand, options, spatial, baseyear
+        )
 
     if options["endo_industry"].get("enable"):
         pop_layout = pd.read_csv(inputs.clustered_pop_layout, index_col=0)

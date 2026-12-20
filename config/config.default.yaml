@@ -1113,6 +1113,35 @@ sector:
     endo_ammonia: true
     endo_methanol: true
     endo_hvc: true
+    electric_steam_cracker: false
+  industry_heat:
+    enable: false
+    exclude_sectors:
+    - Pulp production
+    technologies:
+      "heat0-100":
+      - gas
+      - solid biomass
+      - heat pump
+      - electric boiler
+      "heat100-200":
+      - gas
+      - solid biomass
+      - heat pump
+      - electric boiler
+      "heat200-500":
+      - gas
+      - solid biomass
+      - electric boiler
+    min_part_load: 0.8
+    heat_pump_cop: 2.0
+    heat_pump_max_share: 0.5
+    existing_efficiency:
+      biomass: 0.89
+      coke: 0.93
+      methane: 0.93
+      naphtha: 0.93
+    existing_lifetime: 25
   industrial_flexibility: false
   min_part_load_steel: 0.3
   min_part_load_cement: 0.5
@@ -1204,6 +1233,7 @@ industry:
   hotmaps_locate_missing: false
   production_calibration:
   biogas_as_gas: false
+  other_basic_chemicals: false
   reference_year: 2023
   oil_refining_emissions: 0.013
   gas_upstream_emissions: 0.0

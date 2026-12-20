@@ -49,6 +49,86 @@ class EndoIndustryConfig(BaseModel):
     endo_ammonia: bool = Field(True, description="Endogenous ammonia demand.")
     endo_methanol: bool = Field(True, description="Endogenous methanol demand.")
     endo_hvc: bool = Field(True, description="Endogenous HVC demand.")
+    electric_steam_cracker: bool = Field(
+        False,
+        description="New naphtha steam crackers with an electric furnace "
+        "(technology-data 'electric steam cracker': investment, FOM, lifetime, "
+        "electricity input; naphtha input and yields as the naphtha steam "
+        "cracker, the furnace fuel gas goes to the gas bus).",
+    )
+
+
+class IndustryHeatConfig(BaseModel):
+    """Endogenous supply of industrial process heat."""
+
+    enable: bool = Field(
+        False,
+        description="Model the supply of industrial process heat of the bands in "
+        "technologies endogenously "
+        "(data/industry/heat_temperature_shares.csv) instead of "
+        "the assumed fuel switch; needs endo_industry.",
+    )
+    exclude_sectors: list[str] = Field(
+        ["Pulp production"],
+        description="Sectors that keep the assumed fuel switch (pulp mills burn "
+        "their own by-products).",
+    )
+    technologies: dict[
+        Literal["heat0-100", "heat100-200", "heat200-500", "heat500+"],
+        list[
+            Literal[
+                "gas",
+                "solid biomass",
+                "hydrogen",
+                "heat pump",
+                "electric boiler",
+                "electric furnace",
+            ]
+        ],
+    ] = Field(
+        default_factory=lambda: {
+            "heat0-100": ["gas", "solid biomass", "heat pump", "electric boiler"],
+            "heat100-200": ["gas", "solid biomass", "heat pump", "electric boiler"],
+            "heat200-500": ["gas", "solid biomass", "electric boiler"],
+        },
+        description="New plants per temperature band (°C); gas and solid "
+        "biomass also with carbon capture. Bands not listed keep the assumed "
+        "fuel switch (heat500+: gas, solid biomass, hydrogen, electric furnace, "
+        "see config/config.industry_heat500.yaml). Above 200 °C direct firing; "
+        "hydrogen firing takes the cost data of direct gas firing (no own entry "
+        "in technology-data). Electric plants and their grid connection need "
+        "the entries of data/custom_costs_tyndp_eur2025.csv.",
+    )
+    min_part_load: float = Field(
+        0.8,
+        description="Minimum part load of new heat plants in the period they "
+        "are built in (later 0, so that they can retire early); for heat pumps "
+        "below 100 °C with a COP profile times the lowest / highest COP.",
+    )
+    heat_pump_cop: float = Field(
+        2.0,
+        description="COP of heat pumps at 100-200 °C (Fraunhofer ISI 2024, "
+        "Direct electrification of industrial process heat: 1.9-2.2 from 60 "
+        "to 180 °C). Below 100 °C heat pumps use the COP profile of the "
+        "district-heating air heat pumps (sector.time_dep_hp_cop).",
+    )
+    heat_pump_max_share: float = Field(
+        0.5, description="Maximum share of heat pumps in the heat at 100-200 °C per node."
+    )
+    existing_efficiency: dict[str, float] = Field(
+        default_factory=lambda: {
+            "biomass": 0.89,
+            "coke": 0.93,
+            "methane": 0.93,
+            "naphtha": 0.93,
+        },
+        description="Efficiency of today's boilers per fuel.",
+    )
+    existing_lifetime: int = Field(
+        25,
+        description="Lifetime (years) of existing heat plants; their age is "
+        "spread evenly.",
+    )
 
 
 class WeatherYearsConfig(BaseModel):
@@ -119,6 +199,10 @@ class EtsIndustryConfigUpdater(ConfigUpdater):
             endo_industry=(
                 EndoIndustryConfig,
                 Field(default_factory=EndoIndustryConfig),
+            ),
+            industry_heat=(
+                IndustryHeatConfig,
+                Field(default_factory=IndustryHeatConfig),
             ),
             industrial_flexibility=(
                 bool,

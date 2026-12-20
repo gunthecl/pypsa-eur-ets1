@@ -2536,6 +2536,11 @@
           "default": true,
           "description": "Endogenous HVC demand.",
           "type": "boolean"
+        },
+        "electric_steam_cracker": {
+          "default": false,
+          "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+          "type": "boolean"
         }
       }
     },
@@ -3024,6 +3029,11 @@
           "description": "Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
           "type": "boolean"
         },
+        "other_basic_chemicals": {
+          "default": false,
+          "description": "With `sector.endo_industry`: keep the energy demand of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...) as the sector 'Other basic chemicals'; otherwise it is dropped with the demand of the steam crackers.",
+          "type": "boolean"
+        },
         "reference_year": {
           "default": 2023,
           "description": "The year used as the baseline for industrial energy demand and production. Data extracted from `JRC-IDEES 2015 <https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001>`_.",
@@ -3055,6 +3065,79 @@
         "additional_process_emissions_year": {
           "default": 2024,
           "description": "Inventory year of additional_process_emissions used for the base year.",
+          "type": "integer"
+        }
+      }
+    },
+    "IndustryHeatConfig": {
+      "description": "Endogenous supply of industrial process heat.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Model the supply of industrial process heat of the bands in technologies endogenously (data/industry/heat_temperature_shares.csv) instead of the assumed fuel switch; needs endo_industry.",
+          "type": "boolean"
+        },
+        "exclude_sectors": {
+          "default": [
+            "Pulp production"
+          ],
+          "description": "Sectors that keep the assumed fuel switch (pulp mills burn their own by-products).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "technologies": {
+          "additionalProperties": {
+            "items": {
+              "enum": [
+                "gas",
+                "solid biomass",
+                "hydrogen",
+                "heat pump",
+                "electric boiler",
+                "electric furnace"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "New plants per temperature band (\u00b0C); gas and solid biomass also with carbon capture. Bands not listed keep the assumed fuel switch (heat500+: gas, solid biomass, hydrogen, electric furnace, see config/config.industry_heat500.yaml). Above 200 \u00b0C direct firing; hydrogen firing takes the cost data of direct gas firing (no own entry in technology-data). Electric plants and their grid connection need the entries of data/custom_costs_tyndp_eur2025.csv.",
+          "propertyNames": {
+            "enum": [
+              "heat0-100",
+              "heat100-200",
+              "heat200-500",
+              "heat500+"
+            ]
+          },
+          "type": "object"
+        },
+        "min_part_load": {
+          "default": 0.8,
+          "description": "Minimum part load of new heat plants in the period they are built in (later 0, so that they can retire early); for heat pumps below 100 \u00b0C with a COP profile times the lowest / highest COP.",
+          "type": "number"
+        },
+        "heat_pump_cop": {
+          "default": 2.0,
+          "description": "COP of heat pumps at 100-200 \u00b0C (Fraunhofer ISI 2024, Direct electrification of industrial process heat: 1.9-2.2 from 60 to 180 \u00b0C). Below 100 \u00b0C heat pumps use the COP profile of the district-heating air heat pumps (sector.time_dep_hp_cop).",
+          "type": "number"
+        },
+        "heat_pump_max_share": {
+          "default": 0.5,
+          "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+          "type": "number"
+        },
+        "existing_efficiency": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Efficiency of today's boilers per fuel.",
+          "type": "object"
+        },
+        "existing_lifetime": {
+          "default": 25,
+          "description": "Lifetime (years) of existing heat plants; their age is spread evenly.",
           "type": "integer"
         }
       }
@@ -5736,6 +5819,84 @@
               "default": true,
               "description": "Endogenous HVC demand.",
               "type": "boolean"
+            },
+            "electric_steam_cracker": {
+              "default": false,
+              "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+              "type": "boolean"
+            }
+          }
+        },
+        "industry_heat": {
+          "description": "Endogenous supply of industrial process heat.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Model the supply of industrial process heat of the bands in technologies endogenously (data/industry/heat_temperature_shares.csv) instead of the assumed fuel switch; needs endo_industry.",
+              "type": "boolean"
+            },
+            "exclude_sectors": {
+              "default": [
+                "Pulp production"
+              ],
+              "description": "Sectors that keep the assumed fuel switch (pulp mills burn their own by-products).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "technologies": {
+              "additionalProperties": {
+                "items": {
+                  "enum": [
+                    "gas",
+                    "solid biomass",
+                    "hydrogen",
+                    "heat pump",
+                    "electric boiler",
+                    "electric furnace"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": "New plants per temperature band (\u00b0C); gas and solid biomass also with carbon capture. Bands not listed keep the assumed fuel switch (heat500+: gas, solid biomass, hydrogen, electric furnace, see config/config.industry_heat500.yaml). Above 200 \u00b0C direct firing; hydrogen firing takes the cost data of direct gas firing (no own entry in technology-data). Electric plants and their grid connection need the entries of data/custom_costs_tyndp_eur2025.csv.",
+              "propertyNames": {
+                "enum": [
+                  "heat0-100",
+                  "heat100-200",
+                  "heat200-500",
+                  "heat500+"
+                ]
+              },
+              "type": "object"
+            },
+            "min_part_load": {
+              "default": 0.8,
+              "description": "Minimum part load of new heat plants in the period they are built in (later 0, so that they can retire early); for heat pumps below 100 \u00b0C with a COP profile times the lowest / highest COP.",
+              "type": "number"
+            },
+            "heat_pump_cop": {
+              "default": 2.0,
+              "description": "COP of heat pumps at 100-200 \u00b0C (Fraunhofer ISI 2024, Direct electrification of industrial process heat: 1.9-2.2 from 60 to 180 \u00b0C). Below 100 \u00b0C heat pumps use the COP profile of the district-heating air heat pumps (sector.time_dep_hp_cop).",
+              "type": "number"
+            },
+            "heat_pump_max_share": {
+              "default": 0.5,
+              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+              "type": "number"
+            },
+            "existing_efficiency": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Efficiency of today's boilers per fuel.",
+              "type": "object"
+            },
+            "existing_lifetime": {
+              "default": 25,
+              "description": "Lifetime (years) of existing heat plants; their age is spread evenly.",
+              "type": "integer"
             }
           }
         },
@@ -12887,6 +13048,84 @@
               "default": true,
               "description": "Endogenous HVC demand.",
               "type": "boolean"
+            },
+            "electric_steam_cracker": {
+              "default": false,
+              "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+              "type": "boolean"
+            }
+          }
+        },
+        "industry_heat": {
+          "description": "Endogenous supply of industrial process heat.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Model the supply of industrial process heat of the bands in technologies endogenously (data/industry/heat_temperature_shares.csv) instead of the assumed fuel switch; needs endo_industry.",
+              "type": "boolean"
+            },
+            "exclude_sectors": {
+              "default": [
+                "Pulp production"
+              ],
+              "description": "Sectors that keep the assumed fuel switch (pulp mills burn their own by-products).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "technologies": {
+              "additionalProperties": {
+                "items": {
+                  "enum": [
+                    "gas",
+                    "solid biomass",
+                    "hydrogen",
+                    "heat pump",
+                    "electric boiler",
+                    "electric furnace"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": "New plants per temperature band (\u00b0C); gas and solid biomass also with carbon capture. Bands not listed keep the assumed fuel switch (heat500+: gas, solid biomass, hydrogen, electric furnace, see config/config.industry_heat500.yaml). Above 200 \u00b0C direct firing; hydrogen firing takes the cost data of direct gas firing (no own entry in technology-data). Electric plants and their grid connection need the entries of data/custom_costs_tyndp_eur2025.csv.",
+              "propertyNames": {
+                "enum": [
+                  "heat0-100",
+                  "heat100-200",
+                  "heat200-500",
+                  "heat500+"
+                ]
+              },
+              "type": "object"
+            },
+            "min_part_load": {
+              "default": 0.8,
+              "description": "Minimum part load of new heat plants in the period they are built in (later 0, so that they can retire early); for heat pumps below 100 \u00b0C with a COP profile times the lowest / highest COP.",
+              "type": "number"
+            },
+            "heat_pump_cop": {
+              "default": 2.0,
+              "description": "COP of heat pumps at 100-200 \u00b0C (Fraunhofer ISI 2024, Direct electrification of industrial process heat: 1.9-2.2 from 60 to 180 \u00b0C). Below 100 \u00b0C heat pumps use the COP profile of the district-heating air heat pumps (sector.time_dep_hp_cop).",
+              "type": "number"
+            },
+            "heat_pump_max_share": {
+              "default": 0.5,
+              "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node.",
+              "type": "number"
+            },
+            "existing_efficiency": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Efficiency of today's boilers per fuel.",
+              "type": "object"
+            },
+            "existing_lifetime": {
+              "default": 25,
+              "description": "Lifetime (years) of existing heat plants; their age is spread evenly.",
+              "type": "integer"
             }
           }
         },
@@ -13124,6 +13363,11 @@
         "biogas_as_gas": {
           "default": false,
           "description": "Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
+          "type": "boolean"
+        },
+        "other_basic_chemicals": {
+          "default": false,
+          "description": "With `sector.endo_industry`: keep the energy demand of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...) as the sector 'Other basic chemicals'; otherwise it is dropped with the demand of the steam crackers.",
           "type": "boolean"
         },
         "reference_year": {

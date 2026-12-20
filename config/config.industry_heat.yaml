@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay: endogenous supply of industrial process heat up to 500 °C
+# (sector.industry_heat) instead of the assumed fuel switch. Changes the
+# industrial demand files, so it needs its own run name (resources and 2025
+# seed); a later overlay that sets run.name must keep it different too.
+# For a comparison run without it, use config/config.basic_chemicals.yaml alone.
+run:
+  name: ppm091_bf25_ih0gc5hp
+
+industry:
+  other_basic_chemicals: true
+
+sector:
+  industry_heat:
+    enable: true

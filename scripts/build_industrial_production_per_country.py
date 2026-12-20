@@ -361,6 +361,9 @@ def separate_basic_chemicals(demand, year):
         / 1e3
     )
     demand["HVC"] = params["HVC_production_today"] * 1e3 * distribution_key
+    if params.get("other_basic_chemicals"):
+        # activity index of the basic chemicals without a plant in the model
+        demand["Other basic chemicals"] = demand["HVC"]
     demand["Chlorine"] = params["chlorine_production_today"] * 1e3 * distribution_key
     demand["Methanol"] = params["methanol_production_today"] * 1e3 * distribution_key
 

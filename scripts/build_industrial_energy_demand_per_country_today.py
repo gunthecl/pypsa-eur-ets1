@@ -228,6 +228,37 @@ def separate_basic_chemicals(demand, production):
     return demand
 
 
+# electricity of the steam crackers (prepare_sector_network.add_hvc)
+MWH_ELEC_PER_T_HVC = 0.135
+
+
+def separate_other_basic_chemicals(
+    demand: pd.DataFrame, production: pd.DataFrame, mwh_ch4_per_t_nh3: float
+) -> pd.DataFrame:
+    """
+    Split the basic chemicals without a plant in the model (soda ash, nitric
+    acid, pigments, ...) off "HVC" (industry.other_basic_chemicals).
+
+    They take all fuels except the liquid ones (mostly cracker feedstock), less
+    the gas of ammonia production and the electricity of the steam crackers. Gas
+    used as feedstock for products other than ammonia and methanol cannot be told
+    apart and counts as burned. Demand in TWh/a, production in Mt/a.
+    """
+    hvc = demand["HVC"].unstack()
+    production = production.reindex(hvc.index)
+    other = hvc[["gas", "heat", "solid", "biomass", "waste", "electricity"]].copy()
+    gas = (other["gas"] - production["Ammonia"] * mwh_ch4_per_t_nh3).clip(lower=0)
+    # ammonia and gas statistics do not match per country: keep the total
+    total = other["gas"].sum() - production["Ammonia"].sum() * mwh_ch4_per_t_nh3
+    other["gas"] = gas * max(total, 0.0) / gas.sum() if gas.sum() > 0 else 0.0
+    other["electricity"] -= production["HVC"] * MWH_ELEC_PER_T_HVC
+    other = other.clip(lower=0)
+
+    demand["Other basic chemicals"] = other.stack().reindex(demand.index, fill_value=0.0)
+    demand["HVC"] -= demand["Other basic chemicals"]
+    return demand
+
+
 def add_non_eu27_industrial_energy_demand(countries, demand, production):
     non_eu27 = countries.difference(eu27)
     if non_eu27.empty:
@@ -337,6 +368,10 @@ if __name__ == "__main__":
     )
 
     demand = separate_basic_chemicals(demand, production)
+    if params.get("other_basic_chemicals"):
+        demand = separate_other_basic_chemicals(
+            demand, production, params["MWh_CH4_per_tNH3_SMR"]
+        )
 
     demand = add_non_eu27_industrial_energy_demand(countries, demand, production)
 

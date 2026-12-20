@@ -63,6 +63,9 @@ import xarray as xr
 PYPSA_V1 = bool(re.match(r"^1\.\d", pypsa.__version__))
 LINK_DIM = "name" if PYPSA_V1 else "Link"
 
+# as in scripts/definitions/industry_heat.py (the ETS drivers load this file alone)
+INDUSTRY_HEAT_BANDS = ["heat0-100", "heat100-200", "heat200-500", "heat500+"]
+
 # carrier -> (bus port that connects to the 'co2' atmosphere bus, matching efficiency attribute)
 INDUSTRY_CO2_PORTS = {
     "steel process emissions": ("bus1", "efficiency"),
@@ -76,6 +79,12 @@ INDUSTRY_CO2_PORTS = {
     "gas for industry": ("bus2", "efficiency2"),
     "gas for industry CC": ("bus2", "efficiency2"),
     "coal for industry": ("bus2", "efficiency2"),
+    # industrial process heat (sector.industry_heat); coal and oil: existing plants
+    **{
+        f"{band} industry {fuel}": ("bus2", "efficiency2")
+        for band in INDUSTRY_HEAT_BANDS
+        for fuel in ["gas", "gas CC", "coal", "oil"]
+    },
     # solid biomass for industry has no co2 port (treated carbon-neutral) - excluded
 }
 
@@ -668,6 +677,7 @@ EFUEL_POOLS = {
             "oil",
             "urban central oil boiler",
             "urban central oil CHP",
+            *[f"{band} industry oil" for band in INDUSTRY_HEAT_BANDS],
         ],
     ),
     "gas": (
@@ -681,6 +691,11 @@ EFUEL_POOLS = {
             "micro gas CHP",
             "gas for industry",
             "gas for industry CC",
+            *[
+                f"{band} industry gas{cc}"
+                for band in INDUSTRY_HEAT_BANDS
+                for cc in ["", " CC"]
+            ],
             "SMR",
             "SMR CC",
             "gas to methanol",
@@ -1112,8 +1127,8 @@ def _co2_emissions_expression_by_period(n, port_map, period):
 # Emissions outside the Effort Sharing scope although outside the ETS:
 # aviation and shipping (in the model mostly international; ESR covers neither
 # international aviation nor shipping) and the plastics carbon the crackers
-# vent ("naphtha steam cracker") or that leaves as plastic waste ("HVC to air"),
-# which is no inventory emission of the year (EsrCap)
+# vent ("naphtha/electric steam cracker") or that leaves as plastic waste ("HVC
+# to air"), which is no inventory emission of the year (EsrCap)
 ESR_EXCLUDED_CARRIERS = [
     "kerosene for aviation",
     "shipping oil",
@@ -1122,6 +1137,7 @@ ESR_EXCLUDED_CARRIERS = [
     "shipping methanol",
     "shipping LNG",
     "naphtha steam cracker",
+    "electric steam cracker",
     "HVC to air",
 ]
 

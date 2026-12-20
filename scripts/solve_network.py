@@ -612,6 +612,7 @@ INDUSTRY_RETIREMENT_CARRIERS = [
     "DRI",
     "cement plant",
     "naphtha steam cracker",
+    "electric steam cracker",
     "Haber-Bosch",
     "SMR",
     "SMR CC",
@@ -622,23 +623,25 @@ INDUSTRY_RETIREMENT_CARRIERS = [
 
 def allow_industry_retirement(n: pypsa.Network) -> None:
     """
-    Option INDUSTRY_EARLY_RETIREMENT=<first year> (run tag _er): the
-    minimum load of industrial plants applies only in the period they are
-    built in (plants older than <first year> count as built then); later
-    their output may fall to zero, i.e. they can retire early. Multi-period
-    networks only (perfect foresight and every rolling window), so PF and RW
-    treat plants alike; the single-period seed is unchanged. The fixed costs
-    of a plant are sunk, so retiring saves only its operating costs.
+    The minimum load of industrial plants applies only in the period they are
+    built in; later their output may fall to zero, i.e. they can retire early.
+    Always for industrial heat plants (as in add_brownfield), for the others
+    with INDUSTRY_EARLY_RETIREMENT=<first year> (run tag _er; plants older than
+    <first year> count as built then). Multi-period networks only (perfect
+    foresight and every rolling window), so PF and RW treat plants alike; the
+    single-period seed is unchanged. The fixed costs of a plant are sunk, so
+    retiring saves only its operating costs.
     """
     first_year = os.environ.get("INDUSTRY_EARLY_RETIREMENT")
-    if not first_year or n.investment_periods.empty:
+    if n.investment_periods.empty:
         return
-    links = n.links.index[
-        n.links.carrier.isin(INDUSTRY_RETIREMENT_CARRIERS) & (n.links.p_min_pu > 0)
-    ]
+    plants = n.links.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
+    if first_year:
+        plants |= n.links.carrier.isin(INDUSTRY_RETIREMENT_CARRIERS)
+    links = n.links.index[plants & (n.links.p_min_pu > 0)]
     if links.empty:
         return
-    build_period = n.links.loc[links, "build_year"].clip(lower=int(first_year))
+    build_period = n.links.loc[links, "build_year"].clip(lower=int(first_year or 0))
     period = n.snapshots.get_level_values(0).to_numpy()[:, None]
     p_min = pd.DataFrame(
         np.where(
@@ -683,6 +686,7 @@ INDUSTRY_TRANSITION_ROUTES = {
     "cement process emissions CC": ("cement", "capture", "cement plant"),
     "HVC process emissions CC": ("HVC", "capture", "naphtha steam cracker"),
     "methanol-to-olefins/aromatics": ("HVC", "output", "HVC"),
+    "electric steam cracker": ("HVC", "output", "HVC"),
     "SMR CC": ("H2", "output", "H2"),
     "gas for industry CC": ("gas for industry", "output", "gas for industry"),
     "solid biomass for industry CC": (
@@ -690,6 +694,19 @@ INDUSTRY_TRANSITION_ROUTES = {
         "output",
         "solid biomass for industry",
     ),
+    **{
+        f"{band} industry {tech}": (f"{band} industry", "output", f"{band} industry")
+        for band in INDUSTRY_HEAT_BANDS
+        for tech in [
+            "gas CC",
+            "solid biomass",
+            "solid biomass CC",
+            "hydrogen",
+            "heat pump",
+            "electric boiler",
+            "electric furnace",
+        ]
+    },
 }
 
 
@@ -738,7 +755,7 @@ def _period_load(n: pypsa.Network, carrier: str, period: int) -> float:
         return 0.0
     sns = n.snapshots[n.snapshots.get_level_values(0) == period]
     w = n.snapshot_weightings.generators.loc[sns]
-    p = n.get_switchable_as_dense("Load", "p_set", sns)[loads]
+    p = n.get_switchable_as_dense("Load", "p_set", sns, loads)
     return float(p.sum(axis=1).mul(w).sum() / w.sum())
 
 
@@ -831,6 +848,37 @@ def add_industry_transition_limit(n: pypsa.Network) -> None:
             f"IndustryTransition-{sector}-{period}: new low-carbon routes serve at "
             f"most {limit:.1f} (product per hour; {len(a)} links)"
         )
+
+
+def add_industry_heat_pump_limit(n: pypsa.Network) -> None:
+    """
+    Heat pumps supply at most sector.industry_heat.heat_pump_max_share of the
+    heat demand at 100-200 °C per node (and period): not every process has
+    waste heat to use. Standing heat pumps stay if the demand falls below them.
+    """
+    max_share = n.config["sector"]["industry_heat"]["heat_pump_max_share"]
+    pumps = n.links[n.links.carrier == "heat100-200 industry heat pump"]
+    if not pumps.p_nom_extendable.any():
+        return
+    p_nom = n.model["Link-p_nom"]
+    dim = "name" if PYPSA_V1 else "Link-ext"
+    loads = n.loads.index[n.loads.bus.isin(pumps.bus1)]
+    demand = n.get_switchable_as_dense("Load", "p_set", inds=loads)
+    for period in n.investment_periods if n._multi_invest else [None]:
+        load = (demand if period is None else demand.loc[period]).mean()
+        load = load.groupby(n.loads.bus[loads]).sum()
+        active = pumps[n.get_active_assets("Link", period)[pumps.index]]
+        standing = active[~active.p_nom_extendable]
+        standing_heat = (standing.p_nom * standing.efficiency).groupby(standing.bus1).sum()
+        for bus, links in active[active.p_nom_extendable].groupby("bus1"):
+            limit = max_share * load[bus] - standing_heat.get(bus, 0.0)
+            coef = xr.DataArray(
+                links.efficiency.values, coords={dim: links.index}, dims=dim
+            )
+            n.model.add_constraints(
+                (p_nom.loc[links.index] * coef).sum() <= max(limit, 0.0),
+                name=f"IndustryHeatPump-{bus}" + (f"-{period}" if period else ""),
+            )
 
 
 # Industrial Decarbonisation Bank (INDUSTRIAL_BANK, scripts/industrial_bank.py):
@@ -1947,6 +1995,8 @@ def extra_functionality(
     add_battery_constraints(n)
     add_lossy_bidirectional_link_constraints(n)
     add_pipe_retrofit_constraint(n)
+    if config["sector"]["industry_heat"]["enable"]:
+        add_industry_heat_pump_limit(n)
     if n._multi_invest:
         add_carbon_constraint(n, snapshots)
         add_carbon_budget_constraint(n, snapshots)

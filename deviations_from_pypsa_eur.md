@@ -130,6 +130,9 @@ Last updated: 2026-12-20.
 | Industrial electricity | - | double count removed (industry_project fix) | `prepare_sector_network.py` | active |
 | HVC primary fraction | 0.88 (2020), 0.85 (2025), ... | 1.0/0.9/0.8/0.7/0.6/0.5/0.4/0.4/0.4 (2020-2060) | `industry.HVC_primary_fraction` | active |
 | Sector ratios path | 0.05 in 2025, ... | 0.1/0.3/0.5/0.7/0.9/1/1/1 (2025-2060) | `industry.sector_ratios_fraction_future` | active |
+| Other basic chemicals (off by default, in the overlays for the next runs) | part of "HVC": gas, heat and electricity per tonne of HVC | the endogenous steam crackers, ammonia and methanol plants replace the HVC sector, which also dropped the energy of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...). Now a sector of its own with constant activity: the HVC demand minus gas for ammonia (10.8 MWh/t) and electricity of the crackers (0.135 MWh/t HVC); liquid fuels stay with the crackers. Today 116 TWh gas, 74 electricity, 51 bought-in heat, 30 solid fuels, biomass and waste (28 countries), about 30 Mt CO2 in 2025. Upper estimate: gas burned in crackers or used as other feedstock cannot be told apart. Future ratio: electrified, as "Other chemicals" | `industry.other_basic_chemicals`, `config/config.basic_chemicals.yaml`, `config/config.industry_heat.yaml`, `build_industrial_energy_demand_per_country_today.separate_other_basic_chemicals` | pending |
+| Industrial process heat (option, off by default; above 500 °C with `config/config.industry_heat500.yaml`) | assumed fuel switch (v2026.09.0); v2026.11.1 has the option `sector.industry_heat` without existing plants and without electric supply above 200 °C | endogenous supply after the v2026.11.1 option, about 518 TWh/yr of heat with the other basic chemicals (412 at 100-200 °C, 106 at 200-500 °C) with today's heat per tonne, plus heat below 100 °C (about 370 TWh/yr of fuel, own addition after the v2026.11.1 option); taken out of the assumed path: today's fuels, and in the future ratios the biomass, then the electricity, then methane or hydrogen (alumina keeps methane), that would supply it. Heat above 500 °C (own addition, overlay `config/config.industry_heat500.yaml`, run name `ppm091_bf25_ih5gc5hp`): band `heat500+` (glass, ceramics, other basic chemicals, aluminium, alumina, other non-ferrous metals and smaller shares; steel, cement and HVC are plants of their own) with gas and solid biomass (each also with CC), hydrogen firing and electric furnaces; hydrogen firing takes cost, lifetime and efficiency (1.0) of `direct firing gas` (no entry in technology-data); electric furnaces the Danish Energy Agency's electric heating elements (76 €/kW in EUR2025 against 19 for gas firing; 20 years; a new furnace itself is not included); otherwise kept on the assumed path. Kept on the assumed path: pulp, bought-in heat, diesel of construction and mining. Temperature shares of PyPSA-Eur (Fleiter et al. 2025 and others); the chemical sectors take the split of chemical heat below 500 °C of Fraunhofer ISI 2024, Fig. 5, read from the chart (65/30/5 % below 100, at 100-200, at 200-500 °C); other basic chemicals keep 42 % above 500 °C. Check for the EU27: 492 TWh of fuel at 100-500 °C against about 470 TWh in the study (2019, rough sector adjustment); the fuels of machinery and vehicles include space heating. Own additions: existing plants with today's fuel mix (gas, biomass, coal, oil; five vintages, 25 years, solid fuels as coal 1:1 instead of coke x 1.366), no new plants in 2025; electric boilers up to 500 °C; heat pump COP 2.0 at 100-200 °C (Fraunhofer ISI 2024) instead of 2.8-3.2; below 100 °C heat pumps with the PyPSA-Eur COP profile of the district-heating air heat pumps and the cost data of medium-temperature industrial heat pumps (capital cost at the mean COP); boilers (efficiency 0.93 gas, 0.89 biomass) below 200 °C, direct firing at 200-500 °C; heat pumps, electric boilers and electric furnaces pay for their grid connection, which the cost data leave out: 142 €/kW electricity (EUR2025; 40 years, FOM 0.51 %), from the Danish Energy Agency's [Technology Data for Energy Transport](https://ens.dk/media/7681/download), sheet 1.1 (72/12 kV station 80.8 €/kW and 5 km of 50 kV cable 31.9 €/kW, EUR2020; the 5 km are an assumption), not for electric steam crackers, other plants or today's fixed electricity demand (runs with the names `..._ih0` and `..._ih5` are without it and with the electric furnace at the cost of gas firing; since 2026-12-20 `..._ih0gc5`, `..._ih5gc5`; the test run `..._ih5gc` had 10 km, 182 €/kW); heat pumps at most 50 % of the heat at 100-200 °C per node (provisional), no limit below 100 °C; the transition limit counts heat pumps at their mean COP (since 2026-12-20 from the build year on; before, years before the build year counted with COP 1, so the perfect foresight run up to 500 °C built 20 to 60 % more heat pumps below 100 °C than the limit allows in 2030-2045); new low-carbon plants incl. biomass boilers count in the industry transition limit; minimum load 0.8 only in the period of construction, for heat pumps below 100 °C times the lowest / highest COP of the year per node (about 0.5 of the electric capacity; run names `..._ih0gc5hp` and `..._ih5gc5hp`, the runs before have 0.8), so that a pump sized for the coldest hour can also run in the warmest; fossil fuels in the ETS scope | `sector.industry_heat`, `config/config.industry_heat.yaml`, `config/config.industry_heat500.yaml`, `data/industry/heat_temperature_shares.csv`, `data/custom_costs_tyndp_eur2025.csv`, `prepare_sector_network.add_industry_heat`, `add_existing_baseyear.add_existing_industry_heat`, `solve_network.add_industry_heat_pump_limit` | pending |
+| Electric steam cracker (option `sector.endo_industry.electric_steam_cracker`, off by default; on in `config/config.industry_heat500.yaml`) | no endogenous HVC route | new naphtha steam crackers may have an electric furnace: same naphtha input (28.8 MWh/t HVC) and yields (HVC, by-product H2) as the naphtha steam cracker; electricity 2.7 MWh/t HVC from technology-data `electric steam cracker` (Lechtenböhmer et al. 2016) instead of 0.135; no furnace CO2 (0.819 t/t HVC, the ETS part of the cracker); the fuel gas the furnace would burn leaves to the gas bus (furnace CO2 / gas CO2 intensity, about 4.1 MWh/t HVC), so its carbon is counted where the gas is burnt; the plastics carbon is vented as for the naphtha cracker (outside the ETS and the ESR). Investment, FOM and lifetime from technology-data (DECHEMA 2017), annuity at 4 % as the naphtha steam cracker; not the technology-data naphtha input (14.8 MWh/t), CO2 output (0.55 t/t) and VOM (240 €/t), which have other system boundaries. Counts in the industry transition limit (HVC), early retirement and the Industrial Decarbonisation Bank like the naphtha cracker | `prepare_sector_network.add_hvc`, `config/config.industry_heat500.yaml` | pending |
 | Oil refining emissions | 0.013 tCO2/MWh of oil supply | base config 0 (bridged by the scope scale until 2026-11-27); with `config.fuelsupply.yaml`, required by the drivers since job 3613081: 0.02052 for refining and 0.00140 for gas upstream (section 2, row Fuel supply) | `industry.oil_refining_emissions`, `industry.gas_upstream_emissions` | active (overlay fuelsupply) |
 | Minimum part loads | FT 0.5, others upstream | steel 0.3, cement 0.5, HVC 0.3, Haber-Bosch 0.3, FT 0.3, electrolysis 0; SMR 0.7 and new EAF 0.95 (team code) | `sector.min_part_load_*`, `prepare_sector_network.py` | active |
 | Early retirement of industrial plants (env `INDUSTRY_EARLY_RETIREMENT=<first year>`, run tag `_er`) | - (no endogenous industry) | the minimum load of BF-BOF, EAF, DRI, cement plants, steam crackers, Haber-Bosch, SMR (CC), gas to methanol and methanolisation applies only in the model year a plant is built (plants older than the first year count as built then); later its output may fall to zero, i.e. it can retire early (fixed costs sunk, only operating costs saved). Multi-period networks only (PF and every rolling window), the 2025 seed unchanged | `INDUSTRY_RETIREMENT_CARRIERS`, `allow_industry_retirement` (`solve_network.py`) | active in the current runs (=2025) |
@@ -204,6 +207,100 @@ section 5).
 | Swiss energy balances | `swiss_energy_balances` from the primary BFE download (version 2025-10-01) | archived copy of the same version (web.archive.org, 2026-02-16, `12361-VWZ_Webtabellen_2024.xlsx`): the primary URL now serves a newer table layout under the same version label, on which the upstream code fails (KeyError 'Total Endenergieverbrauch') | `data.swiss_energy_balances.source: archive` (config.ets_eur28.yaml) | active |
 | Synthetic weather years (fork option) | - | `weather_years` (industry_project fork): capacity factors and inflows of Antonini et al. 2024 (Zenodo record 13938926, RCP 4.5, CNRM-CERFACS-CM5 / CNRM-ALADIN63) instead of the cutout; off in all our runs | `weather_years.enable` (default false), `rules/retrieve.smk` `retrieve_zenodo_timeseries`, `scripts/retrieve_zenodo_timeseries.py` | test (set by no current run) |
 
+## 9. External sources
+
+Links to the sources named in the tables above. Checked on 2026-12-20 unless
+noted; the data files and scripts name the table or sheet used.
+
+### EU climate policy
+
+| Source | Used for |
+|---|---|
+| [ETS Directive 2003/87/EC](https://eur-lex.europa.eu/eli/dir/2003/87/oj) | ETS cap, CCU rules (Art. 12(3a), (3b)) |
+| [MSR Decision (EU) 2015/1814](https://eur-lex.europa.eu/eli/dec/2015/1814/oj) | MSR rules |
+| [COM(2026) 616, ETS review proposal](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:52026PC0616) | `--ets-review`, Investment Booster |
+| [COM(2026) 153, MSR amendment](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52026PC0153) | invalidation above 700 Mt |
+| [Council ST 14944/26](https://data.consilium.europa.eu/doc/document/ST-14944-2026-INIT/en/pdf) | same, compromise text |
+| [PE-CONS 67/26](https://data.consilium.europa.eu/doc/document/PE-67-2026-REV-1/en/pdf) | same, adopted text |
+| [C/2026/2957, TNAC 2025](https://eur-lex.europa.eu/eli/C/2026/2957/oj) | bank at the end of 2025 |
+| [COM(2025) 735, carbon market report](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52025DC0735) | aviation allowances |
+| [Implementing Regulation (EU) 2024/2493 (MRR)](https://eur-lex.europa.eu/eli/reg_impl/2024/2493/oj) | zero-rating of e-fuels |
+| [Delegated Regulation (EU) 2023/1185](https://eur-lex.europa.eu/eli/reg_del/2023/1185/oj) | fossil CO2 in e-fuels |
+| [Effort Sharing Regulation (EU) 2018/842](https://eur-lex.europa.eu/eli/reg/2018/842/oj) | non-ETS path |
+| [ReFuelEU Aviation, Regulation (EU) 2023/2405](https://eur-lex.europa.eu/eli/reg/2023/2405/oj) | fuel mandates |
+| [FuelEU Maritime, Regulation (EU) 2023/1805](https://eur-lex.europa.eu/eli/reg/2023/1805/oj) | fuel mandates, methane slip |
+| [Delegated Regulation (EU) 2020/1044](https://eur-lex.europa.eu/eli/reg_del/2020/1044/oj) | warming potential of methane |
+| [Industrial Carbon Management Strategy, COM(2024) 62](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52024DC0062) | CO2 storage potential |
+| [Net-Zero Industry Act, Regulation (EU) 2024/1735](https://eur-lex.europa.eu/eli/reg/2024/1735/oj) | CO2 storage 2030 |
+| [EEA, EU ETS data from EUTL](https://sdi.eea.europa.eu/data/9eee3fc9-3060-4e3f-bc8d-e22e7c3f6bda) | verified emissions (whole EEA data server down on 2026-12-20, HTTP 503) |
+| [datahub.io mirror of the EUTL data](https://datahub.io/core/eu-emissions-trading-system) | verified emissions |
+
+### UK and Swiss ETS
+
+| Source | Used for |
+|---|---|
+| [DESNZ, functioning of the UK carbon market 2025](https://assets.publishing.service.gov.uk/media/6aeafe3419b57f95dc2b80d1/report-on-the-functioning-of-the-UK-carbon-market-for-2025.pdf) | UK ETS price, emissions and bank |
+| [UK ETS Authority, maritime scope expansion](https://www.gov.uk/government/consultations/uk-ets-scope-expansion-maritime-sector) | UK maritime cap and coverage |
+| [UK ETS Authority, sustainable aviation fuel consultation](https://assets.publishing.service.gov.uk/media/699700cda58a315dbe72c014/treatment-of-saf-in-ukets-consultation.pdf) | e-fuels in the UK ETS |
+| [UK ETS Authority, engineered removals](https://assets.publishing.service.gov.uk/media/689cda8487bf475940723f5b/uk-ets-ggrs-main-response.pdf) | UK removal credit |
+| [ICAP, UK ETS](https://icapcarbonaction.com/en/ets/uk-emissions-trading-scheme-uk-ets) | UK cap |
+| [ICAP, Swiss ETS](https://icapcarbonaction.com/en/ets/switzerland-emissions-trading-system) | Swiss cap |
+| [BAFU, Swiss ETS for aircraft operators](https://www.bafu.admin.ch/en/ets-aircraft-operators) | Swiss aviation cap |
+
+### Energy statistics and existing plants
+
+| Source | Used for |
+|---|---|
+| [Eurostat nrg_bal_c, energy balances](https://ec.europa.eu/eurostat/databrowser/product/view/nrg_bal_c) | district heat, biogas, biomass power, full-load hours |
+| [Eurostat nrg_bal_peh, electricity and heat production](https://ec.europa.eu/eurostat/databrowser/product/view/nrg_bal_peh) | CHP and heat-only plants |
+| [Eurostat env_air_gge, greenhouse gas inventories](https://ec.europa.eu/eurostat/databrowser/product/view/env_air_gge) | process emissions, production calibration |
+| [Eurostat DS-059359, PRODCOM](https://ec.europa.eu/eurostat/databrowser/product/view/ds-059359) | production calibration |
+| [Eurostat prc_hicp_aind, inflation](https://ec.europa.eu/eurostat/databrowser/product/view/prc_hicp_aind) | conversion to 2025 euros |
+| [DESNZ, final UK greenhouse gas emissions 1990-2024](https://www.gov.uk/government/statistics/final-uk-greenhouse-gas-emissions-statistics-1990-to-2024) | GB process emissions |
+| [DESNZ, DUKES chapter 1](https://www.gov.uk/government/statistics/energy-chapter-1-digest-of-united-kingdom-energy-statistics-dukes) | GB industry after 2019 |
+| [BFE, energy use by purpose 2000-2024](https://pubdb.bfe.admin.ch/de/publication/download/12361) | Swiss energy balances |
+| [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) | gas capacity 2025 |
+| [powerplantmatching 0.9.1](https://github.com/PyPSA/powerplantmatching/tree/v0.9.1) | power plant list |
+| [JRC-IDEES](https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001) | industry energy use |
+| [Antonini et al. 2024](https://doi.org/10.1038/s41597-024-04129-8) | synthetic weather years (data: https://doi.org/10.5281/zenodo.13938926) |
+
+### Industry and industrial heat
+
+| Source | Used for |
+|---|---|
+| [DEA, Technology Data for Energy Transport, data sheets](https://ens.dk/media/7681/download) | grid connection of electric heat plants |
+| [DEA, Technology Data for Industrial Process Heat](https://ens.dk/media/8517/download) | electric furnace; electric boilers, heat pumps and firing via technology-data |
+| [DEA, data sheets for industrial process heat](https://ens.dk/media/7758/download) | electric furnace |
+| [Fraunhofer ISI 2024, Direct electrification of industrial process heat](https://publica-rest.fraunhofer.de/server/api/core/bitstreams/a3e17b7f-1c91-444e-86a6-7b4880c0bf57/content) | chemical heat per temperature, heat pump COP |
+| [Fleiter et al. 2025](https://doi.org/10.1002/ente.202300981) | heat per temperature |
+| [Rehfeldt et al. 2018](https://doi.org/10.1007/s12053-017-9571-y) | heat per temperature, mechanical pulp |
+| [PyPSA-Eur v2026.11.1, industry heat option](https://github.com/PyPSA/pypsa-eur/pull/1943) | heat option and temperature shares |
+| [EUROFER, European Steel in Figures 2025](https://www.eurofer.eu/publications/brochures-booklets-and-factsheets/european-steel-in-figures-2025) | steel production |
+| [GEM Global Iron and Steel Tracker](https://globalenergymonitor.org/projects/global-iron-and-steel-tracker/) | steel plants (newer editions than April 2024) |
+| [Spatial Finance Initiative, cement database](https://www.cgfi.ac.uk/spatial-finance-initiative/geoasset-project/cement/) | cement plants |
+| [Neuwirth et al. 2024](https://doi.org/10.1016/j.enconman.2024.119117) | ammonia, ethylene and methanol plants |
+| [Raillard-Cazanove et al. 2025](https://doi.org/10.1016/j.apenergy.2024.125206) | BF-BOF electricity and CO2 |
+| [MPP steel model](https://github.com/missionpossiblepartnership/mpp-steel-model) | BF-BOF and EAF costs |
+| [Lopez et al. 2023](https://doi.org/10.1016/j.energy.2023.127236) | HBI cost |
+| [DECHEMA 2017](https://dechema.de/dechema_media/Downloads/Positionspapiere/Technology_study_Low_carbon_energy_and_feedstock_for_the_European_chemical_industry.pdf) | electric steam cracker cost |
+| [Lechtenböhmer et al. 2016](https://doi.org/10.1016/j.energy.2016.07.110) | electric steam cracker electricity |
+| [IEA, cost of petrochemicals](https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017) | cracker investment |
+
+### Costs and shipping
+
+| Source | Used for |
+|---|---|
+| [technology-data v0.15.0](https://github.com/PyPSA/technology-data/tree/v0.15.0) | technology costs |
+| [TYNDP 2026, fuel and CO2 prices](https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/TYNDP2026Scenarios_Fuel_CO2_Prices.xlsx) | fuel prices |
+| [TYNDP 2026, methodology report](https://www.entsog.eu/sites/default/files/2026-06/ENTSOs_TYNDP2026_Scenarios_Methodology_Report_260611.pdf) | price year of the fuel prices |
+| [ERA / Ocean Conservancy 2025](https://oceanconservancy.org/wp-content/uploads/2025/09/Final-LNG-as-a-Marine-Fuel-in-the-United-States.pdf) | engine shares of LNG ships (citing Kuittinen et al. 2023) |
+| [ICCT, FUMES 2024](https://theicct.org/publication/fumes-characterizing-methane-emissions-from-lng-fueled-ships-using-drones-helicopters-and-on-board-measurements-jan24/) | measured methane slip (comparison only) |
+| [Worley 2026](https://www.worley.com/en/insights/our-thinking/conventional-energy/methane-slip-lng-shipping-decarbonization) | LNG share of EU ships (page gives HTTP 500 on 2026-12-20; [archived copy of 2026-06-13](https://web.archive.org/web/20260613085610/https://www.worley.com/en/insights/our-thinking/conventional-energy/methane-slip-lng-shipping-decarbonization)) |
+
+Without a link: the plant-by-plant closure decisions
+in `data/existing_capacities/nuclear_fleet.csv`, the scrap limits and the
+industry production scenarios (team data).
+
 ## Open items affecting assumptions
 
 Tracked in detail elsewhere; listed here so this file stays complete:
@@ -212,7 +309,7 @@ Tracked in detail elsewhere; listed here so this file stays complete:
 - HVC routes: all fossil naphtha; bio-naphtha and Fischer-Tropsch never chosen.
 - French nuclear after 2040: with 60 years and no EPR2 the fleet falls to 15 GW by 2050.
 - Cracker by-product hydrogen: new and existing crackers differ by a factor 1000.
-- Non-endogenous industry decarbonises by assumption (`sector_ratios_fraction_future`), without switching costs and independent of the ETS price (about a fifth of gross ETS emissions in 2025); an endogenous fuel switch (steam and high-temperature heat) is planned.
+- Non-endogenous industry decarbonises by assumption (`sector_ratios_fraction_future`), without switching costs and independent of the ETS price (about a fifth of gross ETS emissions in 2025); an endogenous supply of heat up to 500 °C, or of all process heat, is implemented as an option (`sector.industry_heat`).
 - Crackers emit all their naphtha carbon at production (plastics decay counted immediately); only the furnace share is in the ETS. With non-ETS emissions unpriced, nothing drives bio or synthetic naphtha: HVC stays 100 % fossil to 2060.
 - Emissions without a country (aviation, shipping, EU process emissions).
 - UK ETS bank in the linked pool (67.4 Mt, row UK ETS bank): an own estimate (no UK TNAC is published, the UK reserve is not counted). To revise: registry holdings or an official surplus figure, the linking agreement's rules on whether and from when the EU MSR counts UK allowances (with a link from 2028 the bank would enter at the end of 2027), the UK 2026 data, and the missing Swiss bank.

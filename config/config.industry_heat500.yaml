@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay after config/config.industry_heat.yaml: also the process heat above
+# 500 °C endogenous (gas, solid biomass, hydrogen firing, electric furnace)
+# and new steam crackers with an electric furnace.
+run:
+  name: ppm091_bf25_ih5gc5hp
+
+sector:
+  industry_heat:
+    technologies:
+      "heat500+":
+      - gas
+      - solid biomass
+      - hydrogen
+      - electric furnace
+  endo_industry:
+    electric_steam_cracker: true

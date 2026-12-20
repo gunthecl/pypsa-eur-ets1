@@ -40,6 +40,7 @@ from scripts.build_co2_totals import build_co2_totals, build_eea_co2, build_euro
 from scripts.build_transport_demand import transport_degree_factor
 from scripts.definitions.heat_sector import HeatSector
 from scripts.definitions.heat_system import HeatSystem
+from scripts.definitions.industry_heat import BOILER_BANDS, INDUSTRY_HEAT_CARRIERS
 
 spatial = SimpleNamespace()
 logger = logging.getLogger(__name__)
@@ -1548,7 +1549,11 @@ def insert_electricity_distribution_grid(
     v2gs = n.links.index[n.links.carrier == "V2G"]
     n.links.loc[v2gs, "bus1"] += " low voltage"
 
-    hps = n.links.index[n.links.carrier.str.contains("heat pump")]
+    # industrial heat pumps (bus1 = heat) stay on the transmission grid
+    hps = n.links.index[
+        n.links.carrier.str.contains("heat pump")
+        & ~n.links.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
+    ]
     n.links.loc[hps, "bus1"] += " low voltage"
 
     rh = n.links.index[n.links.carrier.str.contains("resistive heater")]
@@ -4777,6 +4782,130 @@ def add_additional_process_emissions(n, costs, inputs, options, spatial, cf_indu
         logger.info(f"Additional process emissions, {category}: {emissions.sum():.2f} Mt/yr")
 
 
+def industry_heat_demand(industrial_demand_file: str) -> pd.DataFrame:
+    """
+    Useful industrial process heat (MW) per node, with temperature band and
+    today's fuel as column levels (build_industry_sector_ratios_intermediate).
+    """
+    demand = pd.read_csv(industrial_demand_file, index_col=0) * 1e6 / 8760
+    demand = demand.filter(regex=r"^heat\d")
+    demand.columns = demand.columns.str.split(" ", expand=True)
+    return demand
+
+
+def industry_heat_technology(band: str, tech: str) -> str:
+    """Cost data entry of a heat plant: boilers below 200 °C, direct firing above."""
+    if tech == "heat pump":
+        temperature = "medium" if band == "heat0-100" else "high"
+        return f"industrial heat pump {temperature} temperature"
+    if tech == "electric boiler":
+        return "electric boiler steam"
+    if band in BOILER_BANDS:
+        return f"{tech} boiler steam"
+    if tech == "electric furnace":
+        return "direct electric firing"
+    # hydrogen firing: no own cost data, as gas firing
+    return "direct firing solid fuels" if tech == "solid biomass" else "direct firing gas"
+
+
+def add_industry_heat(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    industrial_demand_file: str,
+    cop_profiles_file: str,
+    options: dict,
+    spatial: SimpleNamespace,
+) -> None:
+    """
+    Add industrial process heat and its supply options (sector.industry_heat;
+    after add_industry_heat of PyPSA-Eur v2026.11.1).
+
+    One bus per node and temperature band with a constant load. Carbon capture
+    takes its heat from the plant and its electricity from the grid. Capital
+    costs are per MW heat, so multiplied by the (mean) efficiency; electric
+    plants also pay their grid connection per MW electricity. The minimum load
+    of heat pumps with a COP profile is lowered by lowest / highest COP, so that
+    a pump sized for the coldest hour can also run in the warmest.
+    """
+    cf = options["industry_heat"]
+    demand = industry_heat_demand(industrial_demand_file)
+    nodes = demand.index
+    capture = "biomass CHP capture"
+    fuel_bus = {
+        "gas": spatial.gas.nodes,
+        "solid biomass": spatial.biomass.nodes,
+        "hydrogen": spatial.h2.nodes,
+    }
+
+    for band, techs in cf["technologies"].items():
+        carrier = f"{band} industry"
+        bus = nodes + f" {carrier}"
+        p_set = demand[band].sum(axis=1)
+        n.add("Bus", bus, location=nodes, carrier=carrier, unit="MWh_th")
+        n.add("Load", bus, bus=bus, carrier=carrier, p_set=p_set.values)
+        logger.info(f"Industrial process heat, {band}: {p_set.sum() * 8760 / 1e6:.0f} TWh/a")
+
+        for tech in techs:
+            key = industry_heat_technology(band, tech)
+            efficiency = mean_efficiency = costs.at[key, "efficiency"]
+            min_load = cf["min_part_load"]
+            if tech == "heat pump" and band != "heat0-100":
+                efficiency = mean_efficiency = cf["heat_pump_cop"]
+            elif tech == "heat pump" and options["time_dep_hp_cop"]:
+                cop = (
+                    xr.open_dataarray(cop_profiles_file)
+                    .sel(heat_system="urban central", heat_source="air", name=nodes)
+                    .to_pandas()
+                    .reindex(index=n.snapshots)
+                )
+                efficiency = cop.add_suffix(f" {carrier} {tech}")
+                mean_efficiency = cop.mean().values
+                min_load = min_load * (cop.min() / cop.max()).values
+            link = dict(
+                bus0=fuel_bus.get(tech, nodes),
+                bus1=bus,
+                efficiency=efficiency,
+                capital_cost=costs.at[key, "capital_cost"] * mean_efficiency,
+                marginal_cost=costs.at[key, "VOM"] * mean_efficiency,
+                lifetime=costs.at[key, "lifetime"],
+                p_nom_extendable=True,
+                p_min_pu=min_load,
+            )
+            if tech not in fuel_bus:
+                link["capital_cost"] += costs.at["industry grid connection", "capital_cost"]
+            if key == "direct firing solid fuels":
+                link["marginal_cost"] += costs.at["biomass boiler", "pelletizing cost"]
+            if tech == "gas":
+                link |= dict(
+                    bus2="co2 atmosphere", efficiency2=costs.at["gas", "CO2 intensity"]
+                )
+            name = f"{carrier} {tech}"
+            n.add("Link", nodes, suffix=f" {name}", carrier=name, **link)
+
+            if tech not in ["gas", "solid biomass"]:
+                continue
+            co2 = costs.at[tech, "CO2 intensity"]
+            captured = co2 * costs.at[capture, "capture_rate"]
+            electricity = (
+                costs.at[capture, "electricity-input"]
+                + costs.at[capture, "compression-electricity-input"]
+            )
+            link |= dict(
+                bus2="co2 atmosphere",
+                bus3=spatial.co2.nodes,
+                bus4=nodes,
+                efficiency=efficiency - captured * costs.at[capture, "heat-input"],
+                efficiency2=link.get("efficiency2", 0.0) - captured,
+                efficiency3=captured,
+                efficiency4=-captured * electricity,
+                capital_cost=link["capital_cost"]
+                + costs.at[capture, "capital_cost"]
+                * co2
+                * options["cc_capital_cost_factor"][tech.removeprefix("solid ")],
+            )
+            n.add("Link", nodes, suffix=f" {name} CC", carrier=f"{name} CC", **link)
+
+
 def add_industry(
     n: pypsa.Network,
     costs: pd.DataFrame,
@@ -6569,19 +6698,27 @@ def add_hvc(
         lifetime=costs.at["cement capture", "lifetime"],
     )
 
-    n.add(
-        "Link",
-        nodes,
-        suffix=" naphtha steam cracker",
+    cracker = dict(
         bus0=spatial.oil.nodes,
         bus1=spatial.hvc.nodes,
         bus2=nodes + " H2",
         bus3="co2 atmosphere",
         bus4=nodes,
-        bus5=nodes + " HVC process emissions",
-        carrier="naphtha steam cracker",
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
+        efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
+        efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
+        # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
+        # as CO2: the furnace share via bus5, the rest directly
+        efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
+    )
+    n.add(
+        "Link",
+        nodes,
+        suffix=" naphtha steam cracker",
+        **cracker,
+        bus5=nodes + " HVC process emissions",
+        carrier="naphtha steam cracker",
         # investment 2050 USD(2017) per t/yr of HVC capacity (x 0.8865 EUR/USD)
         # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
         # (Raillard Cazanove says 725 but prices were too low); annualised over
@@ -6591,15 +6728,32 @@ def add_hvc(
         * calculate_annuity(30, 0.04)
         * 8760
         / naphtha_to_hvc,
-        efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
-        efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
-        # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
-        # as CO2: the furnace share via bus5, the rest directly
-        efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
         efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
         efficiency5=process_emis,  # tCO2 / MWh oil
         lifetime=30,
     )
+
+    if options["endo_industry"]["electric_steam_cracker"]:
+        # the furnace runs on electricity; the fuel gas it would burn (its CO2 =
+        # the furnace CO2) goes to the gas bus
+        key = "electric steam cracker"
+        n.add(
+            "Link",
+            nodes,
+            suffix=f" {key}",
+            **cracker,
+            bus5=spatial.gas.df.loc[nodes, "nodes"].values,
+            carrier=key,
+            capital_cost=costs.at[key, "investment"]
+            * (
+                calculate_annuity(costs.at[key, "lifetime"], 0.04)
+                + costs.at[key, "FOM"] / 100
+            )
+            / naphtha_to_hvc,
+            efficiency4=-costs.at[key, "electricity-input"] / naphtha_to_hvc,
+            efficiency5=process_emis / costs.at["gas", "CO2 intensity"],
+            lifetime=costs.at[key, "lifetime"],
+        )
 
     add_biogenic_naphtha(n, nodes, spatial, process_emis)
 
@@ -8562,6 +8716,10 @@ def main(
             cf_industry=cf_industry,
             investment_year=current_horizon,
         )
+        if options["industry_heat"]["enable"]:
+            add_industry_heat(
+                n, costs, inputs.industrial_demand, inputs.cop_profiles, options, spatial
+            )
         if cf_industry.get("additional_process_emissions"):
             add_additional_process_emissions(
                 n, costs, inputs, options, spatial, cf_industry

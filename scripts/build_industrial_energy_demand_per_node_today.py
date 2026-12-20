@@ -39,6 +39,7 @@ full_sector_mapping = {
     "HVC": "Chemical industry",
     "HVC (mechanical recycling)": "Chemical industry",
     "HVC (chemical recycling)": "Chemical industry",
+    "Other basic chemicals": "Chemical industry",
     "Methanol": "Chemical industry",
     "Chlorine": "Chemical industry",
     "Other chemicals": "Chemical industry",

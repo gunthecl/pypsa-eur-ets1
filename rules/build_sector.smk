@@ -1073,6 +1073,11 @@ rule build_industry_sector_ratios_intermediate:
         industrial_production_per_country=resources(
             "industrial_production_per_country.csv"
         ),
+        heat_temperature_shares=lambda w: (
+            "data/industry/heat_temperature_shares.csv"
+            if config_provider("sector", "industry_heat", "enable")(w)
+            else []
+        ),
     output:
         industry_sector_ratios=resources("industry_sector_ratios_{horizon}.csv"),
     log:
@@ -1084,6 +1089,7 @@ rule build_industry_sector_ratios_intermediate:
         mem_mb=1000,
     params:
         industry=config_provider("industry"),
+        industry_heat=config_provider("sector", "industry_heat"),
     message:
         "Building intermediate industry sector ratios for {wildcards.horizon} planning horizon"
     script:
