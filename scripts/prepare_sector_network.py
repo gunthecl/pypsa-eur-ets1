@@ -5586,8 +5586,8 @@ def add_industry(
 # EU27 HICP (Eurostat prc_hicp_aind, all items, 2015 = 100), to express the
 # hard-coded industry costs in 2025 euros like technology-data v0.15.0
 HICP_EU27 = {
-    2010: 93.03,
     2017: 101.74,
+    2018: 103.57,
     2020: 105.76,
     2022: 118.82,
     2024: 129.67,
@@ -6339,12 +6339,13 @@ def add_cement_industry(
 
     # Capital costs
     discount_rate = 0.04
-    # investment 263 EUR(2010) per t/yr of cement capacity (with CCS 558)
-    # https://iea-etsap.org/E-TechDS/HIGHLIGHTS%20PDF/I03_cement_June%202010_GS-gct%201.pdf
+    # new cement factory: 231 M EUR(2018) for 1 Mt clinker = 1.35 Mt cement a year
+    # (CemZero 2018, Table 9, https://www.cementa.se/sites/default/files/assets/document/65/de/final_cemzero_2018_public_version_2.0.pdf.pdf;
+    # default of https://www.agora-industry.org/data-tools/cement-transformation-cost-calculator),
     # annualised, then per unit of link capacity (t limestone/h): x 8760 h/yr x
     # t cement per t limestone (the link's efficiency)
     capex_cement = (
-        eur2025(263, 2010)
+        eur2025(231 / 1.35, 2018)
         * calculate_annuity(lifetime_cement, discount_rate)
         * 8760
         / 1.28
