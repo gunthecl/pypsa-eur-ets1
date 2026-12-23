@@ -464,7 +464,7 @@ def build_nodal_distribution_key(
     # GEM cement tracker: capacities and build year for each node
 
     # Initialize DataFrames to store cement capacities and build year for each node
-    cement_capacities = pd.DataFrame(0, index=regions.index, columns=["Cement"])
+    cement_capacities = pd.DataFrame(0.0, index=regions.index, columns=["Cement"])
     cement_start_dates = pd.DataFrame(0, index=regions.index, columns=["Cement"])
 
     # Iterate through each country to compute cement capacities and start dates

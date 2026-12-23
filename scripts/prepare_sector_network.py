@@ -4134,7 +4134,9 @@ def add_biomass(
         bus=spatial.gas.biogas,
         carrier="biogas",
         p_nom=biogas_potentials_spatial,
-        marginal_cost=costs.at["biogas", "fuel"],
+        # feedstock up to the digester (JRC ENSPRESO manure; the potential is
+        # manure and sludge); digester and upgrading are on "biogas to gas"
+        marginal_cost=costs.at["biogas manure", "fuel"],
         e_sum_min=0,
         e_sum_max=biogas_potentials_spatial,
     )
@@ -4209,7 +4211,7 @@ def add_biomass(
             carrier="unsustainable biogas",
             p_nom=unsustainable_biogas_potentials_spatial,
             p_nom_extendable=False,
-            marginal_cost=costs.at["biogas", "fuel"],
+            marginal_cost=costs.at["biogas manure", "fuel"],
             e_sum_min=unsustainable_biogas_potentials_spatial,
             e_sum_max=unsustainable_biogas_potentials_spatial,
         )
