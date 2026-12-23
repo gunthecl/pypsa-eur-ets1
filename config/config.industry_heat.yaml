@@ -6,12 +6,10 @@
 # (sector.industry_heat) instead of the assumed fuel switch. Changes the
 # industrial demand files, so it needs its own run name (resources and 2025
 # seed); a later overlay that sets run.name must keep it different too.
-# For a comparison run without it, use config/config.basic_chemicals.yaml alone.
+# For a comparison run without it, leave this overlay out (other basic
+# chemicals are on by default).
 run:
-  name: ppm091_bf25_ih0gc5hp
-
-industry:
-  other_basic_chemicals: true
+  name: ppm091_bf25_ih0gc5hpal
 
 sector:
   industry_heat:

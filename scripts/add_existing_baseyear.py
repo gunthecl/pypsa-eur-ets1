@@ -1846,24 +1846,25 @@ def add_steel_industry_existing(
             "(electricity output). Set it in data/custom_costs.csv."
         )
 
+    ore_input = costs.at["natural gas direct iron reduction furnace", "ore-input"]  # t ore/t HBI
     n.add(
         "Link",
         nodes,
         suffix=" DRI-2020",
         carrier="DRI",
         p_nom_extendable=False,
-        p_nom=p_nom_dri * eaf_ng["iron input"],
+        p_nom=p_nom_dri * ore_input,
         capital_cost=costs.at[
             "natural gas direct iron reduction furnace", "capital_cost"
         ]
-        / costs.at["natural gas direct iron reduction furnace", "ore-input"],
+        / ore_input,
         bus0=spatial.iron.nodes,
         bus1="EU HBI",
         bus2=spatial.syngas_dri.nodes,
         bus3=nodes,
-        efficiency=1 / eaf_ng["iron input"],
-        efficiency2=-1,  # one unit of dri gas per kt iron
-        efficiency3=-electricity_input / eaf_ng["iron input"],
+        efficiency=1 / ore_input,
+        efficiency2=-1 / ore_input,  # one unit of dri gas per t HBI
+        efficiency3=-electricity_input / ore_input,
         lifetime=costs.at[
             "natural gas direct iron reduction furnace", "economic_lifetime"
         ],

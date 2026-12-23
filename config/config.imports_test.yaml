@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay after config/config.industry_heat500.yaml: sensitivity with imports of green hydrogen, ammonia, methanol, gas and oil at the preset prices of PyPSA-Eur
+# (sources not checked), constant over the years, without a volume limit.
+run:
+  name: ppm091_bf25_ih5gc5hpal_imp
+
+sector:
+  imports:
+    enable: true
+    from_year: 2035
+    h2_at_lng_terminals: true

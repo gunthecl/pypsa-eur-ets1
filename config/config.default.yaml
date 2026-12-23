@@ -1101,6 +1101,9 @@ sector:
       methanol: 121
       gas: 122
       oil: 125
+    from_year: 0
+    h2_at_lng_terminals: false
+    h2_routes:
   endo_industry:
     enable: false
     policy_scenario: regain
@@ -1136,6 +1139,7 @@ sector:
     min_part_load: 0.8
     heat_pump_cop: 2.0
     heat_pump_max_share: 0.5
+    heat_pump_max_share_below_100: 1.0
     existing_efficiency:
       biomass: 0.89
       coke: 0.93
@@ -1233,7 +1237,7 @@ industry:
   hotmaps_locate_missing: false
   production_calibration:
   biogas_as_gas: false
-  other_basic_chemicals: false
+  other_basic_chemicals: true
   reference_year: 2023
   oil_refining_emissions: 0.013
   gas_upstream_emissions: 0.0

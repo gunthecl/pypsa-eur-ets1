@@ -1,0 +1,50 @@
+# Hydrogen imports from outside the EU (EU member state of entry), TYNDP 2026
+# draft Scenarios Methodology Report (ENTSO-E, ENTSOG, June 2026):
+# https://www.entsog.eu/sites/default/files/2026-06/ENTSOs_TYNDP2026_Scenarios_Methodology_Report_260611.pdf
+# capacity: GWh/day (NCV); pipelines the average maximum theoretical flow
+# potential (Table 14), ships the potential after the "lesser of" rule
+# (Table 17). cost: EUR/MWh, marginal import cost (Table 18; electricity and
+# transport, without investment and fixed costs of the plants abroad); ships
+# as ammonia cracked back to hydrogen. Pipeline to Italy: Tunisia and Algeria
+# (same cost from 2035).
+country,route,year,capacity,cost
+IT,pipeline,2030,143,106.9
+IT,pipeline,2035,230,102.7
+IT,pipeline,2040,316,99.7
+IT,pipeline,2050,316,95.5
+ES,pipeline,2030,0,73.7
+ES,pipeline,2035,0,73.7
+ES,pipeline,2040,73,73.7
+ES,pipeline,2050,73,70.1
+SK,pipeline,2030,58,246.0
+SK,pipeline,2035,58,185.8
+SK,pipeline,2040,89,164.4
+SK,pipeline,2050,89,142.9
+DE,ship,2030,37,225.3
+DE,ship,2035,57,210.0
+DE,ship,2040,75,196.4
+DE,ship,2050,75,180.9
+NL,ship,2030,74,225.3
+NL,ship,2035,116,210.0
+NL,ship,2040,189,196.4
+NL,ship,2050,189,180.9
+IT,ship,2030,0,225.3
+IT,ship,2035,0,210.0
+IT,ship,2040,28,196.4
+IT,ship,2050,28,180.9
+BE,ship,2030,50,225.3
+BE,ship,2035,91,210.0
+BE,ship,2040,177,196.4
+BE,ship,2050,177,180.9
+FR,ship,2030,0,225.3
+FR,ship,2035,41,210.0
+FR,ship,2040,76,196.4
+FR,ship,2050,106,180.9
+GR,ship,2030,0,225.3
+GR,ship,2035,0,210.0
+GR,ship,2040,42,196.4
+GR,ship,2050,42,180.9
+PL,ship,2030,15,225.3
+PL,ship,2035,15,210.0
+PL,ship,2040,15,196.4
+PL,ship,2050,15,180.9

@@ -191,6 +191,8 @@ def test_uk_bank_in_the_seed_only_when_gb_is_linked(monkeypatch):
     seed = r.seed_state()
     assert seed.tnac_mt == pytest.approx(eu + 67.4)
     assert seed.decision_mt == msr.PUBLISHED_INTAKE_DECISION_MT[r.LAST_HISTORIC_YEAR]
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    assert r.seed_state() == seed  # same bank under the review rules
 
 
 def test_linear_model_converges_with_model_and_msr_consistent(monkeypatch):

@@ -52,9 +52,10 @@ class EndoIndustryConfig(BaseModel):
     electric_steam_cracker: bool = Field(
         False,
         description="New naphtha steam crackers with an electric furnace "
-        "(technology-data 'electric steam cracker': investment, FOM, lifetime, "
-        "electricity input; naphtha input and yields as the naphtha steam "
-        "cracker, the furnace fuel gas goes to the gas bus).",
+        "(cost and lifetime of the naphtha steam cracker, electricity input "
+        "from technology-data 'electric steam cracker'; naphtha input and "
+        "yields as the naphtha steam cracker, the furnace fuel gas goes to "
+        "the gas bus).",
     )
 
 
@@ -117,6 +118,11 @@ class IndustryHeatConfig(BaseModel):
         description="Maximum share of heat pumps in the heat at 100-200 °C per "
         "node. Own estimate, lower end derived from Marina et al. 2021 (57 % of "
         "the process heat below 200 °C; four sectors, EU28).",
+    )
+    heat_pump_max_share_below_100: float = Field(
+        1.0,
+        description="Maximum share of heat pumps in the heat below 100 °C per "
+        "node and snapshot (1: no limit).",
     )
     existing_efficiency: dict[str, float] = Field(
         default_factory=lambda: {

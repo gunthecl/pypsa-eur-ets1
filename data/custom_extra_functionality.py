@@ -745,6 +745,48 @@ def _biomethane_carbon(n, snapshots):
     return None if gas is None else gas * intensity
 
 
+def _imported_carbon(n, snapshots, pool):
+    """tCO2 in the imported synthetic fuel of a pool (sector.imports), which its
+    links take out of the atmosphere; None without imports."""
+    links = n.links[n.links.carrier == f"import {pool}"]
+    if links.empty:
+        return None
+    fuel = _co2_port_flows(n, snapshots, lambda L: L.carrier == f"import {pool}", pool, 1)
+    return None if fuel is None else fuel / float(links.efficiency.iloc[0])
+
+
+def _esr_unclaimed_imports(n, period, snapshots):
+    """
+    Carbon of imported synthetic fuels that must not lower the Effort Sharing
+    emissions, as a non-negative variable per fuel pool: the import beyond what
+    is zero-rated in the ETS and what Effort Sharing sectors burn of that fuel
+    (e.g. fuel for flights and ships outside every cap). Added to EsrCap.
+    """
+    unclaimed = []
+    for pool in EFUEL_POOLS:
+        carbon = _imported_carbon(n, snapshots, pool)
+        if carbon is None:
+            continue
+        rest = n.model.add_variables(lower=0, name=f"EsrUnclaimedImport-{pool}-{period}")
+        lhs = rest - carbon
+        claimed = f"EtsEfuelZeroRating-{period}-import-{pool}"
+        if claimed in n.model.variables:
+            lhs = lhs + n.model[claimed]
+        burnt = _co2_port_flows(
+            n,
+            snapshots,
+            lambda L, pool=pool: (L.bus0.map(n.buses.carrier) == pool)
+            & ~L.carrier.isin([*ETS_CO2_PORTS, *ESR_EXCLUDED_CARRIERS]),
+            "co2",
+            1,
+        )
+        if burnt is not None:
+            lhs = lhs + burnt
+        n.model.add_constraints(lhs >= 0, name=f"EsrUnclaimedImport-{pool}-{period}-bound")
+        unclaimed.append(rest)
+    return sum(unclaimed) if unclaimed else None
+
+
 def _efuel_zero_rating(n, snapshots, name, horizon=None):
     """
     ETS emissions of e-fuels zero-rated in the snapshots (tCO2), a
@@ -760,7 +802,8 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
     counts both as removal and as e-fuel - is added once all credits exist
     (_efuel_origin_constraints). The gas pool has one more variable for
     biomethane (_biomethane_carbon), kept out of that bound and sharing the
-    pool's user bound. None if no pool has synthesis links or biomethane.
+    pool's user bound. Imported synthetic fuels (_imported_carbon) are treated
+    in the same way. None if no pool has synthesis links, biomethane or imports.
     """
     if name in n.model.variables:
         return n.model[name]
@@ -772,7 +815,8 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
             n, snapshots, lambda L, s=synthesis: L.carrier.isin(s), "co2 stored", -1
         )
         bio = _biomethane_carbon(n, snapshots) if pool == "gas" else None
-        if ccu is None and bio is None:
+        imported = _imported_carbon(n, snapshots, pool)
+        if ccu is None and bio is None and imported is None:
             continue
         port_map = {c: ETS_CO2_PORTS[c] for c in users if c in ETS_CO2_PORTS}
         rate = _emission_rate_variable(n, port_map, f"EfuelUserRate-{pool}", horizon)
@@ -794,6 +838,10 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
             zb = n.model.add_variables(lower=0, name=f"{name}-biomethane")
             n.model.add_constraints(zb - bio <= 0, name=f"{name}-biomethane-carbon")
             claimed.append(zb)
+        if imported is not None:
+            zi = n.model.add_variables(lower=0, name=f"{name}-import-{pool}")
+            n.model.add_constraints(zi - imported <= 0, name=f"{name}-import-{pool}-carbon")
+            claimed.append(zi)
         pools += claimed
         n.model.add_constraints(sum(claimed) - use <= 0, name=f"{name}-{pool}-use")
     if not pools:
@@ -1015,8 +1063,9 @@ def _efuel_origin_constraints(n):
             snapshots = snapshots[snapshots.get_level_values("period") == period]
         captured = _co2_port_flows(n, snapshots, _is_removal, "co2 stored", 1)
         lhs = n.model[name]
-        if f"{name}-biomethane" in n.model.variables:
-            lhs = lhs - n.model[f"{name}-biomethane"]
+        for v in [f"{name}-biomethane", *[f"{name}-import-{p}" for p in EFUEL_POOLS]]:
+            if v in n.model.variables:
+                lhs = lhs - n.model[v]
         # fossil CO2 already charged at its source backs zero-rated fuel too
         if _fossil_ccu_charge_enabled():
             lhs = lhs - _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
@@ -1742,6 +1791,9 @@ def custom_extra_functionality(n, snapshots, snakemake):
             for name in n.model.variables:
                 if name.startswith("OutsideEtsCredit-") and name.endswith(f"-{period}"):
                     lhs = lhs + n.model[name]
+            unclaimed = _esr_unclaimed_imports(n, period, period_snapshots)
+            if unclaimed is not None:
+                lhs = lhs + unclaimed
             # ESR_NO_REMOVALS: bounded in _esr_removal_constraints
             if _esr_no_removals_enabled():
                 lhs = lhs + n.model.add_variables(

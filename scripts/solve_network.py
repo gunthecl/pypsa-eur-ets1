@@ -850,12 +850,38 @@ def add_industry_transition_limit(n: pypsa.Network) -> None:
         )
 
 
+def add_low_temperature_heat_pump_limit(n: pypsa.Network) -> None:
+    """Below 100 °C, see add_industry_heat_pump_limit."""
+    max_share = n.config["sector"]["industry_heat"]["heat_pump_max_share_below_100"]
+    pumps = n.links.index[n.links.carrier == "heat0-100 industry heat pump"]
+    if max_share >= 1 or pumps.empty:
+        return
+    dim = "name" if PYPSA_V1 else "Link"
+    cop = n.get_switchable_as_dense("Link", "efficiency", inds=pumps)
+    for bus, links in n.links.loc[pumps].groupby("bus1"):
+        loads = n.loads.index[n.loads.bus == bus]
+        demand = n.get_switchable_as_dense("Load", "p_set", inds=loads).sum(axis=1)
+        coef = xr.DataArray(
+            cop[links.index].values,
+            coords={"snapshot": n.model["Link-p"].coords["snapshot"], dim: links.index},
+            dims=["snapshot", dim],
+        )
+        limit = xr.DataArray(max_share * demand.values, coords={"snapshot": coef["snapshot"]})
+        n.model.add_constraints(
+            (n.model["Link-p"].sel({dim: links.index}) * coef).sum(dim) <= limit,
+            name=f"IndustryHeatPump-{bus}",
+        )
+
+
 def add_industry_heat_pump_limit(n: pypsa.Network) -> None:
     """
     Heat pumps supply at most sector.industry_heat.heat_pump_max_share of the
     heat demand at 100-200 °C per node (and period): not every process has
     waste heat to use. Standing heat pumps stay if the demand falls below them.
+    Below 100 °C (heat_pump_max_share_below_100, off at 1) the limit holds for
+    the heat output in every snapshot, as the COP varies over the year.
     """
+    add_low_temperature_heat_pump_limit(n)
     max_share = n.config["sector"]["industry_heat"]["heat_pump_max_share"]
     pumps = n.links[n.links.carrier == "heat100-200 industry heat pump"]
     if not pumps.p_nom_extendable.any():
@@ -1037,7 +1063,7 @@ INDUSTRIAL_BANK_FOM = {
     "methanolisation": 0.03,
     "cement process emissions CC": 0.07,
     "gas for industry CC": 0.03,
-    "electric steam cracker": 0.03,
+    "electric steam cracker": 0.0,  # as the naphtha cracker (no fixed costs)
 }
 INDUSTRIAL_BANK_HEAT_FOM = {  # "heat<band> industry <plant>"
     "heat pump": 0.001,

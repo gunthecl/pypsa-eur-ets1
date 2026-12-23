@@ -2539,7 +2539,7 @@
         },
         "electric_steam_cracker": {
           "default": false,
-          "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+          "description": "New naphtha steam crackers with an electric furnace (cost and lifetime of the naphtha steam cracker, electricity input from technology-data 'electric steam cracker'; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
           "type": "boolean"
         }
       }
@@ -3030,7 +3030,7 @@
           "type": "boolean"
         },
         "other_basic_chemicals": {
-          "default": false,
+          "default": true,
           "description": "With `sector.endo_industry`: keep the energy demand of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...) as the sector 'Other basic chemicals'; otherwise it is dropped with the demand of the steam crackers.",
           "type": "boolean"
         },
@@ -3126,6 +3126,11 @@
         "heat_pump_max_share": {
           "default": 0.5,
           "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
+          "type": "number"
+        },
+        "heat_pump_max_share_below_100": {
+          "default": 1.0,
+          "description": "Maximum share of heat pumps in the heat below 100 \u00b0C per node and snapshot (1: no limit).",
           "type": "number"
         },
         "existing_efficiency": {
@@ -5755,10 +5760,45 @@
             },
             "price": {
               "additionalProperties": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
-              "description": "Price for importing renewable energy of carrier.",
+              "description": "Price for importing renewable energy of carrier: a number or {year: price} (linear in between, constant outside); null leaves the carrier out.",
               "type": "object"
+            },
+            "from_year": {
+              "default": 0,
+              "description": "First year with imports.",
+              "type": "integer"
+            },
+            "h2_at_lng_terminals": {
+              "default": false,
+              "description": "Hydrogen imports also with the capacity of the LNG terminals, not only of the gas pipelines from outside the model.",
+              "type": "boolean"
+            },
+            "h2_routes": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "CSV of hydrogen import routes (country, route, year, capacity in GWh/day, cost in currency/MWh), e.g. data/imports/tyndp2026_h2_imports.csv; replaces the gas entry points and h2_at_lng_terminals."
             }
           }
         },
@@ -5822,7 +5862,7 @@
             },
             "electric_steam_cracker": {
               "default": false,
-              "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+              "description": "New naphtha steam crackers with an electric furnace (cost and lifetime of the naphtha steam cracker, electricity input from technology-data 'electric steam cracker'; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
               "type": "boolean"
             }
           }
@@ -5884,6 +5924,11 @@
             "heat_pump_max_share": {
               "default": 0.5,
               "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
+              "type": "number"
+            },
+            "heat_pump_max_share_below_100": {
+              "default": 1.0,
+              "description": "Maximum share of heat pumps in the heat below 100 \u00b0C per node and snapshot (1: no limit).",
               "type": "number"
             },
             "existing_efficiency": {
@@ -7632,10 +7677,45 @@
         },
         "price": {
           "additionalProperties": {
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "description": "Price for importing renewable energy of carrier.",
+          "description": "Price for importing renewable energy of carrier: a number or {year: price} (linear in between, constant outside); null leaves the carrier out.",
           "type": "object"
+        },
+        "from_year": {
+          "default": 0,
+          "description": "First year with imports.",
+          "type": "integer"
+        },
+        "h2_at_lng_terminals": {
+          "default": false,
+          "description": "Hydrogen imports also with the capacity of the LNG terminals, not only of the gas pipelines from outside the model.",
+          "type": "boolean"
+        },
+        "h2_routes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSV of hydrogen import routes (country, route, year, capacity in GWh/day, cost in currency/MWh), e.g. data/imports/tyndp2026_h2_imports.csv; replaces the gas entry points and h2_at_lng_terminals."
         }
       }
     },
@@ -12984,10 +13064,45 @@
             },
             "price": {
               "additionalProperties": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
-              "description": "Price for importing renewable energy of carrier.",
+              "description": "Price for importing renewable energy of carrier: a number or {year: price} (linear in between, constant outside); null leaves the carrier out.",
               "type": "object"
+            },
+            "from_year": {
+              "default": 0,
+              "description": "First year with imports.",
+              "type": "integer"
+            },
+            "h2_at_lng_terminals": {
+              "default": false,
+              "description": "Hydrogen imports also with the capacity of the LNG terminals, not only of the gas pipelines from outside the model.",
+              "type": "boolean"
+            },
+            "h2_routes": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "CSV of hydrogen import routes (country, route, year, capacity in GWh/day, cost in currency/MWh), e.g. data/imports/tyndp2026_h2_imports.csv; replaces the gas entry points and h2_at_lng_terminals."
             }
           }
         },
@@ -13051,7 +13166,7 @@
             },
             "electric_steam_cracker": {
               "default": false,
-              "description": "New naphtha steam crackers with an electric furnace (technology-data 'electric steam cracker': investment, FOM, lifetime, electricity input; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
+              "description": "New naphtha steam crackers with an electric furnace (cost and lifetime of the naphtha steam cracker, electricity input from technology-data 'electric steam cracker'; naphtha input and yields as the naphtha steam cracker, the furnace fuel gas goes to the gas bus).",
               "type": "boolean"
             }
           }
@@ -13113,6 +13228,11 @@
             "heat_pump_max_share": {
               "default": 0.5,
               "description": "Maximum share of heat pumps in the heat at 100-200 \u00b0C per node. Own estimate, lower end derived from Marina et al. 2021 (57 % of the process heat below 200 \u00b0C; four sectors, EU28).",
+              "type": "number"
+            },
+            "heat_pump_max_share_below_100": {
+              "default": 1.0,
+              "description": "Maximum share of heat pumps in the heat below 100 \u00b0C per node and snapshot (1: no limit).",
               "type": "number"
             },
             "existing_efficiency": {
@@ -13366,7 +13486,7 @@
           "type": "boolean"
         },
         "other_basic_chemicals": {
-          "default": false,
+          "default": true,
           "description": "With `sector.endo_industry`: keep the energy demand of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...) as the sector 'Other basic chemicals'; otherwise it is dropped with the demand of the steam crackers.",
           "type": "boolean"
         },

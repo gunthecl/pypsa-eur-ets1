@@ -5638,7 +5638,7 @@ def calculate_steel_parameters(options, nyears=1):
 
     # DRI-EAF with NG
     # Reference: Graupner et al. https://doi.org/10.1016/j.procir.2023.02.117
-    iron_to_steel_eaf_ng = 1.36  # t iron/t steel
+    iron_to_steel_eaf_ng = 1.36  # t DR pellets / t sponge iron (Table 1, natural gas DR)
     gas_to_steel_eaf_ng = 2803 / 1e3  # MWh gas/t steel
     elec_to_steel_eaf_ng = 554 / 1e3  # MWh el/t steel
     em_factor_eaf_ng = 565 / 1e3  # tCO2/t steel
@@ -5671,7 +5671,7 @@ def calculate_steel_parameters(options, nyears=1):
 
     # DRI-EAF with hydrogen
     # Reference: Graupner et al. https://doi.org/10.1016/j.procir.2023.02.117
-    iron_to_steel_eaf_h2 = 1.39  # t iron/t steel
+    iron_to_steel_eaf_h2 = 1.39  # t DR pellets / t sponge iron (Graupner Table 1, H2 DR)
     h2_to_steel_eaf_h2 = 2211 / 1e3  # MWh H2/t steel
     elec_to_steel_eaf_h2 = 611 / 1e3  # MWh el/t steel
     em_factor_eaf_h2 = 76 / 1e3  # tCO2/t steel
@@ -6030,27 +6030,23 @@ def add_steel_industry(
         "hydrogen direct iron reduction furnace", "electricity-input"
     ]  # MWh/t
 
+    ore_input = costs.at["hydrogen direct iron reduction furnace", "ore-input"]  # t ore/t HBI
     n.add(
         "Link",
         nodes,
         suffix=" DRI",
         carrier="DRI",
-        # capital_cost=costs.at["natural gas direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
-        # capital_cost=costs.at["hydrogen direct iron reduction furnace", "capital_cost"] / eaf_ng["iron input"],
         capital_cost=costs.at["hydrogen direct iron reduction furnace", "capital_cost"]
-        / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
+        / ore_input,
         p_nom_extendable=True,
-        # p_min_pu=0.1,
         bus0=spatial.iron.nodes,
         bus1="EU HBI",
         bus2=spatial.syngas_dri.nodes,
         bus3=nodes,
-        # efficiency=1 / eaf_ng["iron input"],
-        efficiency=1 / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
-        efficiency2=-1,  # one unit of dri gas per t ore
-        # efficiency3=-electricity_input / eaf_ng["iron input"],
-        efficiency3=-electricity_input
-        / costs.at["hydrogen direct iron reduction furnace", "ore-input"],
+        efficiency=1 / ore_input,
+        # one unit of dri gas (gas or H2 for one t HBI) per t HBI
+        efficiency2=-1 / ore_input,
+        efficiency3=-electricity_input / ore_input,
         lifetime=costs.at["hydrogen direct iron reduction furnace", "lifetime"],
     )
 
@@ -6713,6 +6709,20 @@ def add_hvc(
         # as CO2: the furnace share via bus5, the rest directly
         efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
     )
+    # investment of a naphtha steam cracker, 2050 USD(2017) per t/yr of HVC
+    # capacity (x 0.8865 EUR/USD), IEA, The Future of Petrochemicals (2018):
+    # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
+    # annualised over 30 years at 4 % (as the cement plant), then per MW of
+    # naphtha input: x 8760 h/yr / MWh naphtha per t HVC. Also used for the
+    # electric cracker: the furnace changes the plant cost by less than 1 %
+    # (Tiggeloven et al. 2023, https://doi.org/10.1021/acs.iecr.3c02226)
+    cracker_lifetime = 30
+    cracker_capital_cost = (
+        eur2025(2050 * 0.8865, 2017)
+        * calculate_annuity(cracker_lifetime, 0.04)
+        * 8760
+        / naphtha_to_hvc
+    )
     n.add(
         "Link",
         nodes,
@@ -6720,18 +6730,10 @@ def add_hvc(
         **cracker,
         bus5=nodes + " HVC process emissions",
         carrier="naphtha steam cracker",
-        # investment 2050 USD(2017) per t/yr of HVC capacity (x 0.8865 EUR/USD)
-        # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
-        # (Raillard Cazanove says 725 but prices were too low); annualised over
-        # 30 years at 4 % (as the cement plant), then per MW of naphtha input:
-        # x 8760 h/yr / MWh naphtha per t HVC
-        capital_cost=eur2025(2050 * 0.8865, 2017)
-        * calculate_annuity(30, 0.04)
-        * 8760
-        / naphtha_to_hvc,
+        capital_cost=cracker_capital_cost,
         efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
         efficiency5=process_emis,  # tCO2 / MWh oil
-        lifetime=30,
+        lifetime=cracker_lifetime,
     )
 
     if options["endo_industry"]["electric_steam_cracker"]:
@@ -6745,15 +6747,10 @@ def add_hvc(
             **cracker,
             bus5=spatial.gas.df.loc[nodes, "nodes"].values,
             carrier=key,
-            capital_cost=costs.at[key, "investment"]
-            * (
-                calculate_annuity(costs.at[key, "lifetime"], 0.04)
-                + costs.at[key, "FOM"] / 100
-            )
-            / naphtha_to_hvc,
+            capital_cost=cracker_capital_cost,
             efficiency4=-costs.at[key, "electricity-input"] / naphtha_to_hvc,
             efficiency5=process_emis / costs.at["gas", "CO2 intensity"],
-            lifetime=costs.at[key, "lifetime"],
+            lifetime=cracker_lifetime,
         )
 
     add_biogenic_naphtha(n, nodes, spatial, process_emis)
@@ -8319,6 +8316,47 @@ def adjust_renewable_profiles(
                         n.generators_t.p_max_pu.loc[:, i] = profile.values
 
 
+def _value_in_year(value, year: int) -> float:
+    """A number, or {year: value} interpolated linearly (constant outside)."""
+    if not isinstance(value, dict):
+        return value
+    years, values = zip(*sorted((int(y), v) for y, v in value.items()))
+    return float(np.interp(year, years, values))
+
+
+def add_h2_import_routes(
+    n: pypsa.Network, fn: str, investment_year: int, available: float
+) -> None:
+    """
+    Hydrogen import routes of a CSV (sector.imports.h2_routes), one generator
+    per country and route at the country's hydrogen bus: capacity and cost
+    interpolated between the years of the file (constant after the last year,
+    no capacity before the first), p_nom the
+    largest capacity of all years, so that it is the same in every period.
+    """
+    routes = pd.read_csv(fn, comment="#")
+    h2 = n.buses[n.buses.carrier == "H2"]
+    bus_of = pd.Series(h2.index, index=h2.location.map(n.buses.country))
+    for (country, route), df in routes.groupby(["country", "route"]):
+        df = df.sort_values("year")
+        p_nom = df.capacity.max() * 1e3 / 24  # GWh/day -> MW
+        if country not in bus_of or p_nom == 0:
+            logger.warning(f"Hydrogen import {country} {route} left out (no bus or capacity)")
+            continue
+        capacity = np.interp(investment_year, df.year, df.capacity) * 1e3 / 24
+        if investment_year < df.year.min():
+            capacity = 0.0
+        n.add(
+            "Generator",
+            f"{bus_of[country]} import {route}",
+            bus=bus_of[country],
+            carrier="import H2",
+            p_nom=p_nom,
+            p_max_pu=available * capacity / p_nom,
+            marginal_cost=np.interp(investment_year, df.year, df.cost),
+        )
+
+
 def add_import_options(
     n: pypsa.Network,
     costs: pd.DataFrame,
@@ -8340,10 +8378,22 @@ def add_import_options(
         Configuration options containing spatial information on methanol, oil, gas and ammonia nodes
     gas_input_nodes : pd.DataFrame
         Locations of gas input nodes split by LNG and pipeline.
+
+    Before `from_year` the options exist with zero availability, so that they
+    start in the right period of a network with several investment periods.
+    A price is a number or {year: price} (linear in between, constant outside);
+    a carrier with price null is left out. With `h2_routes` (CSV of country,
+    route, year, capacity in GWh/day, cost), hydrogen enters at these
+    countries instead of the gas entry points.
     """
 
     import_config = options["imports"]
-    import_options = import_config["price"]
+    import_options = {
+        carrier: _value_in_year(price, investment_year)
+        for carrier, price in import_config["price"].items()
+        if price is not None
+    }
+    p_max_pu = float(investment_year >= import_config["from_year"])
     logger.info(f"Adding import options:\n{pd.Series(import_options)}")
 
     if "methanol" in import_options:
@@ -8359,6 +8409,7 @@ def add_import_options(
             efficiency=1 / co2_intensity,
             marginal_cost=import_options["methanol"] / co2_intensity,
             p_nom=1e7,
+            p_max_pu=p_max_pu,
         )
 
     if "oil" in import_options:
@@ -8374,6 +8425,7 @@ def add_import_options(
             efficiency=1 / co2_intensity,
             marginal_cost=import_options["oil"] / co2_intensity,
             p_nom=1e7,
+            p_max_pu=p_max_pu,
         )
 
     if "gas" in import_options:
@@ -8397,6 +8449,7 @@ def add_import_options(
             efficiency=1 / co2_intensity,
             marginal_cost=import_options["gas"] / co2_intensity,
             p_nom=p_nom / co2_intensity,
+            p_max_pu=p_max_pu,
         )
 
     if "NH3" in import_options:
@@ -8408,6 +8461,7 @@ def add_import_options(
                 bus=spatial.ammonia.nodes,
                 carrier="import NH3",
                 p_nom=1e7,
+                p_max_pu=p_max_pu,
                 marginal_cost=import_options["NH3"],
             )
 
@@ -8416,8 +8470,11 @@ def add_import_options(
                 "Skipping specified ammonia imports because ammonia carrier is not present."
             )
 
-    if "H2" in import_options:
-        p_nom = gas_input_nodes["pipeline"].dropna()
+    if "H2" in import_options and import_config["h2_routes"]:
+        add_h2_import_routes(n, import_config["h2_routes"], investment_year, p_max_pu)
+    elif "H2" in import_options:
+        entries = ["pipeline", "lng"] if import_config["h2_at_lng_terminals"] else ["pipeline"]
+        p_nom = gas_input_nodes[entries].sum(axis=1, min_count=1).dropna()
         p_nom.rename(lambda x: x + " H2", inplace=True)
 
         n.add(
@@ -8427,6 +8484,7 @@ def add_import_options(
             bus=p_nom.index,
             carrier="import H2",
             p_nom=p_nom,
+            p_max_pu=p_max_pu,
             marginal_cost=import_options["H2"],
         )
 

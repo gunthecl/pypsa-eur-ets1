@@ -95,6 +95,9 @@ DEFAULT_CONFIG = REPO_ROOT / "config" / "config.ets_eur28.yaml"
 # zero cap (2040)
 CREDIT_MAX_REAL_MT = {2045: 50.0, 2060: 100.0}
 CREDIT_TAG = "_cr50to100"
+# --uk-linked: addition to the credit cap for GB in the pool (own assumption,
+# about the UK 2030 cap relative to the EU 2030 cap)
+UK_CREDIT_SHARE = 0.06
 # with --ets-review: annual cap (real Mt/yr, anchors {year: Mt/yr}, linear in
 # between, 0 before the first, flat after the last) in place of the 250 Mt of
 # COM(2026) 616 Art. 9c(1) auctioned in 2031-2040 for removals: 2 Mt in 2031
@@ -146,9 +149,9 @@ OUTSIDE_ETS_CAP_REAL_MT = {
 # ETS scope: industry, power, fuel supply with config/config.fuelsupply.yaml,
 # aviation with --ets-transport). --ets-transport: UK domestic maritime from
 # 1 July 2026 with the cap additions of the UK ETS Authority (9,323,546
-# allowances over 2026-2030; split per year from the response's table 3, read
-# from a summary of the page, not verbatim); CH: the aviation cap (1.06 Mt in
-# 2026, ICAP) on the relative path of the stationary cap.
+# allowances over 2026-2030; split per year from the response's table 3); CH:
+# the aviation cap (1.06 Mt in 2026, ICAP) on the relative path of the
+# stationary cap.
 UK_MARITIME_CAP_ADDITION_MT = {2026: 1.00, 2027: 2.19, 2028: 2.12, 2029: 2.05, 2030: 1.96}
 CH_AVIATION_CAP_2026_MT = 1.06
 
@@ -204,8 +207,6 @@ def seed_state() -> msr.MsrState:
     seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
     if "GB" in LINKED_ETS_COUNTRIES:
         seed = replace(seed, tnac_mt=seed.tnac_mt + UK_BANK_END_2025_MT)
-    if msr.REVIEW_2026:  # without the net aviation demand 2012-2023, see msr.decision_tnac_mt
-        seed = replace(seed, tnac_mt=seed.tnac_mt + msr.REVIEW_TNAC_ADJUSTMENT_MT)
     return seed
 
 
@@ -477,18 +478,12 @@ def credit_env(horizons) -> dict[str, str]:
     Environment for crediting carbon removals against the ETS cap: from
     period credit_from_year() on (2040 under current law, 2030 with
     --ets-review), up to the credit cap of each period (ETS_CREDIT_MAX_MT,
-    real Mt/yr: credit_max_real_mt, times the GB factor when GB is linked).
+    real Mt/yr: credit_max_real_mt, plus UK_CREDIT_SHARE when GB is linked).
     """
     credit_years = [y for y in horizons if y >= credit_from_year()]
     if not credit_years:  # runs ending before the credit starts
         return {}
-    # --uk-linked: GB's removals count in the pool's credit, which grows by
-    # GB's share as its own credit did (UK 2030 cap relative to the EU's)
-    factor = 1.0 + (
-        outside_ets_cap_mt("GB", 2030, LINKED_TRANSPORT) / msr.eu_ets_cap_mt(2030, review=False)
-        if "GB" in LINKED_ETS_COUNTRIES
-        else 0.0
-    )
+    factor = 1.0 + (UK_CREDIT_SHARE if "GB" in LINKED_ETS_COUNTRIES else 0.0)
     return {
         "ETS_CREDIT_REMOVALS": "1",
         "ETS_CREDIT_REMOVALS_FROM_YEAR": str(min(credit_years)),
@@ -926,9 +921,9 @@ class RollingRun:
         # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
         # single-period seed has no mandate)
         conv += "_fm" if self.fuel_mandates else ""
-        # _rvd: cap and MSR of the Commission's ETS review proposal, its 250 Mt
+        # _rve: cap and MSR of the Commission's ETS review proposal, its 250 Mt
         # for removals as a removal credit cap (run only)
-        conv += "_rvd" if self.ets_review else ""
+        conv += "_rve" if self.ets_review else ""
         # Industrial Decarbonisation Bank (scripts/industrial_bank.py; run only):
         # _ib phase 1, _ccfd phase 2, _al allowance rule, _add baseline,
         # _wc<x> WACC cut in percentage points
@@ -939,10 +934,10 @@ class RollingRun:
             conv += "_add" if self.bank_baseline else ""
             conv += f"_wc{self.bank_wacc_cut:g}" if self.bank_wacc_cut else ""
         # _cs<x>: removal credit cap scaled (ETS_CREDIT_CAP_SCALE); _nocr: no
-        # removal credit (PF option --no-credit) (run only)
+        # removal credit (--no-credit) (run only)
         scale = float(os.environ.get("ETS_CREDIT_CAP_SCALE", "1"))
         conv += f"_cs{scale:g}" if scale != 1 else ""
-        conv += "_nocr" if getattr(args, "no_credit", False) else ""
+        conv += "_nocr" if args.no_credit else ""
         # _noinv: the MSR cancels no allowances (ETS_NO_INVALIDATION=1; run only)
         conv += "_noinv" if os.environ.get("ETS_NO_INVALIDATION") == "1" else ""
         # _rules<hash>: single cap and MSR rules changed (ETS_RULES; run only)
@@ -1480,10 +1475,15 @@ def parse_args():
         "mandates in every window (run suffix _fm), see fuel_mandates",
     )
     parser.add_argument(
+        "--no-credit",
+        action="store_true",
+        help="no removal credit against the ETS cap (run suffix _nocr)",
+    )
+    parser.add_argument(
         "--ets-review",
         action="store_true",
         help="cap and MSR of the European Commission's ETS review proposal of "
-        "17 July 2026 (run suffix _rvd), see msr.REVIEW_2026",
+        "17 July 2026 (run suffix _rve), see msr.REVIEW_2026",
     )
     add_bank_arguments(parser)
     parser.add_argument(
@@ -1621,7 +1621,8 @@ def main() -> None:
 
     rr.prepare()
     seed_network = rr.seed()
-    rr.env.update(credit_env(rr.horizons))
+    if not args.no_credit:
+        rr.env.update(credit_env(rr.horizons))
     if args.non_ets_reduction is not None and args.non_ets_policy:
         raise SystemExit("--non-ets-reduction and --non-ets-policy exclude each other")
     if args.non_ets_reduction is not None:

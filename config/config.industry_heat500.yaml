@@ -6,7 +6,7 @@
 # 500 °C endogenous (gas, solid biomass, hydrogen firing, electric furnace)
 # and new steam crackers with an electric furnace.
 run:
-  name: ppm091_bf25_ih5gc5hp
+  name: ppm091_bf25_ih5gc5hpal
 
 sector:
   industry_heat:

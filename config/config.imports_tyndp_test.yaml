@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay after config/config.industry_heat500.yaml: imports at the lower bound
+# of the TYNDP 2026 draft scenarios (Methodology Report, June 2026): hydrogen
+# by pipeline and ship with the TYNDP capacities and marginal costs (without
+# investment and fixed costs abroad, data/imports/tyndp2026_h2_imports.csv);
+# synthetic liquid fuels (Fischer-Tropsch, Table 7) and methanol (Table 7) at
+# their full import costs, without a volume limit. No ammonia or synthetic
+# methane imports (no TYNDP cost).
+run:
+  name: ppm091_bf25_ih5gc5hpal_impt
+
+sector:
+  imports:
+    enable: true
+    from_year: 2030
+    h2_routes: data/imports/tyndp2026_h2_imports.csv
+    price:
+      H2: 0  # switches hydrogen imports on; their costs come from h2_routes
+      NH3: null
+      gas: null
+      oil: {2030: 289, 2035: 256, 2040: 232, 2050: 212}
+      methanol: {2030: 279, 2035: 248, 2040: 224, 2050: 202}

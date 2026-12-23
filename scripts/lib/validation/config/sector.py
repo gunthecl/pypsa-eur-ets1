@@ -451,7 +451,7 @@ class _ImportsConfig(BaseModel):
         float("inf"), description="Maximum allowed renewable energy imports (TWh)."
     )
     limit_sense: str = Field("<=", description="Sense of the limit.")
-    price: dict[str, float] = Field(
+    price: dict[str, float | dict[int, float] | None] = Field(
         default_factory=lambda: {
             "H2": 74,
             "NH3": 97,
@@ -459,7 +459,21 @@ class _ImportsConfig(BaseModel):
             "gas": 122,
             "oil": 125,
         },
-        description="Price for importing renewable energy of carrier.",
+        description="Price for importing renewable energy of carrier: a number "
+        "or {year: price} (linear in between, constant outside); null leaves the "
+        "carrier out.",
+    )
+    from_year: int = Field(0, description="First year with imports.")
+    h2_at_lng_terminals: bool = Field(
+        False,
+        description="Hydrogen imports also with the capacity of the LNG terminals, "
+        "not only of the gas pipelines from outside the model.",
+    )
+    h2_routes: str | None = Field(
+        None,
+        description="CSV of hydrogen import routes (country, route, year, capacity "
+        "in GWh/day, cost in currency/MWh), e.g. data/imports/tyndp2026_h2_imports.csv; "
+        "replaces the gas entry points and h2_at_lng_terminals.",
     )
 
 

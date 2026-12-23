@@ -209,7 +209,7 @@ class IndustryConfig(ConfigModel):
         description="Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
     )
     other_basic_chemicals: bool = Field(
-        False,
+        True,
         description="With `sector.endo_industry`: keep the energy demand of basic chemicals without a plant in the model (soda ash, nitric acid, pigments, ...) as the sector 'Other basic chemicals'; otherwise it is dropped with the demand of the steam crackers.",
     )
     reference_year: int = Field(

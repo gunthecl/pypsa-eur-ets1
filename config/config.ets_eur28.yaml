@@ -134,7 +134,6 @@ sector:
     enable: false
   gas_network: false
   H2_network: false
-  hydrogen_turbine: false
   hydrogen_underground_storage_locations: [nearshore]
   biomass_spatial: false
   electrobiofuels: false

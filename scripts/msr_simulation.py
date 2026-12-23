@@ -30,7 +30,7 @@ reproduces all three published decisions exactly:
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
 
-REVIEW_2026 (drivers: --ets-review, run suffix _rvd) switches the cap and the
+REVIEW_2026 (drivers: --ets-review, run suffix _rve) switches the cap and the
 MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
 2030 (see the constants below the cap functions).
 
@@ -66,11 +66,39 @@ INTAKE_RATE_AFTER_CUTOVER = 0.12
 # the doubling of the rate ends in 2030); with the 12% rate it creates a step
 # at 1096 Mt: 263 vs 131.5 Mt.
 SPECIAL_REGIME_AFTER_CUTOVER = True
-# Auction share of the cap (rest freely allocated): linear from 50% in 2025 to
-# 100% in 2040 (assumption). Only limits the intake (allowances can only be
-# withheld from auctions); total supply is the cap either way.
-AUCTION_SHARE_START_YEAR, AUCTION_SHARE_START = 2025, 0.5
-AUCTION_SHARE_FULL_YEAR = 2040
+# Free allocation to stationary installations (EU ETS, Mt). It only limits the
+# intake (allowances can only be withheld from auctions); total supply is the
+# cap either way. 2025: actual; 2026-2030: final allocation before the CBAM
+# reduction (COM(2026) 596, Table 4 and Section 3.3). After 2030: the 2030
+# volume, at most the non-auctioned share of the cap: 43 % (Directive
+# 2003/87/EC Art. 10(1): 57 % auctioned; current law sets no allocation rules
+# after 2030, assumption: the share stays), with the review 4 % more
+# (COM(2026) 616, Art. 10a(5a)) and none after 2040.
+FREE_ALLOCATION_MT = {
+    2025: 480.6,
+    2026: 471.672725,
+    2027: 470.667744,
+    2028: 468.596642,
+    2029: 467.591502,
+    2030: 466.586354,
+}
+FREE_SHARE_MAX = 0.43
+REVIEW_FREE_SHARE_MAX = 0.47
+REVIEW_FREE_LAST_YEAR = 2040
+# Share of the free allocation of CBAM goods still given (Art. 10a(1a)); 0 from
+# 2034, with the review (COM(2026) 616) from 2038
+CBAM_FACTOR = {
+    2025: 1.0, 2026: 0.975, 2027: 0.95, 2028: 0.90, 2029: 0.775,
+    2030: 0.515, 2031: 0.39, 2032: 0.265, 2033: 0.14,
+}  # fmt: skip
+REVIEW_CBAM_FACTOR = {
+    2025: 1.0, 2026: 0.975, 2027: 0.95, 2028: 0.915, 2029: 0.81,
+    2030: 0.59, 2031: 0.48, 2032: 0.375, 2033: 0.27,
+    2034: 0.15, 2035: 0.15, 2036: 0.15, 2037: 0.15,
+}  # fmt: skip
+# CBAM goods' share of the free allocation, implied by the 211.0 Mt not
+# allocated in 2026-2030 due to the CBAM factor (COM(2026) 596, Section 3.3)
+CBAM_SHARE_OF_FREE = 0.51
 
 # Invalidation (cancellation) parameters - see module docstring. Distinct start
 # year from SPECIAL_REGIME_START_YEAR above; the two rules changed independently.
@@ -130,9 +158,8 @@ EU_ETS_ONEOFF_REBASING_MT = {
 # 12 % rate and lower buffer from 2028 (detailed explanation of the proposal).
 # Art. 2(1) (Decision Art. 1(4a)): the TNAC includes the net aviation demand of
 # 2012-2023, which lowers the TNAC of 2027 by 173 Mt and applies from 2028
-# (detailed explanation). These allowances are already used, so the bank is
-# lower from the start (run_rolling_msr.seed_state); only the TNAC the MSR
-# decides on still contains them until the 2027 decision (decision_tnac_mt).
+# (detailed explanation). Only the TNAC the MSR decides on changes, from the
+# 2028 decision on (decision_tnac_mt); the bank starts as under current law.
 # Invalidation is not in COM(2026) 616: holdings above 700 Mt from 2027
 # (COM(2026) 153 as adopted, PE-CONS 67/26: from its entry into force, assumed
 # before the 2027 invalidation; its recital 4 asks for an annual decrease, not
@@ -353,27 +380,40 @@ def invalidation_threshold_mt(year: int) -> float:
 
 def decision_tnac_mt(year: int, tnac_prev_mt: float) -> float:
     """
-    TNAC the MSR decisions of `year` use. Review rules: the simulated TNAC is
-    net of the aviation demand 2012-2023, the published one only from the 2028
-    decision on.
+    TNAC the MSR decisions of `year` use (`tnac_prev_mt`: allowances in
+    circulation at the end of year - 1). Review rules: net of the aviation
+    demand 2012-2023 from the 2028 decision (TNAC of 2027) on.
     """
-    if REVIEW_2026 and year < REVIEW_MSR_FROM_YEAR:
-        return tnac_prev_mt - REVIEW_TNAC_ADJUSTMENT_MT
+    if _review_msr(year):
+        return max(tnac_prev_mt + REVIEW_TNAC_ADJUSTMENT_MT, 0.0)
     return tnac_prev_mt
 
 
-def auction_share(year: int) -> float:
-    """Share of the cap that is auctioned (assumption, see constants)."""
-    frac = (year - AUCTION_SHARE_START_YEAR) / (
-        AUCTION_SHARE_FULL_YEAR - AUCTION_SHARE_START_YEAR
-    )
-    return min(
-        1.0,
-        max(
-            AUCTION_SHARE_START,
-            AUCTION_SHARE_START + (1.0 - AUCTION_SHARE_START) * frac,
-        ),
-    )
+def cbam_factor(year: int, review: bool | None = None) -> float:
+    """Share of the free allocation of CBAM goods still given in `year`."""
+    review = REVIEW_2026 if review is None else review
+    return (REVIEW_CBAM_FACTOR if review else CBAM_FACTOR).get(year, 0.0)
+
+
+def free_allocation_before_cbam_mt(year: int, review: bool | None = None) -> float:
+    """Free allocation (Mt) before the CBAM reduction, see FREE_ALLOCATION_MT."""
+    review = REVIEW_2026 if review is None else review
+    last = max(FREE_ALLOCATION_MT)
+    if year <= last:
+        return FREE_ALLOCATION_MT[max(year, min(FREE_ALLOCATION_MT))]
+    if review and year > REVIEW_FREE_LAST_YEAR:
+        return 0.0
+    share = REVIEW_FREE_SHARE_MAX if review else FREE_SHARE_MAX
+    return min(FREE_ALLOCATION_MT[last], share * eu_ets_cap_mt(year, review))
+
+
+def free_allocation_mt(year: int, review: bool | None = None) -> float:
+    """
+    Free allocation (Mt) after the CBAM reduction; the allowances not allocated
+    are auctioned (Innovation Fund).
+    """
+    reduction = CBAM_SHARE_OF_FREE * (1.0 - cbam_factor(year, review))
+    return free_allocation_before_cbam_mt(year, review) * (1.0 - reduction)
 
 
 def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
@@ -425,7 +465,6 @@ def step(
     prev_state: MsrState,
     cap_mt: float | None = None,
     emissions_mt: float | None = None,
-    free_allocation_share: float | None = None,
 ) -> MsrStepResult:
     """
     Advance the MSR simulation by one calendar year.
@@ -444,8 +483,6 @@ def step(
         This year's EU ETS cap (MtCO2).
     emissions_mt : float
         This year's EU-ETS-covered (net) emissions (MtCO2).
-    free_allocation_share : float, optional
-        Share of the cap allocated for free; defaults to 1 - auction_share(y).
 
     Returns
     -------
@@ -455,10 +492,8 @@ def step(
     if cap_mt is None or emissions_mt is None:
         raise TypeError("step() needs cap_mt and emissions_mt")
     year = prev_state.year + 1
-    if free_allocation_share is None:
-        free_allocation_share = 1.0 - auction_share(year)
-    prelim_auction_mt = cap_mt * (1 - free_allocation_share)
-    free_allocated_mt = cap_mt * free_allocation_share
+    free_allocated_mt = min(free_allocation_mt(year), cap_mt)
+    prelim_auction_mt = cap_mt - free_allocated_mt
 
     # --- Intake: 1/3 of this year's decision (Sept-Dec) + 2/3 of last year's
     # (Jan-Aug), at most the volume up for auction ---

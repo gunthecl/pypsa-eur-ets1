@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay after config/config.industry_heat500.yaml: sensitivity with fewer
+# industrial heat pumps (own assumptions, not from a source).
+run:
+  name: ppm091_bf25_ih5gc5hpal_hpl
+
+sector:
+  industry_heat:
+    heat_pump_max_share: 0.25
+    heat_pump_max_share_below_100: 0.75

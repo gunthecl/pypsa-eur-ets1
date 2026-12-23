@@ -329,6 +329,25 @@ def test_heat_pump_limit(network):
     assert (pumps.p_nom_opt * pumps.efficiency).values == pytest.approx(500)
 
 
+def test_heat_pump_limit_below_100(network):
+    """The limit holds in every snapshot at the COP of that hour (3 and 4)."""
+    n = multi_period(network[0])
+    heat = HEAT | {"heat_pump_max_share_below_100": 0.75}
+    n.config = {"sector": OPTIONS | {"industry_heat": heat}}
+    n.add("Generator", n.buses.index[:2], bus=NODES, p_nom=1e5, marginal_cost=1)
+    n.add("Generator", "gas", bus="EU gas", p_nom=1e5, marginal_cost=200)
+    n.add("Store", "co2", bus="co2 atmosphere", e_nom=1e9, e_min_pu=-1)
+    n.remove("Link", n.links.index[n.links.carrier.str.contains("biomass|CC|boiler")])
+    n.optimize.create_model()
+    add_industry_heat_pump_limit(n)
+    status, _ = n.optimize.solve_model(solver_name="highs")
+    assert status == "ok"
+    pumps = n.links[n.links.carrier == "heat0-100 industry heat pump"]
+    output = -n.links_t.p1[pumps.index].T.groupby(pumps.bus1).sum().T
+    demand = n.get_switchable_as_dense("Load", "p_set")[output.columns]
+    assert (output / demand).values == pytest.approx(0.75)
+
+
 def test_minimum_load_ends_with_the_window(tmp_path, monkeypatch):
     """Rolling windows: a plant built in an earlier window has no minimum load."""
     monkeypatch.delenv("INDUSTRY_EARLY_RETIREMENT", raising=False)
@@ -368,7 +387,7 @@ def test_minimum_load_ends_with_the_window(tmp_path, monkeypatch):
 
 def test_electric_cracker_in_the_carrier_lists():
     """Fixed costs for the bank's WACC cut, minimum load check of the HVC demand."""
-    assert INDUSTRIAL_BANK_FOM["electric steam cracker"] == 0.03
+    assert INDUSTRIAL_BANK_FOM["electric steam cracker"] == 0.0
     n = pypsa.Network()
     n.add("Bus", ["naphtha", "HVC"])
     n.add("Load", "HVC", bus="HVC", carrier="HVC", p_set=100.0)

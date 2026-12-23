@@ -65,15 +65,25 @@ def test_intake_capped_at_auction_volume():
         decision_mt=500.0,
     )
     res = msr.step(prev_state=state, cap_mt=50.0, emissions_mt=0.0)
-    assert res.intake_mt == pytest.approx(50.0 * msr.auction_share(2039))
+    assert res.intake_mt == pytest.approx(50.0 - msr.free_allocation_mt(2039))
 
 
-def test_auction_share_path():
-    assert msr.auction_share(2024) == pytest.approx(0.5)
-    assert msr.auction_share(2025) == pytest.approx(0.5)
-    assert msr.auction_share(2032) == pytest.approx(0.5 + 0.5 * 7 / 15)
-    assert msr.auction_share(2040) == pytest.approx(1.0)
-    assert msr.auction_share(2050) == pytest.approx(1.0)
+def test_free_allocation_matches_the_commission_volumes():
+    """After the CBAM reduction: COM(2026) 596, Section 3.3."""
+    published = {2026: 465.71, 2027: 458.74, 2028: 444.75, 2029: 413.94, 2030: 350.94}
+    for year, volume in published.items():
+        assert msr.free_allocation_mt(year, review=False) == pytest.approx(volume, rel=0.005)
+
+
+def test_free_allocation_after_2030():
+    # current law: 43 % of the cap, CBAM goods without free allocation from 2034
+    cap = msr.eu_ets_cap_mt(2035, review=False)
+    assert msr.free_allocation_mt(2035, review=False) == pytest.approx(0.43 * cap * 0.49)
+    # review: slower CBAM path, none after 2040
+    assert msr.cbam_factor(2037, review=True) == pytest.approx(0.15)
+    assert msr.cbam_factor(2038, review=True) == 0.0
+    assert msr.free_allocation_mt(2030, review=True) > msr.free_allocation_mt(2030, review=False)
+    assert msr.free_allocation_mt(2041, review=True) == 0.0
 
 
 def test_supply_equals_cap_minus_intake_plus_outtake():
@@ -245,20 +255,19 @@ def test_review_aviation_correction_reaches_the_msr_in_2028(monkeypatch):
         return msr.step(prev, cap_mt=1100.0, emissions_mt=1100.0).state.decision_mt
 
     monkeypatch.setattr(msr, "REVIEW_2026", True)
-    # bank 173 Mt below the published TNAC: the 2026 decision is the published one
-    bank = msr.PUBLISHED_TNAC_MT[2025] - 173.0
+    bank = msr.PUBLISHED_TNAC_MT[2025]
     assert decision(2026, bank) == pytest.approx(msr.PUBLISHED_INTAKE_DECISION_MT[2026], abs=ABS)
-    assert decision(2027, 800.0) == pytest.approx(140.0)  # 973 - 833
-    assert decision(2028, 900.0) == pytest.approx(67.0)  # corrected TNAC
+    assert decision(2027, 973.0) == pytest.approx(140.0)  # 973 - 833
+    assert decision(2028, 1073.0) == pytest.approx(67.0)  # 1073 - 173 - 833
     monkeypatch.setattr(msr, "REVIEW_2026", False)
-    assert decision(2027, 900.0) == pytest.approx(67.0)
+    assert decision(2028, 900.0) == pytest.approx(67.0)
 
 
 def test_review_release_fills_the_gap_above_the_buffer(monkeypatch):
     monkeypatch.setattr(msr, "REVIEW_2026", True)
-    prev = msr.MsrState(year=2027, tnac_mt=350.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)
+    prev = msr.MsrState(year=2027, tnac_mt=523.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)  # MSR: 350
     assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).state.release_decision_mt == pytest.approx(50.0)
-    prev = msr.MsrState(year=2027, tnac_mt=250.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)
+    prev = msr.MsrState(year=2027, tnac_mt=423.0, msr_stock_mt=500.0, prelim_auction_mt=0.0)  # MSR: 250
     assert msr.step(prev, cap_mt=1000.0, emissions_mt=900.0).state.release_decision_mt == pytest.approx(100.0)
 
 
