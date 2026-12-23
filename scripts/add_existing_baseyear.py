@@ -1897,20 +1897,14 @@ def add_steel_industry_existing(
 
 
 def add_cement_industry_existing(
-    n, inputs, costs, options, spatial, pop_layout, nhours
+    n, inputs, costs, options, spatial, pop_layout, nhours, baseyear
 ):
     # Cement capacities in Europe in kton of cement products per year
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     capacities = capacities["Cement"]
-    start_dates = pd.read_csv(inputs.endoindustry_start_dates, index_col=0)
-    start_dates = round(start_dates["Cement"])
     keys = pd.read_csv(inputs.industrial_distribution_key, index_col=0)
 
     capacities = capacities * keys["Cement"]
-
-    start_dates = start_dates.where(
-        (start_dates >= 1000) & np.isfinite(start_dates), 2000
-    )
 
     nodes = pop_layout.index
     p_nom = pd.DataFrame(index=nodes, columns=(["value"]))
@@ -1919,31 +1913,35 @@ def add_cement_industry_existing(
 
     ########### Add existing cement production capacities ############
 
-    # Lifetimes
-    lifetime_cement = 25  # Raillard-Cazanove
-
+    # The plant databases give the year a site started (SFI, GEM: mostly before
+    # 1975), not the age of today's kilns, so the existing fleet retires evenly
+    # over the 30-year lifetime of new plants (own assumption): one sixth after
+    # each period from the base year to 25 years later.
+    lifetime_cement = 30
+    n_groups = 6
     min_part_load_cement = options["min_part_load_cement"]
     gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
 
-    n.add(
-        "Link",
-        nodes,
-        suffix=" Cement Plant-2020",
-        bus0=spatial.limestone.nodes,
-        bus1=spatial.cement.nodes,
-        bus2=spatial.gas.nodes,
-        bus3=spatial.co2.cement,
-        carrier="cement plant",
-        p_nom=p_nom * 1.28,  # limestone input of the cement capacity
-        p_nom_extendable=False,
-        p_min_pu=min_part_load_cement,
-        efficiency=1
-        / 1.28,  # kt limestone/ kt clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974
-        efficiency2=-gas_per_limestone,
-        efficiency3=co2_per_limestone,
-        lifetime=lifetime_cement,
-        build_year=start_dates,
-    )
+    for k in range(1, n_groups + 1):
+        n.add(
+            "Link",
+            nodes,
+            suffix=f" Cement Plant-existing-{k}",
+            bus0=spatial.limestone.nodes,
+            bus1=spatial.cement.nodes,
+            bus2=spatial.gas.nodes,
+            bus3=spatial.co2.cement,
+            carrier="cement plant",
+            p_nom=p_nom * 1.28 / n_groups,  # limestone input of the cement capacity
+            p_nom_extendable=False,
+            p_min_pu=min_part_load_cement,
+            efficiency=1
+            / 1.28,  # kt limestone/ kt clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974
+            efficiency2=-gas_per_limestone,
+            efficiency3=co2_per_limestone,
+            lifetime=k * lifetime_cement / n_groups,
+            build_year=baseyear,
+        )
 
 
 def add_chemicals_industry_existing(
@@ -2287,7 +2285,7 @@ def main(
         nhours = n.snapshot_weightings.generators.sum()
         industry_args = (n, inputs, costs, options, spatial, pop_layout, nhours)
         add_steel_industry_existing(*industry_args, baseyear)
-        add_cement_industry_existing(*industry_args)
+        add_cement_industry_existing(*industry_args, baseyear)
         if options["endo_industry"].get("endo_chemicals"):
             add_chemicals_industry_existing(*industry_args, params.industry)
         fixed = n.links.index[

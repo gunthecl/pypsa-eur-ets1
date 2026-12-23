@@ -5609,21 +5609,6 @@ def calculate_steel_parameters(options, nyears=1):
     em_factor_bof = 1760 / 1e3  # tCO2/t steel
 
     lifetime_bof = 40
-    discount_rate = 0.04
-
-    # MPP steel model (CAPEX OPEX Per Technology.xlsx, BAT BF-BOF, greenfield
-    # capex and other opex in EUR per t/yr of steel capacity; price year not
-    # stated, taken as the model base year 2020). The fixed opex share is taken
-    # per t/yr of capacity (before: per t/h, which made it ~0)
-    capex_bof_annual = eur2025(1066.851, 2020)  # €/(t steel/yr)
-    opex_bof_mpp = eur2025(129.75, 2020) / capex_bof_annual * 100  # % of CAPEX
-    capex_bof_mpp = capex_bof_annual * 8760  # €/(t steel/h)
-
-    capital_cost_bof = (
-        (calculate_annuity(lifetime_bof, discount_rate) + opex_bof_mpp / 100.0)
-        * capex_bof_mpp
-        * nyears
-    )
 
     bof = pd.Series(
         {
@@ -5631,7 +5616,6 @@ def calculate_steel_parameters(options, nyears=1):
             "coal input": coal_to_steel_bof,
             "elec input": elec_to_steel_bof,
             "emission factor": em_factor_bof,
-            "capital cost": capital_cost_bof,
             "lifetime": lifetime_bof,
         }
     )
@@ -5644,19 +5628,6 @@ def calculate_steel_parameters(options, nyears=1):
     em_factor_eaf_ng = 565 / 1e3  # tCO2/t steel
 
     lifetime_eaf_ng = 40
-    discount_rate = 0.04
-
-    # MPP steel model, DRI-EAF (as BF-BOF above, EUR2020; the fixed opex is
-    # MPP's own, before the share of Raillard-Cazanove et al., 54/414 €/t)
-    capex_eaf_annual = eur2025(698.34, 2020)  # €/(t steel/yr)
-    opex_eaf_mpp = eur2025(118.27, 2020) / capex_eaf_annual * 100  # % of CAPEX
-    capex_eaf_mpp = capex_eaf_annual * 8760  # €/(t steel/h)
-
-    capital_cost_eaf_ng = (
-        (calculate_annuity(lifetime_eaf_ng, discount_rate) + opex_eaf_mpp / 100.0)
-        * capex_eaf_mpp
-        * nyears
-    )
 
     eaf_ng = pd.Series(
         {
@@ -5664,7 +5635,6 @@ def calculate_steel_parameters(options, nyears=1):
             "gas input": gas_to_steel_eaf_ng,
             "elec input": elec_to_steel_eaf_ng,
             "emission factor": em_factor_eaf_ng,
-            "capital cost": capital_cost_eaf_ng,
             "lifetime": lifetime_eaf_ng,
         }
     )
@@ -5676,15 +5646,12 @@ def calculate_steel_parameters(options, nyears=1):
     elec_to_steel_eaf_h2 = 611 / 1e3  # MWh el/t steel
     em_factor_eaf_h2 = 76 / 1e3  # tCO2/t steel
 
-    # Assumption: costs are the same as NG DRI-EAF (besides the fuel costs)
-
     eaf_h2 = pd.Series(
         {
             "iron input": iron_to_steel_eaf_h2,
             "h2 input": h2_to_steel_eaf_h2,
             "elec input": elec_to_steel_eaf_h2,
             "emission factor": em_factor_eaf_h2,
-            "capital cost": capital_cost_eaf_ng,
             "lifetime": lifetime_eaf_ng,
         }
     )
@@ -5693,33 +5660,11 @@ def calculate_steel_parameters(options, nyears=1):
     # Reference: Jin et al. https://doi.org/10.1016/j.resconrec.2015.07.008
     elec_tgr = 0.2705  # MWh el/tCO2 in
 
-    # Reference: Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
-    # price year not stated in the code, taken as 2020
-    # €/t CO2 in  (90 €/t steel / tCO2/t steel)
-    capex_tgr_2030 = eur2025(90, 2020) / em_factor_bof
-    capex_tgr_2050 = eur2025(67, 2020) / em_factor_bof  # €/t CO2 in
-    capex_tgr_mpp = (1230.094 - 1066.851) / em_factor_bof  # €/t CO2 in
-    # We choose Raillard-Cazanove et al. values because they decrease in time
-    opex_tgr = 5  # % CAPEX
     lifetime_tgr = 20  # years
-    discount_rate = 0.04
-
-    capital_cost_tgr_2030 = (
-        (calculate_annuity(lifetime_tgr, discount_rate) + opex_tgr / 100.0)
-        * capex_tgr_2030
-        * nyears
-    )
-    capital_cost_tgr_2050 = (
-        (calculate_annuity(lifetime_tgr, discount_rate) + opex_tgr / 100.0)
-        * capex_tgr_2050
-        * nyears
-    )
 
     tgr = pd.Series(
         {
             "elec input": elec_tgr,
-            "capital cost 2030": capital_cost_tgr_2030,
-            "capital cost 2050": capital_cost_tgr_2050,
             "lifetime": lifetime_tgr,
         }
     )
@@ -5854,8 +5799,6 @@ def add_steel_industry(
         unit="t/yr",
     )
 
-    costs.at["iron", "discount rate"] = 0.04
-
     n.add(
         "Generator",
         spatial.iron.nodes,
@@ -5937,7 +5880,6 @@ def add_steel_industry(
         carrier="BF-BOF",
         p_nom_extendable=True,
         p_min_pu=min_part_load_steel,
-        # capital_cost=bof["capital cost"],  # Raillard-Cazanove custom values
         # capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"] / bof["iron input"],
         capital_cost=bof_capex,
         # efficiency=1 / bof["iron input"],
@@ -6160,25 +6102,6 @@ def add_steel_industry(
         efficiency=1,
     )
 
-    # Top Gas Recycling in BF-BOF
-    # Costs for 2030 and 2050
-    if investment_year <= 2030:
-        # No cost data point before 2030 (the earliest available); 2025 (real
-        # baseyear) holds flat at the 2030 value rather than extrapolating
-        # backward past the only two known data points.
-        capital_cost_tgr = tgr["capital cost 2030"]
-    elif investment_year == 2040:
-        capital_cost_tgr = (
-            tgr["capital cost 2030"]
-            + (tgr["capital cost 2050"] - tgr["capital cost 2030"]) / 10
-        )
-    elif investment_year >= 2050:
-        capital_cost_tgr = tgr["capital cost 2050"]
-    else:
-        capital_cost_tgr = tgr["capital cost 2030"] + (
-            tgr["capital cost 2050"] - tgr["capital cost 2030"]
-        ) * (investment_year - 2030) / (2050 - 2030)
-
     electricity_input = (
         costs.at["cement capture", "electricity-input"]
         + costs.at["cement capture", "compression-electricity-input"]
@@ -6245,7 +6168,16 @@ def cement_plant_flows(costs: pd.DataFrame) -> tuple[float, float]:
 
 
 def add_cement_industry(
-    n, investment_year, cement_data, options, *, costs, spatial, pop_layout, inputs
+    n,
+    investment_year,
+    cement_data,
+    options,
+    *,
+    costs,
+    spatial,
+    pop_layout,
+    inputs,
+    discount_rate,
 ):
     # Cement production demanded in each country in Europe in kton of cement products per year
     nhours = n.snapshot_weightings.generators.sum()
@@ -6281,8 +6213,6 @@ def add_cement_industry(
         carrier="limestone",
         unit="t/yr",
     )
-
-    costs.at["limestone", "discount rate"] = 0.04
 
     n.add(
         "Generator",
@@ -6331,10 +6261,9 @@ def add_cement_industry(
     # Traditional dry process
 
     # Lifetimes
-    lifetime_cement = 30  # Raillard Cazanove
+    lifetime_cement = 30  # JRC-EU-TIMES 2019, technology ICMDRYPRD01 (LIFE 30)
 
-    # Capital costs
-    discount_rate = 0.04
+    # Capital costs (discount rate: costs.fill_values, as other technologies)
     # new cement factory: 231 M EUR(2018) for 1 Mt clinker = 1.35 Mt cement a year
     # (CemZero 2018, Table 9, https://www.cementa.se/sites/default/files/assets/document/65/de/final_cemzero_2018_public_version_2.0.pdf.pdf;
     # default of https://www.agora-industry.org/data-tools/cement-transformation-cost-calculator),
@@ -6573,7 +6502,16 @@ def add_methanol_load(
 
 
 def add_hvc(
-    n, investment_year, hvc_data, options, *, costs, spatial, pop_layout, inputs
+    n,
+    investment_year,
+    hvc_data,
+    options,
+    *,
+    costs,
+    spatial,
+    pop_layout,
+    inputs,
+    discount_rate,
 ):
     """
     Adds HVC load to the network based on industrial production data.
@@ -6712,14 +6650,14 @@ def add_hvc(
     # investment of a naphtha steam cracker, 2050 USD(2017) per t/yr of HVC
     # capacity (x 0.8865 EUR/USD), IEA, The Future of Petrochemicals (2018):
     # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
-    # annualised over 30 years at 4 % (as the cement plant), then per MW of
+    # annualised over 30 years at the default discount rate, then per MW of
     # naphtha input: x 8760 h/yr / MWh naphtha per t HVC. Also used for the
     # electric cracker: the furnace changes the plant cost by less than 1 %
     # (Tiggeloven et al. 2023, https://doi.org/10.1021/acs.iecr.3c02226)
     cracker_lifetime = 30
     cracker_capital_cost = (
         eur2025(2050 * 0.8865, 2017)
-        * calculate_annuity(cracker_lifetime, 0.04)
+        * calculate_annuity(cracker_lifetime, discount_rate)
         * 8760
         / naphtha_to_hvc
     )
@@ -8849,6 +8787,7 @@ def main(
             spatial=spatial,
             pop_layout=pop_layout,
             inputs=inputs,
+            discount_rate=params.costs["fill_values"]["discount rate"],
         )
 
         if options["endo_industry"]["endo_ammonia"]:
@@ -8896,6 +8835,7 @@ def main(
                 spatial=spatial,
                 pop_layout=pop_layout,
                 inputs=inputs,
+                discount_rate=params.costs["fill_values"]["discount rate"],
             )
             # add_methanol_to_hvc(n, costs, spatial)
 
