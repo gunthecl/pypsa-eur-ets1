@@ -229,7 +229,7 @@ def separate_basic_chemicals(demand, production):
 
 
 # electricity of the steam crackers (prepare_sector_network.add_hvc)
-MWH_ELEC_PER_T_HVC = 0.135
+MWH_ELEC_PER_T_HVC = 0.135  # as ELEC_PER_HVC (prepare_sector_network)
 
 
 def separate_other_basic_chemicals(

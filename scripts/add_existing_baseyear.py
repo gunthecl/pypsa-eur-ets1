@@ -23,6 +23,10 @@ from scripts.definitions.industry_heat import BOILER_BANDS, INDUSTRY_HEAT_CARRIE
 from scripts.prepare_sector_network import (
     BOF_PARAMETERS,
     LIMESTONE_PER_CEMENT,
+    ELEC_PER_HVC,
+    FURNACE_CO2_PER_HVC,
+    H2_PER_HVC,
+    NAPHTHA_PER_HVC,
     cement_plant_flows,
     cluster_heat_buses,
     define_spatial,
@@ -2058,7 +2062,6 @@ def add_chemicals_industry_existing(
         p_nom_hvc = (
             capacities_hvc * 1e3 / nhours
         )  # get the hourly production capacity in t HVC/h
-        naphtha_to_hvc = 2.31 * 12.47  # t oil / t HVC * MWh/t oil = MWh oil / t HVC
 
         # we need to account for CO2 emissions from HVC decay
         decay_emis = costs.at["oil", "CO2 intensity"]  # tCO2/MWh_th oil
@@ -2077,16 +2080,14 @@ def add_chemicals_industry_existing(
             carrier="naphtha steam cracker",
             p_nom_extendable=False,
             p_min_pu=min_part_load_hvc,
-            # oil input in MW: t HVC/h times MWh oil per t HVC
-            p_nom=p_nom_hvc * naphtha_to_hvc,
-            efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
-            efficiency2=21 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
+            p_nom=p_nom_hvc * NAPHTHA_PER_HVC,
+            efficiency=1 / NAPHTHA_PER_HVC,  # t HVC / MWh oil
+            efficiency2=H2_PER_HVC / NAPHTHA_PER_HVC,  # MWh H2 / MWh oil
             # as the new crackers (prepare_sector_network.add_hvc): all naphtha
-            # carbon, the furnace share 0.819 tCO2/t HVC via the process bus
-            # (before: furnace share on top of the full oil carbon, counted twice)
-            efficiency3=decay_emis - 819 / 1e3 / naphtha_to_hvc,  # tCO2 / MWh oil
-            efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
-            efficiency5=819 / 1e3 / naphtha_to_hvc,  # tCO2 / MWh oil
+            # carbon, the furnace share via the process bus
+            efficiency3=decay_emis - FURNACE_CO2_PER_HVC / NAPHTHA_PER_HVC,  # tCO2 / MWh oil
+            efficiency4=-ELEC_PER_HVC / NAPHTHA_PER_HVC,  # MWh electricity / MWh oil
+            efficiency5=FURNACE_CO2_PER_HVC / NAPHTHA_PER_HVC,  # tCO2 / MWh oil
             lifetime=costs.at["naphtha steam cracker", "lifetime"],
             build_year=start_dates_hvc,
         )

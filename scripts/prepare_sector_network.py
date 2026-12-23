@@ -6055,6 +6055,17 @@ def add_steel_industry(
         )
 
 
+# naphtha per t HVC of a steam cracker, feedstock and furnace fuel (the furnace
+# burns methane from the cracked gas): DECHEMA (2017), Low carbon energy and
+# feedstock for the European chemical industry, section 4.5: feedstock 42.5 GJ/t
+# HVC (4.5.3) + specific energy consumption 16.5 GJ/t HVC (4.5.1),
+# https://dechema.de/dechema_media/Downloads/Positionspapiere/Technology_study_Low_carbon_energy_and_feedstock_for_the_European_chemical_industry.pdf
+NAPHTHA_PER_HVC = (42.5 + 16.5) / 3.6  # MWh naphtha / t HVC
+# further flows per t HVC (new and existing crackers)
+H2_PER_HVC = 21 * 33.3 / 1e3  # MWh H2 / t HVC (21 kg by-product H2)
+FURNACE_CO2_PER_HVC = 0.819  # t CO2 / t HVC
+ELEC_PER_HVC = 0.135  # MWh electricity / t HVC
+
 # EU average clinker-to-cement ratio (GCCA "Getting the Numbers Right")
 CLINKER_PER_CEMENT = 0.74  # t clinker / t cement
 # raw material (raw meal) per t clinker, Ma, Shao, Cui (2022), Case Studies in
@@ -6461,13 +6472,12 @@ def add_hvc(
         p_set=p_set,
     )
 
-    naphtha_to_hvc = 2.31 * 12.47  # t oil / t HVC * MWh/t oil = MWh oil / t HVC
     # we need to account for CO2 emissions from HVC decay
     decay_emis = costs.at["oil", "CO2 intensity"]  # tCO2/MWh_th oil
-    # furnace (process) share of that CO2, 0.819 tCO2/t HVC: routed via a
+    # furnace (process) share of that CO2: routed via a
     # process-emissions bus, where it is vented or captured (retrofit capture
     # on the furnace flue gas, also for existing crackers)
-    process_emis = 0.819 / naphtha_to_hvc  # tCO2 / MWh oil
+    process_emis = FURNACE_CO2_PER_HVC / NAPHTHA_PER_HVC  # tCO2 / MWh oil
     min_part_load_hvc = options["min_part_load_hvc"]
 
     n.add("Carrier", "HVC process emissions")
@@ -6528,8 +6538,8 @@ def add_hvc(
         bus4=nodes,
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
-        efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
-        efficiency2=21 * 33.3 / 1e3 / naphtha_to_hvc,  # 21 kg H2/t HVC, MWh H2 / MWh oil
+        efficiency=1 / NAPHTHA_PER_HVC,  # t HVC / MWh oil
+        efficiency2=H2_PER_HVC / NAPHTHA_PER_HVC,  # MWh H2 / MWh oil
         # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
         # as CO2: the furnace share via bus5, the rest directly
         efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
@@ -6538,7 +6548,7 @@ def add_hvc(
     # input; also for the electric cracker, whose furnace changes the plant
     # cost by less than 1 % (Tiggeloven et al. 2023, https://doi.org/10.1021/acs.iecr.3c02226)
     cracker_capital_cost = (
-        costs.at["naphtha steam cracker", "capital_cost"] / naphtha_to_hvc
+        costs.at["naphtha steam cracker", "capital_cost"] / NAPHTHA_PER_HVC
     )
     cracker_lifetime = costs.at["naphtha steam cracker", "lifetime"]
     n.add(
@@ -6549,7 +6559,7 @@ def add_hvc(
         bus5=nodes + " HVC process emissions",
         carrier="naphtha steam cracker",
         capital_cost=cracker_capital_cost,
-        efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
+        efficiency4=-ELEC_PER_HVC / NAPHTHA_PER_HVC,  # MWh electricity / MWh oil
         efficiency5=process_emis,  # tCO2 / MWh oil
         lifetime=cracker_lifetime,
     )
@@ -6566,7 +6576,7 @@ def add_hvc(
             bus5=spatial.gas.df.loc[nodes, "nodes"].values,
             carrier=key,
             capital_cost=cracker_capital_cost,
-            efficiency4=-costs.at[key, "electricity-input"] / naphtha_to_hvc,
+            efficiency4=-costs.at[key, "electricity-input"] / NAPHTHA_PER_HVC,
             efficiency5=process_emis / costs.at["gas", "CO2 intensity"],
             lifetime=cracker_lifetime,
         )
