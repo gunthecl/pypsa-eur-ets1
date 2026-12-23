@@ -243,7 +243,8 @@ def test_plants(network):
     assert links.p_min_pu["AA0 heat100-200 industry heat pump"] == 0.8
     cc = links.loc["AA0 heat100-200 industry gas CC"]
     assert cc.efficiency2 + cc.efficiency3 == pytest.approx(0.2)
-    assert cc.efficiency == pytest.approx(0.93 - 0.2 * 0.9 * 0.7)
+    assert cc.efficiency == pytest.approx(0.93 - 0.2 * 0.7)
+    assert cc.efficiency4 == pytest.approx(-0.2 * (0.02 + 0.08))
     beccs = links.loc["AA0 heat100-200 industry solid biomass CC"]
     assert beccs.efficiency2 == -beccs.efficiency3 < 0
 

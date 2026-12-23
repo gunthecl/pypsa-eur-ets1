@@ -1119,10 +1119,6 @@ def add_methanol_to_hvc(n, costs, spatial):
 
     logger.info(f"Adding {tech}.")
 
-    co2_release = (
-        costs.at[tech, "carbondioxide-output"] / costs.at[tech, "methanol-input"]
-        + costs.at["methanolisation", "carbondioxide-input"]
-    )
     decay_emis = costs.at["methanol", "CO2 intensity"]
     # To endogenize the co2 emissions from methanol
     # CO2 intensity methanol based on stoichiometric calculation with 22.7 GJ/t methanol (32 g/mol), CO2 (44 g/mol), 277.78 MWh/TJ = 0.218 t/MWh
@@ -4897,10 +4893,10 @@ def add_industry_heat(
                 bus2="co2 atmosphere",
                 bus3=spatial.co2.nodes,
                 bus4=nodes,
-                efficiency=efficiency - captured * costs.at[capture, "heat-input"],
+                efficiency=efficiency - co2 * costs.at[capture, "heat-input"],
                 efficiency2=link.get("efficiency2", 0.0) - captured,
                 efficiency3=captured,
-                efficiency4=-captured * electricity,
+                efficiency4=-co2 * electricity,
                 capital_cost=link["capital_cost"]
                 + costs.at[capture, "capital_cost"]
                 * co2
@@ -6016,8 +6012,8 @@ def add_steel_industry(
     electricity_input = (
         costs.at["cement capture", "electricity-input"]
         + costs.at["cement capture", "compression-electricity-input"]
-    )  # MWh_el / tCO2
-    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 captured
+    )  # MWh_el / tCO2 entering
+    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 entering
     capture_rate = costs.at["cement capture", "capture_rate"]
 
     # regeneration heat from a gas boiler whose CO2 is vented with the
@@ -6037,10 +6033,10 @@ def add_steel_industry(
         capital_cost=costs.at["cement capture", "capital_cost"],
         efficiency=1
         - capture_rate
-        + heat_input * capture_rate * costs.at["gas", "CO2 intensity"],
+        + heat_input * costs.at["gas", "CO2 intensity"],
         efficiency2=capture_rate,
-        efficiency3=-electricity_input * capture_rate,  # MWh el/tCO2 in
-        efficiency4=-heat_input * capture_rate,  # MWh gas/tCO2 in
+        efficiency3=-electricity_input,
+        efficiency4=-heat_input,
         lifetime=costs.at["cement capture", "lifetime"],
     )
 
@@ -6215,8 +6211,9 @@ def add_cement_industry(
     electricity_input = (
         costs.at["cement carbon capture retrofit", "electricity-input"]
         + costs.at["cement carbon capture retrofit", "compression-electricity-input"]
-    )  # MWh_el/tCO2 captured
-    gas_input = costs.at["cement carbon capture retrofit", "gas-input"]  # MWh/tCO2
+    )  # MWh_el / tCO2 entering
+    # MWh gas / tCO2 entering
+    gas_input = costs.at["cement carbon capture retrofit", "gas-input"]
     if pd.isna(electricity_input) or pd.isna(gas_input):
         raise ValueError(
             "Cost data for 'cement carbon capture retrofit' lacks an electricity or "
@@ -6241,10 +6238,10 @@ def add_cement_industry(
         capital_cost=costs.at["cement carbon capture retrofit", "capital_cost"],
         efficiency=1
         - capture_rate
-        + gas_input * capture_rate * costs.at["gas", "CO2 intensity"],
+        + gas_input * costs.at["gas", "CO2 intensity"],
         efficiency2=capture_rate,
-        efficiency3=-electricity_input * capture_rate,
-        efficiency4=-gas_input * capture_rate,
+        efficiency3=-electricity_input,
+        efficiency4=-gas_input,
         lifetime=costs.at["cement carbon capture retrofit", "lifetime"],
     )
 
@@ -6507,8 +6504,8 @@ def add_hvc(
     electricity_input = (
         costs.at["cement capture", "electricity-input"]
         + costs.at["cement capture", "compression-electricity-input"]
-    )  # MWh_el / tCO2 captured
-    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 captured
+    )  # MWh_el / tCO2 entering
+    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 entering
     n.add(
         "Link",
         nodes,
@@ -6523,10 +6520,10 @@ def add_hvc(
         capital_cost=costs.at["cement capture", "capital_cost"],
         efficiency=1
         - capture_rate
-        + heat_input * capture_rate * costs.at["gas", "CO2 intensity"],
+        + heat_input * costs.at["gas", "CO2 intensity"],
         efficiency2=capture_rate,
-        efficiency3=-electricity_input * capture_rate,
-        efficiency4=-heat_input * capture_rate,
+        efficiency3=-electricity_input,
+        efficiency4=-heat_input,
         lifetime=costs.at["cement capture", "lifetime"],
     )
 

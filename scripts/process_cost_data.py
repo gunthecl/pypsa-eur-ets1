@@ -175,11 +175,23 @@ def prepare_costs(
     annuity_factor_fom = annuity_factor + costs["FOM"] / 100.0
     costs["capital_cost"] = annuity_factor_fom * costs["investment"] * nyears
 
-    # these capture investments are per t CO2 captured (DEA 401.a/401.c, NPC),
-    # the capture links are sized on the CO2 entering the unit
-    capture = ["cement capture", "cement carbon capture retrofit", "biomass CHP capture"]
-    capture = costs.index.intersection(capture)
-    costs.loc[capture, "capital_cost"] *= costs.loc[capture, "capture_rate"]
+    # capture investments and energy flows are per t CO2 captured (DEA
+    # 401.a/401.c, NPC), the capture links are sized on the CO2 entering the unit
+    capture = costs.index.intersection(
+        ["cement capture", "cement carbon capture retrofit", "biomass CHP capture"]
+    )
+    per_t_captured = [
+        "capital_cost",
+        "electricity-input",
+        "compression-electricity-input",
+        "heat-input",
+        "heat-output",
+        "compression-heat-output",
+        "gas-input",
+    ]
+    costs.loc[capture, per_t_captured] = costs.loc[capture, per_t_captured].mul(
+        costs.loc[capture, "capture_rate"], axis=0
+    )
 
     costs.loc["waste"] = costs.loc["waste CHP"]
     costs.at["waste", "CO2 intensity"] = costs.at["oil", "CO2 intensity"]
