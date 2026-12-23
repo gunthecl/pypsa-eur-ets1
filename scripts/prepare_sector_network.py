@@ -5594,6 +5594,10 @@ BOF_PARAMETERS = pd.Series(
         "emission factor": 1760 / 1e3,  # tCO2/t steel
     }
 )
+# share of the steelworks CO2 that post-combustion capture reaches (hot stoves,
+# power and steam plant, coke ovens, lime kiln): 1533 of 2094 kg CO2/t HRC,
+# IEAGHG 2013/04, Iron and Steel CCS Study, Table 5, Case 2B
+BOF_CAPTURE_RATE = 0.73
 
 
 def clean_industry_df(df, sector, investment_year=None):
@@ -6009,12 +6013,15 @@ def add_steel_industry(
         efficiency=1,
     )
 
-    electricity_input = (
+    # cement capture cost and energy per t CO2 captured, applied to the
+    # steelworks capture rate
+    capture_rate = BOF_CAPTURE_RATE
+    scale = capture_rate / costs.at["cement capture", "capture_rate"]
+    electricity_input = scale * (
         costs.at["cement capture", "electricity-input"]
         + costs.at["cement capture", "compression-electricity-input"]
-    )  # MWh_el / tCO2 entering
-    heat_input = costs.at["cement capture", "heat-input"]  # MWh_th / tCO2 entering
-    capture_rate = costs.at["cement capture", "capture_rate"]
+    )
+    heat_input = scale * costs.at["cement capture", "heat-input"]
 
     # regeneration heat from a gas boiler whose CO2 is vented with the
     # uncaptured share (as for the cracker capture)
@@ -6030,7 +6037,7 @@ def add_steel_industry(
         carrier="steel process emissions CC",
         p_nom_extendable=True,
         # annualised cost per tCO2/h of process CO2
-        capital_cost=costs.at["cement capture", "capital_cost"],
+        capital_cost=scale * costs.at["cement capture", "capital_cost"],
         efficiency=1
         - capture_rate
         + heat_input * costs.at["gas", "CO2 intensity"],
