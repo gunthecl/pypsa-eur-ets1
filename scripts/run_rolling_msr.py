@@ -867,6 +867,15 @@ def iterate_window(
     )
 
 
+# run tags of the options that are set in the job environment
+ENV_OPTION_TAGS = {
+    "INDUSTRY_EARLY_RETIREMENT": "_er",
+    "INDUSTRY_TRANSITION_LIMIT": "_itl",
+    "ESR_NO_REMOVALS": "_esrnr",
+    "ETS_NO_MSR": "_nomsr",
+}
+
+
 class RollingRun:
     """
     Paths, config overlays and environment of one run on the shared resources
@@ -946,6 +955,12 @@ class RollingRun:
             text = json.dumps(rules, sort_keys=True)
             conv += f"_rules{hashlib.sha256(text.encode()).hexdigest()[:6]}"
         self.run = f"{self.base}_{suffix}{args.tag}{ef}{conv}"
+        # options set in the job environment that only show in the run name
+        # through --tag: stop if the tag is missing, so that two runs with
+        # different options cannot share one results folder
+        for var, tag in ENV_OPTION_TAGS.items():
+            if os.environ.get(var) and tag not in args.tag:
+                raise SystemExit(f"{var} is set: add {tag} to --tag")
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
         self.seed_run = (
