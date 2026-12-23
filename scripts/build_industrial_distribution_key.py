@@ -33,6 +33,7 @@ import geopandas as gpd
 import pandas as pd
 
 from scripts._helpers import configure_logging, set_scenario_config
+from scripts.prepare_sector_network import CLINKER_PER_CEMENT
 
 logger = logging.getLogger(__name__)
 cc = coco.CountryConverter()
@@ -171,6 +172,9 @@ def prepare_cement_database():
             "Start date": "year",
         }
     )
+    # plants without a cement capacity: clinker capacity converted to cement
+    clinker = df["Clinker Capacity (millions metric tonnes per annum)"]
+    df["capacity"] = df["capacity"].fillna(clinker / CLINKER_PER_CEMENT)
     df["country"] = cc.convert(df["Country/Area"], to="ISO2", not_found=None)
     df["year"] = pd.to_numeric(df["year"], errors="coerce")
     return df[

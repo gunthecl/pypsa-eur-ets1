@@ -1911,7 +1911,7 @@ def add_cement_industry_existing(
     nodes = pop_layout.index
     p_nom = capacities * 1e3 / nhours  # get the hourly production capacity in t/h
 
-    # The plant databases give the year a site started (SFI, GEM: mostly before
+    # The plant databases give the year a site started (GEM: mostly before
     # 1975), not the age of today's kilns, so the existing fleet retires evenly
     # over the lifetime of new plants (cost table, own assumption): one sixth
     # after each period from the base year to 25 years later.
