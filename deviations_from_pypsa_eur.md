@@ -242,7 +242,7 @@ noted; the data files and scripts name the table or sheet used.
 | [Delegated Regulation (EU) 2020/1044](https://eur-lex.europa.eu/eli/reg_del/2020/1044/oj) | warming potential of methane |
 | [Industrial Carbon Management Strategy, COM(2024) 62](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52024DC0062) | CO2 storage potential |
 | [Net-Zero Industry Act, Regulation (EU) 2024/1735](https://eur-lex.europa.eu/eli/reg/2024/1735/oj) | CO2 storage 2030 |
-| [EEA, EU ETS data from EUTL](https://sdi.eea.europa.eu/data/9eee3fc9-3060-4e3f-bc8d-e22e7c3f6bda) | verified emissions (whole EEA data server down on 2026-12-20, HTTP 503) |
+| [EEA, EU ETS data from the Union Registry](https://www.eea.europa.eu/en/datahub/datahubitem-view/98f04097-26de-4fca-86c4-63834818c0c0) | verified emissions (checked 2026-12-23) |
 | [datahub.io mirror of the EUTL data](https://datahub.io/core/eu-emissions-trading-system) | verified emissions |
 
 ### UK and Swiss ETS
