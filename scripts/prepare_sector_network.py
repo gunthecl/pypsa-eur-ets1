@@ -4829,7 +4829,7 @@ def add_industry_heat(
     cf = options["industry_heat"]
     demand = industry_heat_demand(industrial_demand_file)
     nodes = demand.index
-    capture = "biomass CHP capture"
+    capture = "cement capture"
     fuel_bus = {
         "gas": spatial.gas.nodes,
         "solid biomass": spatial.biomass.nodes,

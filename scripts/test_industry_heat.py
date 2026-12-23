@@ -148,7 +148,7 @@ def costs():
             "direct electric firing",
             "industry grid connection",
             "biomass boiler",
-            "biomass CHP capture",
+            "cement capture",
         ],
     )
     c.loc["gas boiler steam", "efficiency"] = 0.93
@@ -161,7 +161,7 @@ def costs():
         "electricity-input": 0.02,
         "compression-electricity-input": 0.08,
     }.items():
-        c.loc["biomass CHP capture", k] = v
+        c.loc["cement capture", k] = v
     for fuel, v in {"gas": 0.2, "solid biomass": 0.37, "coal": 0.34, "oil": 0.26}.items():
         c.loc[fuel, "CO2 intensity"] = v
     return c
