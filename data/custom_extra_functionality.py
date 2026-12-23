@@ -41,9 +41,10 @@ Each block is switched on by an environment variable set by the drivers
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
                         (GRID_PATH_IDLE_FIX: inactive projects kept at 0)
     FIRST_HORIZON_BUILD_CAP
-                        BuildCap-<component>-<country>-<carrier>: power
-                        capacity built in a single-period solve (the 2025 seed) at
-                        most this fraction of the existing capacity
+                        BuildCap-<component>-<country>-<carrier>: power and
+                        decentral heat pump capacity built in a single-period
+                        solve (the 2025 seed) at most this fraction of the
+                        existing capacity
 
 Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
@@ -1403,7 +1404,7 @@ def _add_grid_path(n, snakemake):
     )
 
 
-# power technologies whose additions FIRST_HORIZON_BUILD_CAP limits; heat
+# technologies whose additions FIRST_HORIZON_BUILD_CAP limits; other heat
 # technologies and CHPs, batteries and electrolysers stay uncapped (no or
 # incomplete existing fleet: a per-carrier cap of 0 made heat infeasible)
 BUILD_CAP_GENERATORS = {
@@ -1416,16 +1417,20 @@ BUILD_CAP_GENERATORS = {
     "solar-hsat",
     "ror",
 }
-BUILD_CAP_LINKS = r"^(CCGT|OCGT|coal|lignite|oil|nuclear)$"
+BUILD_CAP_LINKS = r"^(?:CCGT|OCGT|coal|lignite|oil|nuclear)$"
+# decentral heat pumps share one cap per country: the existing stock puts all
+# air heat pumps in urban and all ground heat pumps in rural areas
+BUILD_CAP_HEAT_PUMPS = r"^(?:rural|urban decentral) (?:air|ground) heat pump$"
 
 
 def _add_first_horizon_build_cap(n, horizon):
     """
     BuildCap-<component>-<country>-<carrier>: in a single-period solve (the
-    2025 seed, whose period stands for 2026-27), the power capacity
-    built in that horizon is at most FIRST_HORIZON_BUILD_CAP times the existing
-    capacity of the same country and carrier, on top of the p_nom_min the
-    base-year assets carry from the latest additions (counted as existing too).
+    2025 seed, whose period stands for 2026-27), the power and decentral heat
+    pump capacity built in that horizon is at most FIRST_HORIZON_BUILD_CAP
+    times the existing capacity of the same country and carrier (decentral
+    heat pumps as one carrier), on top of the p_nom_min the base-year assets
+    carry from the latest additions (counted as existing too).
     Links count on bus0, like their p_nom. A technology without an existing
     fleet in a country cannot be built there in that period.
     """
@@ -1435,7 +1440,11 @@ def _add_first_horizon_build_cap(n, horizon):
     fraction = float(fraction)
     node_country = n.buses.location.map(n.buses.country.replace("", pd.NA))
     gens = n.generators[n.generators.carrier.isin(BUILD_CAP_GENERATORS)]
-    links = n.links[n.links.carrier.str.contains(BUILD_CAP_LINKS)]
+    is_heat_pump = n.links.carrier.str.contains(BUILD_CAP_HEAT_PUMPS)
+    links = n.links[n.links.carrier.str.contains(BUILD_CAP_LINKS) | is_heat_pump]
+    links = links.assign(
+        carrier=links.carrier.where(~is_heat_pump[links.index], "decentral heat pump")
+    )
     added = 0
     for component, df, country in [
         ("Generator", gens, gens.bus.map(node_country)),
