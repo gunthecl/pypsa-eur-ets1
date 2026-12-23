@@ -1008,6 +1008,21 @@ if (GEM_GSPT_DATASET := dataset_version("gem_gspt"))["source"] in [
             copy2(input["xlsx"], output["xlsx"])
 
 
+# plant capacities of the endogenous steel industry: the April 2024 edition
+# (gem_gspt april-2024-v1 in data/versions.csv, archived but not supported)
+rule retrieve_gem_steel_plant_tracker_april_2024:
+    input:
+        xlsx=storage(
+            "https://data.pypsa.org/workflows/eur/gem_gspt/april-2024-v1/Global-Steel-Plant-Tracker-April-2024-Standard-Copy-V1.xlsx"
+        ),
+    output:
+        xlsx="data/gem/Global-Steel-Plant-Tracker-April-2024-Standard-Copy-V1.xlsx",
+    message:
+        "Retrieving GEM Global Steel Plant Tracker April 2024"
+    run:
+        copy2(input["xlsx"], output["xlsx"])
+
+
 if (GEM_GCCT_DATASET := dataset_version("gem_gcct"))["source"] in [
     "primary",
     "archive",
