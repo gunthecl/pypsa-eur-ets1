@@ -46,7 +46,7 @@ costs:
   # TYNDP 2026 National Trends commodity prices (EUR2024, from
   # data/custom_costs_tyndp.csv of the old runs), the two technology-data
   # entries with an older currency year (iron ore, pelletizing) and own
-  # entries (capture, cement, steel, crackers, process heat; see
+  # entries (capture, cement, steel, crackers, process heat, biogas; see
   # deviations_from_pypsa_eur.md), all in 2025 euros like technology-data
   # v0.15.0 (EU27 HICP)
   custom_cost_fn: data/custom_costs_tyndp_eur2025.csv
