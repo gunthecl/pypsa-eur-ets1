@@ -156,36 +156,29 @@ def prepare_gem_database(regions):
     return gdf
 
 
-def prepare_cement_database(regions):
+def prepare_cement_database():
     """
-    Load Spatial Finance Initiatice Global Cement Database cement plants and map onto bus regions.
+    Load the integrated cement plants in operation from the GEM Global Cement
+    and Concrete Tracker (July 2025); capacities are summed per country.
     """
-
     df = pd.read_excel(
-        f"{snakemake.input.cement_sfi}",
-        sheet_name="SFI_ALD_Cement_Database",
-        index_col=0,
-        header=0,
+        snakemake.input.gem_gcpt,
+        sheet_name="Plant Data",
+        na_values=["unknown", ">0"],
+    ).rename(
+        columns={
+            "Cement Capacity (millions metric tonnes per annum)": "capacity",
+            "Start date": "year",
+        }
     )
-    df.loc[:, "country"] = cc.convert(df.loc[:, "country"], to="ISO2")
-    df = df[df["country"].isin(countries)]
-    df = df[df["plant_type"] != "Grinding"]
-    df = df[
-        df["production_type"] != "Wet"
-    ]  # for now only dry route (Wet as only 20 Mt/yr of produciton in Europe)
-
-    latlon = df.rename(columns={"latitude": "lat", "longitude": "lon"})[["lat", "lon"]]
-    geometry = gpd.points_from_xy(latlon["lon"], latlon["lat"])
-    gdf = gpd.GeoDataFrame(df, geometry=geometry, crs="EPSG:4326")
-
-    gdf = gpd.sjoin(gdf, regions, how="inner", predicate="within")
-
-    gdf.rename(columns={"name": "bus"}, inplace=True)
-    gdf = gdf[~gdf.index.duplicated(keep="first")]
-
-    gdf["country"] = gdf.bus.str[:2]
-
-    return gdf
+    df["country"] = cc.convert(df["Country/Area"], to="ISO2", not_found=None)
+    df["year"] = pd.to_numeric(df["year"], errors="coerce")
+    return df[
+        df["country"].isin(countries)
+        & df["Operating status"].isin(["operating", "operating pre-retirement"])
+        & (df["Plant type"] == "integrated")
+        & (df["Production type"] != "wet")  # the cement plant links are dry kilns
+    ]
 
 
 def prepare_chemicals_database(regions):
@@ -283,7 +276,7 @@ def prepare_refineries_supplement(regions):
 def build_nodal_distribution_key(
     hotmaps,
     steel_gem,
-    cement_sfi,
+    cement_gem,
     chemicals_ecm,
     ammonia,
     cement,
@@ -464,7 +457,7 @@ def build_nodal_distribution_key(
 
     ###
     # CEMENT
-    # Clean Sustainable Finance Initiative database to get cement plants capacities and build year for each node
+    # GEM cement tracker: capacities and build year for each node
 
     # Initialize DataFrames to store cement capacities and build year for each node
     cement_capacities = pd.DataFrame(0, index=regions.index, columns=["Cement"])
@@ -476,12 +469,11 @@ def build_nodal_distribution_key(
         regions_ct = regions.index[regions.index.str.contains(country)]
 
         # Query cement facilities for the current country
-        facilities = cement_sfi.query("country == @country")
+        facilities = cement_gem.query("country == @country")
 
-        # Extract capacity values, ensuring they are non-null, non-zero, and not duplicated
+        # Extract capacity values, ensuring they are non-null and non-zero
         capacities = facilities["capacity"].dropna()
         capacities = capacities[capacities != 0]
-        capacities = capacities[~capacities.index.duplicated(keep="first")]
         capacities = capacities * 1e3  # Convert capacities from Mt/yr to kt/yr
 
         # Calculate the total capacity and store it in the corresponding regions
@@ -492,7 +484,6 @@ def build_nodal_distribution_key(
         if not capacities.empty:
             # Get start dates corresponding to the valid capacities
             start_dates = facilities.loc[capacities.index, "year"].dropna()
-            start_dates = start_dates[~start_dates.index.duplicated(keep="first")]
 
             # Filter capacities to match start dates
             filtered_capacities = capacities.loc[start_dates.index]
@@ -509,25 +500,6 @@ def build_nodal_distribution_key(
         else:
             # If capacities are empty, assign 0
             cement_start_dates.loc[regions_ct, "Cement"] = 0
-
-        # Compute keys for cement SFI allocation
-        if not capacities.empty:
-            if capacities.sum() == 0:
-                # If all capacities are zero, assign equal weights
-                key = pd.Series(1 / len(capacities), index=capacities.index)
-            else:
-                # Compute weights based on the proportion of capacities
-                key = capacities / capacities.sum()
-
-            # Group keys by bus and sum them, filling missing regions with 0
-            buses = facilities.loc[capacities.index, "bus"]
-            key = key.groupby(buses).sum().reindex(regions_ct, fill_value=0.0)
-        else:
-            # If capacities are empty, fallback to population-based keys
-            key = keys.loc[regions_ct, "population"]
-
-    # Store the computed keys in the keys DataFrame
-    keys.loc[regions_ct, "Cement_SFI"] = key
 
     ###
     # AMMONIA
@@ -634,7 +606,7 @@ if __name__ == "__main__":
 
     steel_gem = prepare_gem_database(regions)
 
-    cement_sfi = prepare_cement_database(regions)
+    cement_gem = prepare_cement_database()
 
     chemicals_ecm = prepare_chemicals_database(regions)
 
@@ -647,7 +619,7 @@ if __name__ == "__main__":
     keys, capacities, start_dates = build_nodal_distribution_key(
         hotmaps,
         steel_gem,
-        cement_sfi,
+        cement_gem,
         chemicals_ecm,
         ammonia,
         cement,

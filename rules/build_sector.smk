@@ -1158,7 +1158,6 @@ rule build_industrial_distribution_key:
         refineries_supplement="data/refineries-noneu.csv",
         # endogenous industry (endo_industry): plant capacities and start dates
         steel_gem="data/gem/Global-Steel-Plant-Tracker-April-2024-Standard-Copy-V1.xlsx",
-        cement_sfi="data/sfi/SFI-Global-Cement-Database-July-2021.xlsx",
         # Neuwirth et al., https://doi.org/10.1016/j.enconman.2024.119117
         chemicals_ecm="data/1-s2.0-S0196890424010586-mmc2.xlsx",
         cement_supplement="data/cement-plants-noneu.csv",
