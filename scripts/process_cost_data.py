@@ -176,7 +176,7 @@ def prepare_costs(
     costs["capital_cost"] = annuity_factor_fom * costs["investment"] * nyears
 
     # capture investments and energy flows are per t CO2 captured (DEA
-    # 401.a/401.c, NPC), the capture links are sized on the CO2 entering the unit
+    # 401.b/401.c, NPC), the capture links are sized on the CO2 entering the unit
     capture = costs.index.intersection(
         ["cement capture", "cement carbon capture retrofit", "biomass CHP capture"]
     )
