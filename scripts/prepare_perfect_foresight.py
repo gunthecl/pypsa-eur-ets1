@@ -471,8 +471,8 @@ def extend_expired_assets_to_first_period(n: pypsa.Network, years: list[int]) ->
     """
     Make existing assets active in the first period, as in the myopic pathway.
 
-    add_existing_baseyear dates some existing fleets (e.g. steel and cement
-    plants) by their start year, so a few have build_year + lifetime before the
+    add_existing_baseyear dates some existing fleets (e.g. steel plants) by
+    their start year, so a few have build_year + lifetime before the
     base year, and some steel plants a build_year after it. The myopic pathway
     runs all of them in its first horizon - a single-period solve ignores build
     years - then add_brownfield drops the expired ones. In a multi-period

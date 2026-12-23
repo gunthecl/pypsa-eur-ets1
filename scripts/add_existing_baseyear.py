@@ -21,7 +21,8 @@ from scripts.build_energy_totals import cartesian
 from scripts.definitions.heat_system import HeatSystem
 from scripts.definitions.industry_heat import BOILER_BANDS, INDUSTRY_HEAT_CARRIERS
 from scripts.prepare_sector_network import (
-    calculate_steel_parameters,
+    BOF_PARAMETERS,
+    LIMESTONE_PER_CEMENT,
     cement_plant_flows,
     cluster_heat_buses,
     define_spatial,
@@ -1801,11 +1802,8 @@ def add_steel_industry_existing(
     p_nom_eaf = capacities_eaf * 1e3 / nhours
     p_nom_dri = capacities_dri * 1e3 / nhours
 
-    # PARAMETERS
-    nyears = n.snapshot_weightings.generators.sum() / 8760.0
-    bof, eaf_ng, eaf_h2, tgr, min_part_load_steel = calculate_steel_parameters(
-        options, nyears
-    )
+    bof = BOF_PARAMETERS
+    min_part_load_steel = options["min_part_load_steel"]
 
     # Existing blast furnaces retire evenly over 2030-2040, standing in for the
     # relining decisions: half leaves after the 2030 period, half after 2035.
@@ -1907,17 +1905,13 @@ def add_cement_industry_existing(
     capacities = capacities * keys["Cement"]
 
     nodes = pop_layout.index
-    p_nom = pd.DataFrame(index=nodes, columns=(["value"]))
-
     p_nom = capacities * 1e3 / nhours  # get the hourly production capacity in t/h
-
-    ########### Add existing cement production capacities ############
 
     # The plant databases give the year a site started (SFI, GEM: mostly before
     # 1975), not the age of today's kilns, so the existing fleet retires evenly
-    # over the 30-year lifetime of new plants (own assumption): one sixth after
-    # each period from the base year to 25 years later.
-    lifetime_cement = 30
+    # over the lifetime of new plants (cost table, own assumption): one sixth
+    # after each period from the base year to 25 years later.
+    lifetime_cement = costs.at["cement plant", "lifetime"]
     n_groups = 6
     min_part_load_cement = options["min_part_load_cement"]
     gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
@@ -1932,11 +1926,10 @@ def add_cement_industry_existing(
             bus2=spatial.gas.nodes,
             bus3=spatial.co2.cement,
             carrier="cement plant",
-            p_nom=p_nom * 1.28 / n_groups,  # limestone input of the cement capacity
+            p_nom=p_nom * LIMESTONE_PER_CEMENT / n_groups,  # limestone input
             p_nom_extendable=False,
             p_min_pu=min_part_load_cement,
-            efficiency=1
-            / 1.28,  # kt limestone/ kt clinker https://www.sciencedirect.com/science/article/pii/S2214157X22005974
+            efficiency=1 / LIMESTONE_PER_CEMENT,  # t cement per t limestone
             efficiency2=-gas_per_limestone,
             efficiency3=co2_per_limestone,
             lifetime=k * lifetime_cement / n_groups,
@@ -2067,8 +2060,6 @@ def add_chemicals_industry_existing(
         )  # get the hourly production capacity in t HVC/h
         naphtha_to_hvc = 2.31 * 12.47  # t oil / t HVC * MWh/t oil = MWh oil / t HVC
 
-        ########### Add existing HVC production capacities ############
-
         # we need to account for CO2 emissions from HVC decay
         decay_emis = costs.at["oil", "CO2 intensity"]  # tCO2/MWh_th oil
         min_part_load_hvc = options["min_part_load_hvc"]
@@ -2088,7 +2079,6 @@ def add_chemicals_industry_existing(
             p_min_pu=min_part_load_hvc,
             # oil input in MW: t HVC/h times MWh oil per t HVC
             p_nom=p_nom_hvc * naphtha_to_hvc,
-            # capital_cost=2050 * 1e3 * 0.8865 / naphtha_to_hvc,  # €/kt HVC
             efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
             efficiency2=21 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
             # as the new crackers (prepare_sector_network.add_hvc): all naphtha
@@ -2097,7 +2087,7 @@ def add_chemicals_industry_existing(
             efficiency3=decay_emis - 819 / 1e3 / naphtha_to_hvc,  # tCO2 / MWh oil
             efficiency4=-135 / 1e3 / naphtha_to_hvc,  # MWh electricity / MWh oil
             efficiency5=819 / 1e3 / naphtha_to_hvc,  # tCO2 / MWh oil
-            lifetime=30,
+            lifetime=costs.at["naphtha steam cracker", "lifetime"],
             build_year=start_dates_hvc,
         )
 

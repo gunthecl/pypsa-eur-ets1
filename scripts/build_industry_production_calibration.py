@@ -56,7 +56,7 @@ PRODCOM_EU27 = {
     "methanol": 1.20,
 }
 CO2_PER_CLINKER = 0.525  # t CO2 / t clinker (process emissions, CRF 2A1)
-CLINKER_RATIO = 0.74  # t clinker / t cement, as cement_plant_flows
+CLINKER_RATIO = 0.74  # t clinker / t cement, as CLINKER_PER_CEMENT (prepare_sector_network)
 CATEGORIES = {"cement": ["CRF2A1"], "ammonia": ["CRF2B1"]}
 
 

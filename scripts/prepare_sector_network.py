@@ -1114,8 +1114,6 @@ def add_methanol_to_power(n, costs, pop_layout, spatial, options, types=None):
 
 def add_methanol_to_hvc(n, costs, spatial):
     nodes = spatial.nodes
-    nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
 
     tech = "methanol-to-olefins/aromatics"
 
@@ -2589,6 +2587,7 @@ def add_land_transport(
     spatial,
     investment_year,
     nodes,
+    road_electricity,
 ) -> None:
     """
     Add land transport demand and infrastructure to the network.
@@ -2620,6 +2619,9 @@ def add_land_transport(
         Year for which to get the transport shares
     nodes : list-like
         List of spatial nodes to consider
+    road_electricity : pd.Series
+        Today's road electricity per node (MWh), in the transport demand
+        ("total road") and in the base load, so removed from the base load
 
     Returns
     -------
@@ -2652,6 +2654,7 @@ def add_land_transport(
             logger.info(f"{engine} share: {shares[engine] * 100}%")
 
     check_land_transport_shares(shares)
+    remove_from_base_load(n, road_electricity)
 
     p_set = transport[nodes]
 
@@ -5424,22 +5427,7 @@ def add_industry(
         p_set=industrial_demand.loc[nodes, "low-temperature heat"] / nhours,
     )
 
-    # remove today's industrial electricity demand by scaling down total electricity demand
-    for ct in n.buses.country.dropna().unique():
-        # TODO map onto n.bus.country
-
-        loads_i = n.loads.index[
-            (n.loads.index.str[:2] == ct) & (n.loads.carrier == "electricity")
-        ]
-        if n.loads_t.p_set[loads_i].empty:
-            continue
-        factor = (
-            1
-            - industrial_demand.loc[loads_i, "current electricity"].sum()
-            / n.loads_t.p_set[loads_i].sum().sum()
-        )
-
-        n.loads_t.p_set[loads_i] *= factor
+    remove_from_base_load(n, industrial_demand["current electricity"])
 
     n.add(
         "Load",
@@ -5600,78 +5588,16 @@ def eur2025(value: float, price_year: int) -> float:
     return value * HICP_EU27[2025] / HICP_EU27[price_year]
 
 
-def calculate_steel_parameters(options, nyears=1):
-    # BF-BOF
-    # Reference: Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
-    iron_to_steel_bof = 1.8  # t iron/t steel
-    coal_to_steel_bof = 6342 / 1e3  # MWh coal/t steel
-    elec_to_steel_bof = 194 / 1e3  # MWh el/t steel
-    em_factor_bof = 1760 / 1e3  # tCO2/t steel
-
-    lifetime_bof = 40
-
-    bof = pd.Series(
-        {
-            "iron input": iron_to_steel_bof,
-            "coal input": coal_to_steel_bof,
-            "elec input": elec_to_steel_bof,
-            "emission factor": em_factor_bof,
-            "lifetime": lifetime_bof,
-        }
-    )
-
-    # DRI-EAF with NG
-    # Reference: Graupner et al. https://doi.org/10.1016/j.procir.2023.02.117
-    iron_to_steel_eaf_ng = 1.36  # t DR pellets / t sponge iron (Table 1, natural gas DR)
-    gas_to_steel_eaf_ng = 2803 / 1e3  # MWh gas/t steel
-    elec_to_steel_eaf_ng = 554 / 1e3  # MWh el/t steel
-    em_factor_eaf_ng = 565 / 1e3  # tCO2/t steel
-
-    lifetime_eaf_ng = 40
-
-    eaf_ng = pd.Series(
-        {
-            "iron input": iron_to_steel_eaf_ng,
-            "gas input": gas_to_steel_eaf_ng,
-            "elec input": elec_to_steel_eaf_ng,
-            "emission factor": em_factor_eaf_ng,
-            "lifetime": lifetime_eaf_ng,
-        }
-    )
-
-    # DRI-EAF with hydrogen
-    # Reference: Graupner et al. https://doi.org/10.1016/j.procir.2023.02.117
-    iron_to_steel_eaf_h2 = 1.39  # t DR pellets / t sponge iron (Graupner Table 1, H2 DR)
-    h2_to_steel_eaf_h2 = 2211 / 1e3  # MWh H2/t steel
-    elec_to_steel_eaf_h2 = 611 / 1e3  # MWh el/t steel
-    em_factor_eaf_h2 = 76 / 1e3  # tCO2/t steel
-
-    eaf_h2 = pd.Series(
-        {
-            "iron input": iron_to_steel_eaf_h2,
-            "h2 input": h2_to_steel_eaf_h2,
-            "elec input": elec_to_steel_eaf_h2,
-            "emission factor": em_factor_eaf_h2,
-            "lifetime": lifetime_eaf_ng,
-        }
-    )
-
-    # Top Gas Recycling in BF-BOF
-    # Reference: Jin et al. https://doi.org/10.1016/j.resconrec.2015.07.008
-    elec_tgr = 0.2705  # MWh el/tCO2 in
-
-    lifetime_tgr = 20  # years
-
-    tgr = pd.Series(
-        {
-            "elec input": elec_tgr,
-            "lifetime": lifetime_tgr,
-        }
-    )
-
-    min_part_load_steel = options["min_part_load_steel"]
-
-    return bof, eaf_ng, eaf_h2, tgr, min_part_load_steel
+# BF-BOF inputs and emissions per t steel of the existing blast furnaces,
+# Raillard-Cazanove et al. https://doi.org/10.1016/j.apenergy.2024.125206
+BOF_PARAMETERS = pd.Series(
+    {
+        "iron input": 1.8,  # t iron/t steel
+        "coal input": 6342 / 1e3,  # MWh coal/t steel
+        "elec input": 194 / 1e3,  # MWh el/t steel
+        "emission factor": 1760 / 1e3,  # tCO2/t steel
+    }
+)
 
 
 def clean_industry_df(df, sector, investment_year=None):
@@ -5764,11 +5690,9 @@ def add_steel_industry(
 ):
     # Steel production demanded in Europe in Mton of steel products per year
     nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     # steel-making capacity only; DRI capacity ("DRI + EAF") is sponge iron
     capacities = capacities[["EAF", "Integrated steelworks"]]
-    keys = pd.read_csv(inputs.industrial_distribution_key, index_col=0)
 
     scenario = options["endo_industry"]["policy_scenario"]
 
@@ -5858,10 +5782,7 @@ def add_steel_industry(
         unit="unit",
     )
 
-    # PARAMETERS
-    bof, eaf_ng, eaf_h2, tgr, min_part_load_steel = calculate_steel_parameters(
-        options, nyears
-    )
+    min_part_load_steel = options["min_part_load_steel"]
 
     bof_capex = (
         costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
@@ -5880,20 +5801,17 @@ def add_steel_industry(
         carrier="BF-BOF",
         p_nom_extendable=True,
         p_min_pu=min_part_load_steel,
-        # capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"] / bof["iron input"],
         capital_cost=bof_capex,
-        # efficiency=1 / bof["iron input"],
         efficiency=1 / costs.at["blast furnace-basic oxygen furnace", "ore-input"],
-        # efficiency2=-bof["coal input"] / bof["iron input"],
         efficiency2=-costs.at["blast furnace-basic oxygen furnace", "coal-input"]
         / costs.at[
             "blast furnace-basic oxygen furnace", "ore-input"
         ],  # MWhth coal per t ore
-        efficiency3=-bof["elec input"]
+        efficiency3=-BOF_PARAMETERS["elec input"]
         / costs.at[
             "blast furnace-basic oxygen furnace", "ore-input"
         ],  # MWh electricity per t ore
-        efficiency4=bof["emission factor"]
+        efficiency4=BOF_PARAMETERS["emission factor"]
         / costs.at["blast furnace-basic oxygen furnace", "ore-input"],  # tCO2 per t ore
         lifetime=costs.at["blast furnace-basic oxygen furnace", "lifetime"],
     )
@@ -5907,7 +5825,6 @@ def add_steel_industry(
         bus2=spatial.co2.dri,
         carrier="DRI",
         p_nom_extendable=True,
-        # efficiency=1 / eaf_ng["gas input"],
         efficiency=1
         / costs.at[
             "natural gas direct iron reduction furnace", "gas-input"
@@ -5925,7 +5842,6 @@ def add_steel_industry(
         bus1=spatial.syngas_dri.nodes,
         carrier="DRI",
         p_nom_extendable=True,
-        # efficiency=1 / eaf_h2["h2 input"],
         efficiency=1
         / costs.at[
             "hydrogen direct iron reduction furnace", "hydrogen-input"
@@ -5953,9 +5869,7 @@ def add_steel_industry(
         # €/t HBI, Lopez et al. (2023), Energy 273, 127236
         # https://www.sciencedirect.com/science/article/pii/S0360544223006308
         # (price year taken as 2020)
-        # Before 2040 imports are not available: set p_nom=0 so the variable is
-        # excluded from the LP (previously used mc=1e7 as a penalty, which still
-        # added a large-bound variable to every timestep).
+        # no imports before 2040 (p_nom=0 keeps the variable out of the LP)
         n.add(
             "Generator",
             "EU HBI import",
@@ -5968,11 +5882,11 @@ def add_steel_industry(
         )
 
     electricity_input = costs.at[
-        # "natural gas direct iron reduction furnace", "electricity-input"
         "hydrogen direct iron reduction furnace", "electricity-input"
     ]  # MWh/t
 
-    ore_input = costs.at["hydrogen direct iron reduction furnace", "ore-input"]  # t ore/t HBI
+    # t ore/t HBI
+    ore_input = costs.at["hydrogen direct iron reduction furnace", "ore-input"]
     n.add(
         "Link",
         nodes,
@@ -6004,7 +5918,6 @@ def add_steel_industry(
     scrap_year = max(y for y in scrap_years if y <= investment_year)
     max_scrap_mt = max_scrap_df.loc[scenario, str(scrap_year)]  # [Mt]
     max_scrap_t = max_scrap_mt * 1e6  # [t]
-    max_scrap_pertimestep = (max_scrap_t / 8760) * n.snapshot_weightings.iloc[0, 0]
 
     n.add(
         "Bus",
@@ -6051,8 +5964,6 @@ def add_steel_industry(
         bus1="EU HBI",
         carrier="steel scrap to HBI",
         p_nom_extendable=True,
-        # p_nom=max_scrap_pertimestep,
-        # p_max_pu=1,
         capital_cost=0,
         efficiency=1,
     )
@@ -6143,27 +6054,29 @@ def add_steel_industry(
             e_cyclic=True,
         )
 
-    # Dirty fix for policy_reg_maintain
-    # if scenario == 'maintain':
-    # min_part_load_electrolysis = 0
+
+# EU average clinker-to-cement ratio (GCCA "Getting the Numbers Right")
+CLINKER_PER_CEMENT = 0.74  # t clinker / t cement
+# raw material (raw meal) per t clinker, Ma, Shao, Cui (2022), Case Studies in
+# Thermal Engineering 38, 102357, Table 3 (material balance per kg clinker),
+# https://doi.org/10.1016/j.csite.2022.102357
+LIMESTONE_PER_CLINKER = 1.28  # t limestone / t clinker
+LIMESTONE_PER_CEMENT = LIMESTONE_PER_CLINKER * CLINKER_PER_CEMENT
 
 
 def cement_plant_flows(costs: pd.DataFrame) -> tuple[float, float]:
     """
     Gas input and CO2 output of a cement plant per t limestone.
 
-    The plant's output is cement (the demand is in t cement), of which clinker
-    is about 74 % (EU average clinker-to-cement ratio, GCCA "Getting the
-    Numbers Right"); fuel and calcination CO2 arise for the clinker only.
-    Per t clinker: kiln fuel 3420.1 MJ (https://www.sciencedirect.com/science/article/pii/S2214157X22005974),
-    calcination 500 kg CO2; 1.28 t limestone per t output.
-    CO2 to the cement process-emissions bus: calcination plus the CO2 of the
-    burned gas, so that both are vented or captured there and count in the ETS.
-    About 0.51 tCO2/t cement.
+    The plant's output is cement (the demand is in t cement); fuel and
+    calcination CO2 arise for the clinker only. Per t clinker: kiln fuel
+    3420.1 MJ (Ma, Shao, Cui 2022, Table 4, https://doi.org/10.1016/j.csite.2022.102357),
+    calcination 500 kg CO2. CO2 to the cement process-emissions bus:
+    calcination plus the CO2 of the burned gas, so that both are vented or
+    captured there and count in the ETS. About 0.51 tCO2/t cement.
     """
-    clinker_ratio = 0.74  # t clinker / t cement
-    gas = 3420.1 / 3.6 / 1e3 * (1 / 1.28) * clinker_ratio  # MWh gas / t limestone
-    calcination = 500 / 1e3 * (1 / 1.28) * clinker_ratio  # tCO2 / t limestone
+    gas = 3420.1 / 3.6 / 1e3 / LIMESTONE_PER_CLINKER  # MWh gas / t limestone
+    calcination = 500 / 1e3 / LIMESTONE_PER_CLINKER  # tCO2 / t limestone
     return gas, calcination + gas * costs.at["gas", "CO2 intensity"]
 
 
@@ -6177,20 +6090,16 @@ def add_cement_industry(
     spatial,
     pop_layout,
     inputs,
-    discount_rate,
 ):
     # Cement production demanded in each country in Europe in kton of cement products per year
     nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
     capacities = capacities["Cement"]
-    keys = pd.read_csv(inputs.industrial_distribution_key, index_col=0)
 
     scenario = options["endo_industry"]["policy_scenario"]
     hourly_cement_production = (
         cement_data.loc[investment_year, scenario] * 1e6 / nhours
     )  # get the cement that needs to be produced hourly t cement/h
-    # hourly_cement_production.index = hourly_cement_production.index + ' cement'
 
     # Share of cement production capacities -> assumption: keep producing the same share in the country, changing technology
     cap_share = production_share(capacities, "cement", cement_data, scenario, inputs)
@@ -6256,25 +6165,8 @@ def add_cement_industry(
         unit="t_co2",
     )
 
-    ########### Add carriers for new capacity for cement production ############
-
-    # Traditional dry process
-
-    # Lifetimes
-    lifetime_cement = 30  # JRC-EU-TIMES 2019, technology ICMDRYPRD01 (LIFE 30)
-
-    # Capital costs (discount rate: costs.fill_values, as other technologies)
-    # new cement factory: 231 M EUR(2018) for 1 Mt clinker = 1.35 Mt cement a year
-    # (CemZero 2018, Table 9, https://www.cementa.se/sites/default/files/assets/document/65/de/final_cemzero_2018_public_version_2.0.pdf.pdf;
-    # default of https://www.agora-industry.org/data-tools/cement-transformation-cost-calculator),
-    # annualised, then per unit of link capacity (t limestone/h): x 8760 h/yr x
-    # t cement per t limestone (the link's efficiency)
-    capex_cement = (
-        eur2025(231 / 1.35, 2018)
-        * calculate_annuity(lifetime_cement, discount_rate)
-        * 8760
-        / 1.28
-    )
+    # New cement plants (dry process): cost table row "cement plant" (per t
+    # cement/h), per unit of link capacity (t limestone/h)
     min_part_load_cement = options["min_part_load_cement"]
     gas_per_limestone, co2_per_limestone = cement_plant_flows(costs)
 
@@ -6289,12 +6181,11 @@ def add_cement_industry(
         carrier="cement plant",
         p_nom_extendable=True,
         p_min_pu=min_part_load_cement,
-        capital_cost=capex_cement,
-        efficiency=1
-        / 1.28,  # t cement per t limestone (1.28 t limestone per t output, see cement_plant_flows) https://www.sciencedirect.com/science/article/pii/S2214157X22005974
+        capital_cost=costs.at["cement plant", "capital_cost"] / LIMESTONE_PER_CEMENT,
+        efficiency=1 / LIMESTONE_PER_CEMENT,  # t cement per t limestone
         efficiency2=-gas_per_limestone,
         efficiency3=co2_per_limestone,
-        lifetime=lifetime_cement,
+        lifetime=costs.at["cement plant", "lifetime"],
     )
 
     n.add(
@@ -6378,7 +6269,6 @@ def add_ammonia_load(
     options (dict): Dictionary containing options for ammonia load configuration.
     """
     nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
 
     # Ammonia production demanded in each country in Europe in kton of NH3 products per year
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
@@ -6452,7 +6342,6 @@ def add_methanol_load(
     options (dict): Dictionary containing options for ammonia load configuration.
     """
     nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
 
     # Methanol production demanded in each country in Europe in kton of MeOH products per year
     capacities = pd.read_csv(inputs.endoindustry_capacities, index_col=0)
@@ -6511,7 +6400,6 @@ def add_hvc(
     spatial,
     pop_layout,
     inputs,
-    discount_rate,
 ):
     """
     Adds HVC load to the network based on industrial production data.
@@ -6522,7 +6410,6 @@ def add_hvc(
     options (dict): Dictionary containing options for HVC load configuration.
     """
     nhours = n.snapshot_weightings.generators.sum()
-    nyears = nhours / 8760
 
     nodes = pop_layout.index
 
@@ -6642,25 +6529,18 @@ def add_hvc(
         p_nom_extendable=True,
         p_min_pu=min_part_load_hvc,
         efficiency=1 / naphtha_to_hvc,  # t HVC / MWh oil
-        efficiency2=0.021 * 33.3 / 1e3 / naphtha_to_hvc,  # MWh H2 / MWh oil
+        efficiency2=21 * 33.3 / 1e3 / naphtha_to_hvc,  # 21 kg H2/t HVC, MWh H2 / MWh oil
         # all naphtha carbon (incl. the carbon embedded in the plastics) leaves
         # as CO2: the furnace share via bus5, the rest directly
         efficiency3=decay_emis - process_emis,  # tCO2 / MWh oil
     )
-    # investment of a naphtha steam cracker, 2050 USD(2017) per t/yr of HVC
-    # capacity (x 0.8865 EUR/USD), IEA, The Future of Petrochemicals (2018):
-    # https://www.iea.org/data-and-statistics/charts/simplified-levelised-cost-of-petrochemicals-for-selected-feedstocks-and-regions-2017
-    # annualised over 30 years at the default discount rate, then per MW of
-    # naphtha input: x 8760 h/yr / MWh naphtha per t HVC. Also used for the
-    # electric cracker: the furnace changes the plant cost by less than 1 %
-    # (Tiggeloven et al. 2023, https://doi.org/10.1021/acs.iecr.3c02226)
-    cracker_lifetime = 30
+    # cost table row "naphtha steam cracker" (per t HVC/h), per MW naphtha
+    # input; also for the electric cracker, whose furnace changes the plant
+    # cost by less than 1 % (Tiggeloven et al. 2023, https://doi.org/10.1021/acs.iecr.3c02226)
     cracker_capital_cost = (
-        eur2025(2050 * 0.8865, 2017)
-        * calculate_annuity(cracker_lifetime, discount_rate)
-        * 8760
-        / naphtha_to_hvc
+        costs.at["naphtha steam cracker", "capital_cost"] / naphtha_to_hvc
     )
+    cracker_lifetime = costs.at["naphtha steam cracker", "lifetime"]
     n.add(
         "Link",
         nodes,
@@ -7433,6 +7313,21 @@ def add_waste_heat(
             ) * options["use_fuel_cell_waste_heat"]
 
 
+def remove_from_base_load(n, demand: pd.Series) -> None:
+    """
+    Scale down the base electricity load (ENTSO-E, which includes all of
+    today's consumption) per country by today's electricity use of a sector
+    that has its own load (demand: MWh over the modelled hours per node).
+    """
+    loads_i = n.loads.index[n.loads.carrier == "electricity"]
+    country = n.loads.bus[loads_i].map(n.buses.country)
+    p_set = n.loads_t.p_set[loads_i]
+    removed = demand.reindex(loads_i).fillna(0).groupby(country).sum()
+    total = p_set.sum().groupby(country).sum()
+    factor = (1 - removed / total.where(total > 0)).fillna(1.0)
+    n.loads_t.p_set[loads_i] = p_set * factor.reindex(country).fillna(1.0).to_numpy()
+
+
 def add_agriculture(
     n: pypsa.Network,
     costs: pd.DataFrame,
@@ -7493,16 +7388,18 @@ def add_agriculture(
     nhours = n.snapshot_weightings.generators.sum()
 
     # electricity
+    agriculture_electricity = (
+        pop_weighted_energy_totals["total agriculture electricity"] * 1e6
+    )  # MWh
     n.add(
         "Load",
         nodes,
         suffix=" agriculture electricity",
         bus=nodes,
         carrier="agriculture electricity",
-        p_set=pop_weighted_energy_totals.loc[nodes, "total agriculture electricity"]
-        * 1e6
-        / nhours,
+        p_set=agriculture_electricity[nodes] / nhours,
     )
+    remove_from_base_load(n, agriculture_electricity)
 
     # heat
     n.add(
@@ -8641,6 +8538,7 @@ def main(
             spatial=spatial,
             investment_year=current_horizon,
             nodes=spatial.nodes,
+            road_electricity=pop_weighted_energy_totals["electricity road"] * 1e6,
         )
 
     if options["heating"]:
@@ -8787,7 +8685,6 @@ def main(
             spatial=spatial,
             pop_layout=pop_layout,
             inputs=inputs,
-            discount_rate=params.costs["fill_values"]["discount rate"],
         )
 
         if options["endo_industry"]["endo_ammonia"]:
@@ -8835,9 +8732,7 @@ def main(
                 spatial=spatial,
                 pop_layout=pop_layout,
                 inputs=inputs,
-                discount_rate=params.costs["fill_values"]["discount rate"],
             )
-            # add_methanol_to_hvc(n, costs, spatial)
 
     if options["heating"]:
         add_waste_heat(n, costs, options, cf_industry)
