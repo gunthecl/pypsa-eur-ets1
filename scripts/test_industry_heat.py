@@ -460,3 +460,35 @@ def test_distribution_grid_leaves_industrial_heat_pumps(network):
     assert n.links.bus1["AA0 air heat pump"] == "AA0 low voltage"
     pump = n.links.loc["AA0 heat100-200 industry heat pump"]
     assert pump.bus0 == "AA0" and pump.bus1 == "AA0 heat100-200 industry"
+
+
+def test_seed_oil_heat_minimum(tmp_path, monkeypatch):
+    """The seed's oil boilers burn the Eurostat oil although gas is cheaper."""
+    n = pypsa.Network()
+    n.set_snapshots(pd.date_range("2025-01-01", periods=2, freq="h"))
+    n.snapshot_weightings.loc[:, :] = 4380.0
+    n.add("Bus", "AA0", carrier="AC", location="AA0", country="AA")
+    n.add("Bus", "AA0 rural heat", carrier="rural heat", location="AA0")
+    n.add("Bus", ["EU gas", "EU oil"], carrier=["gas", "oil"], location="EU")
+    n.add("Generator", ["gas", "oil"], bus=["EU gas", "EU oil"], p_nom=1e6, marginal_cost=[40, 60])
+    n.add("Load", "heat", bus="AA0 rural heat", p_set=100.0)
+    for fuel in ["gas", "oil"]:
+        n.add("Link", f"AA0 rural {fuel} boiler", bus0=f"EU {fuel}", bus1="AA0 rural heat",
+              carrier=f"rural {fuel} boiler", efficiency=0.9, p_nom=1000)
+    csv = tmp_path / "oil.csv"
+    csv.write_text("# test\ncountry,households_twh,services_twh\nAA,0.2,0.1\nBB,5,5\n")
+    monkeypatch.setenv("FIRST_HORIZON_OIL_HEAT", str(csv))
+    n.optimize.create_model()
+    cef._add_first_horizon_oil_heat(n, 2025)
+    status, _ = n.optimize.solve_model(solver_name="highs")
+    assert status == "ok"
+    oil = n.links_t.p0["AA0 rural oil boiler"] @ n.snapshot_weightings.generators
+    assert oil == pytest.approx(0.3e6)
+    # a small oil boiler stock caps the minimum at half its full-load fuel use
+    n.links.loc["AA0 rural oil boiler", "p_nom"] = 20.0
+    n.optimize.create_model()
+    cef._add_first_horizon_oil_heat(n, 2025)
+    status, _ = n.optimize.solve_model(solver_name="highs")
+    assert status == "ok"
+    oil = n.links_t.p0["AA0 rural oil boiler"] @ n.snapshot_weightings.generators
+    assert oil == pytest.approx(0.5 * 20 * 8760)

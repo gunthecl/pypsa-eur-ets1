@@ -120,6 +120,8 @@ SEED_MARGIN = 0.01
 # power and decentral heating additions of the seed (2026-27) at most this
 # share of the existing capacity per country and technology
 SEED_BUILD_CAP = 0.25
+# minimum oil use of decentral oil boilers in the seed: Eurostat 2024
+SEED_OIL_HEAT = REPO_ROOT / "data" / "heating_oil_eurostat_2024.csv"
 
 # --- policies outside the EU ETS (--non-ets-policy) ---
 # modelled countries with their own carbon market: the UK ETS is separate
@@ -1001,8 +1003,8 @@ class RollingRun:
             + ("_avm" if self.ets_transport else "")
             + ef
             # _ns: seed cap in real units (no scope scale); _dhc: decentral
-            # heating under the seed build cap
-            + "_ns_dhc"
+            # heating under the seed build cap; _ohm: oil heating minimum
+            + "_ns_dhc_ohm"
         )
         self.shared = REPO_ROOT / "resources" / self.base
         self.results = REPO_ROOT / "results" / self.run
@@ -1112,6 +1114,7 @@ class RollingRun:
             + (SEED_FUEL_SUPPLY_MT if self.fuel_supply else 0.0)
         )
         env["FIRST_HORIZON_BUILD_CAP"] = str(SEED_BUILD_CAP)
+        env["FIRST_HORIZON_OIL_HEAT"] = str(SEED_OIL_HEAT)
         if self.non_ets_policy:
             env.update(self.outside_ets_env([y0]))
         self.snakemake(overlay, solved, env, rebuild=False)

@@ -45,6 +45,10 @@ Each block is switched on by an environment variable set by the drivers
                         decentral heating capacity built in a single-period
                         solve (the 2025 seed) at most this fraction of the
                         existing capacity
+    FIRST_HORIZON_OIL_HEAT
+                        OilHeatMin-<country>: decentral oil boilers of a
+                        single-period solve (the 2025 seed) burn at least the
+                        oil of households and services in this CSV
 
 Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
@@ -1478,6 +1482,45 @@ def _add_first_horizon_build_cap(n, horizon):
     )
 
 
+SEED_OIL_BOILERS = ["rural oil boiler", "urban decentral oil boiler"]
+SEED_OIL_BOILER_MAX_LOAD = 0.5
+
+
+def _add_first_horizon_oil_heat(n, horizon):
+    """
+    OilHeatMin-<country>: in a single-period solve (the 2025 seed), the
+    decentral oil boilers of each country burn at least the oil that
+    households and services used for energy (CSV FIRST_HORIZON_OIL_HEAT,
+    TWh/yr). The model has no buildings without a gas connection, so without
+    this the existing gas boilers, whose fuel is cheaper, take over the heat of
+    the existing oil boilers. The minimum is capped at SEED_OIL_BOILER_MAX_LOAD
+    of the existing boilers' full-load fuel use (in some countries, e.g. NL,
+    PT, RO, the model's oil boiler stock is too small for the Eurostat oil,
+    which includes LPG). Countries missing in the CSV get no minimum.
+    """
+    path = os.environ.get("FIRST_HORIZON_OIL_HEAT")
+    if path is None or horizon is None or not n.investment_periods.empty:
+        return
+    data = pd.read_csv(path, comment="#", index_col="country")
+    oil_twh = data.sum(axis=1)
+    boilers = n.links[n.links.carrier.isin(SEED_OIL_BOILERS)]
+    country = link_countries(n, boilers)
+    weighting = n.snapshot_weightings.generators
+    hours = weighting.sum()
+    w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": weighting.index})
+    existing_mw = boilers.p_nom.where(~boilers.p_nom_extendable, boilers.p_nom_min)
+    for ct, idx in boilers.groupby(country).groups.items():
+        if ct not in oil_twh.index:
+            continue
+        idx = list(idx)
+        target = oil_twh[ct] * 1e6 * hours / 8760
+        limit = SEED_OIL_BOILER_MAX_LOAD * existing_mw[idx].sum() * hours
+        if limit < target:
+            logging.getLogger(__name__).info(f"OilHeatMin {ct}: {target / 1e6:.2f} TWh capped at {limit / 1e6:.2f}")
+        p = n.model["Link-p"].sel({LINK_DIM: idx})
+        n.model.add_constraints((p * w).sum() >= min(target, limit), name=f"OilHeatMin-{ct}")
+
+
 def solve_horizon(snakemake) -> int | None:
     """
     Planning horizon of a single-period solve from the {horizon} wildcard
@@ -1503,6 +1546,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
 
     # --- capped additions in the first period (2025 seed) ---
     _add_first_horizon_build_cap(n, horizon)
+    _add_first_horizon_oil_heat(n, horizon)
 
     # --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---
     # Bounds the ETS-covered emissions (net of credited removals) of the solved
