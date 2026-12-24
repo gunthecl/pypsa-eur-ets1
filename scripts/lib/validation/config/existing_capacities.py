@@ -142,7 +142,7 @@ class ExistingCapacitiesConfig(ConfigModel):
     )
     renewable_flh_calibration: bool = Field(
         False,
-        description="Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-1.3, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
+        description="Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-2.0, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
     )
     renewable_flh_calibration_years: int = Field(
         4,

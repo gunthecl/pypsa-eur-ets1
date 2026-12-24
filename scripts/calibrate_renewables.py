@@ -143,7 +143,7 @@ def calibrate_renewable_profiles(
     countries: list[str],
     generators: pd.Index,
     years: int = 4,
-    bounds: tuple[float, float] = (0.5, 1.3),
+    bounds: tuple[float, float] = (0.5, 2.0),
 ) -> pd.DataFrame:
     """
     Scale p_max_pu of ``generators`` (wind and solar carriers) per country and
@@ -177,8 +177,12 @@ def calibrate_renewable_profiles(
             n.generators.loc[static, "p_max_pu"] * f[static]
         ).clip(upper=1.0)
 
+    # full-load hours after scaling: differ from the observed ones where a
+    # bound or the clipping at 1 binds
+    scaled = model_full_load_hours(n, capacity, generators)
     table = pd.concat(
-        {"observed": observed, "model": model, "factor": unbounded}, axis=1
+        {"observed": observed, "model": model, "scaled": scaled, "factor": unbounded},
+        axis=1,
     ).round(3)
     logger.info(
         "Renewable full-load-hour calibration (h/a; factor before bounds "
