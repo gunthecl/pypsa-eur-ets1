@@ -478,7 +478,7 @@ def linked_ets_emissions_by_period_mt(
     n: pypsa.Network, countries, shares: dict
 ) -> dict[int, float]:
     """
-    ETS-covered emissions of the linked countries (`countries`, e.g. CH and GB)
+    ETS-covered emissions of the linked countries (`countries`, e.g. GB)
     of a multi-period network, Mt/yr per period: their own links with the ETS
     scope, EU-level links with the countries' share of the demand they serve
     (`shares`: country_shares) instead of the ETS countries' share. Gross: the

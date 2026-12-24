@@ -227,17 +227,26 @@ def link_gb() -> None:
 LINKED_TRANSPORT = False
 
 
-def linked_cap_mt(year: int) -> float:
-    """Caps of the linked systems (LINKED_ETS_COUNTRIES), real Mt/yr."""
-    return sum(outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES)
+def linked_cap_mt(year: int, countries=None) -> float:
+    """Caps of the linked systems (default LINKED_ETS_COUNTRIES), real Mt/yr."""
+    countries = LINKED_ETS_COUNTRIES if countries is None else countries
+    return sum(outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in countries)
+
+
+def msr_outside_countries() -> list[str]:
+    """
+    Linked systems the EU MSR leaves out of its TNAC: GB when linked. CH counts
+    as an EU ETS country there (about 0.3 % of the pool, simplification).
+    """
+    return [c for c in LINKED_ETS_COUNTRIES if c != "CH"]
 
 
 def pool_cap_mt(year: int) -> float:
     """
     Cap of the allowance pool (real Mt/yr): the EU ETS cap plus the caps of the
     linked systems (linked_cap_mt). The EU MSR decides on the pool's TNAC
-    without the linked systems' part (EU allowances only); with GB linked the
-    UK reserve mirrors it (msr.step). With --ets-transport (aviation in the
+    without the UK part (msr_outside_countries); with GB linked the UK reserve
+    mirrors it (msr.step). With --ets-transport (aviation in the
     model's ETS scope) the EU aviation allowances count too (run suffix _av),
     with --investment-booster its 400 Mt in 2028-2030.
     """
@@ -549,8 +558,8 @@ def window_annual(
 
 def simulate_msr(state, years, net_real_by_year, linked_real_by_year):
     """
-    Step the MSR through `years` with the pool's net emissions and the linked
-    systems' part of them; return step results (real units).
+    Step the MSR through `years` with the pool's net emissions and the UK part
+    of them (msr_outside_countries); return step results (real units).
     """
     steps = []
     for year in years:
@@ -558,7 +567,7 @@ def simulate_msr(state, years, net_real_by_year, linked_real_by_year):
             prev_state=state,
             cap_mt=pool_cap_mt(year),
             emissions_mt=net_real_by_year[year],
-            linked_cap_mt=linked_cap_mt(year),
+            linked_cap_mt=linked_cap_mt(year, msr_outside_countries()),
             linked_emissions_mt=linked_real_by_year[year],
             uk_msr="GB" in LINKED_ETS_COUNTRIES,
         )
@@ -714,7 +723,7 @@ def iterate_window(
     TNAC change is then measured against it. `bank`: the premiums of the
     Industrial Decarbonisation Bank, updated after every solve; the window
     converges only when its committed vintage meets its budget too.
-    `committed_linked`: the linked systems' part of `committed_net`.
+    `committed_linked`: the UK part of `committed_net` (msr_outside_countries).
     """
     window_years = years[y1] + years[y2]
     linked_by_year = dict(committed_linked)
@@ -920,7 +929,7 @@ class RollingRun:
         ef += "_fc" if self.fossil_ccu_charge else ""
         # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
         self.uk_linked = bool(getattr(args, "uk_linked", False))
-        self.linked_shares = None  # country_shares of LINKED_ETS_COUNTRIES, on first use
+        self.linked_shares = None  # country_shares of msr_outside_countries, on first use
         self.fuel_mandates = bool(getattr(args, "fuel_mandates", False))
         self.ets_review = bool(getattr(args, "ets_review", False))
         self.investment_booster = args.investment_booster
@@ -1333,15 +1342,15 @@ class RollingRun:
         }
         if self.linked_shares is None:
             self.linked_shares = w.country_shares(
-                self.shared, self.horizons, LINKED_ETS_COUNTRIES
+                self.shared, self.horizons, msr_outside_countries()
             )
         linked = w.linked_ets_emissions_by_period_mt(
-            n, LINKED_ETS_COUNTRIES, self.linked_shares
+            n, msr_outside_countries(), self.linked_shares
         )
         out = {
             "net_model_mt": net_model,
             "gross_model_mt": {y: gross[y] for y in years},
-            # the linked systems' (CH, GB) part of the ETS emissions
+            # the UK part of the ETS emissions (msr_outside_countries)
             "linked_model_mt": {y: linked[y] for y in years},
             # everything outside the ETS (all non-EU emissions included), and its
             # cap's price where NON_ETS_CAP_MT is set
@@ -1709,7 +1718,7 @@ def main() -> None:
     seed = seed_state()
     bank_real = seed.tnac_mt
     committed_net = {}  # calendar year -> committed net ETS emissions (real Mt/yr)
-    committed_linked = {}  # its part in the linked systems (CH, GB)
+    committed_linked = {}  # its UK part (msr_outside_countries)
     rows, summary, committed_windows, committed_premiums = [], {}, [], {}
     if progress_path.exists() and not args.fresh:
         progress = json.loads(progress_path.read_text())

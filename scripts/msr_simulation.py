@@ -29,9 +29,10 @@ reproduces all three published decisions exactly:
 
 LINKED SYSTEMS: the allowances of the linked systems (Swiss ETS; UK ETS with
 --uk-linked) form one pool with the EU allowances, but the EU MSR decides on
-the EU TNAC only: the pool's TNAC minus the linked part
-(MsrState.linked_tnac_mt). With GB linked, the UK reserve mirrors the EU
-reserve's intake and releases (see the UK_MSR constants below).
+the EU TNAC only: the pool's TNAC minus the UK part (MsrState.linked_tnac_mt,
+floored at zero); the Swiss ETS counts as EU (about 0.3 % of the pool). With
+GB linked, the UK reserve mirrors the EU reserve's intake and releases (see
+the UK_MSR constants below).
 
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
@@ -490,8 +491,8 @@ class MsrState:
     decision_mt: float = 0.0
     # release volume decided in May of this year (2/3 of it is released next year)
     release_decision_mt: float = 0.0
-    # part of tnac_mt held outside the EU (linked systems: UK bank, UK and Swiss
-    # supply minus their emissions); the EU MSR decides on tnac_mt minus this
+    # part of tnac_mt held in the UK (UK bank, UK supply minus UK emissions,
+    # at least 0); the EU MSR decides on tnac_mt minus this
     linked_tnac_mt: float = 0.0
     uk_msr_stock_mt: float = 0.0
     eu_msr_reference_mt: float = 0.0  # EU reserve at the end of UK_MSR_REFERENCE_YEAR
@@ -538,8 +539,8 @@ def step(
     emissions_mt : float
         This year's (net) emissions covered by the pool (MtCO2).
     linked_cap_mt, linked_emissions_mt : float
-        The parts of cap_mt and emissions_mt of the linked systems (UK, Swiss
-        ETS); the EU MSR decides on the TNAC without them.
+        The UK ETS parts of cap_mt and emissions_mt; the EU MSR decides on the
+        TNAC without them.
     uk_msr : bool
         Simulate the UK reserve (GB linked).
 
@@ -636,11 +637,13 @@ def step(
 
     # --- TNAC evolution ---
     # Floored at 0: TNAC counts allowances actually in circulation, which can't go
-    # negative (you can't surrender allowances that don't exist). The linked part
-    # is not floored: a linked system short of its own supply holds EU allowances.
+    # negative (you can't surrender allowances that don't exist). The UK part too:
+    # once the UK has used its own allowances, the EU allowances it surrenders
+    # leave the EU TNAC like EU emissions.
     tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)
-    linked_tnac_mt = (
-        prev_state.linked_tnac_mt + linked_cap_mt - uk_withheld_mt - linked_emissions_mt
+    linked_tnac_mt = max(
+        prev_state.linked_tnac_mt + linked_cap_mt - uk_withheld_mt - linked_emissions_mt,
+        0.0,
     )
 
     new_state = MsrState(

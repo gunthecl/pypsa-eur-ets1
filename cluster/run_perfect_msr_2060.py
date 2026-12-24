@@ -175,10 +175,10 @@ class PerfectRun:
         gross = w.ets_emissions_by_period_mt(n)
         if rr.linked_shares is None:
             rr.linked_shares = w.country_shares(
-                rr.shared, horizons, rolling.LINKED_ETS_COUNTRIES
+                rr.shared, horizons, rolling.msr_outside_countries()
             )
         linked = w.linked_ets_emissions_by_period_mt(
-            n, rolling.LINKED_ETS_COUNTRIES, rr.linked_shares
+            n, rolling.msr_outside_countries(), rr.linked_shares
         )
         credit = n.meta.get("ets_removal_credit_mt", {})
         zero_rated = n.meta.get("ets_efuel_zero_rating_mt", {})
@@ -192,7 +192,7 @@ class PerfectRun:
                 for p in horizons
             },
             "gross_model_mt": {p: gross[p] for p in horizons},
-            # the linked systems' (CH, GB) part of the ETS emissions
+            # the UK part of the ETS emissions (msr_outside_countries)
             "linked_model_mt": {p: linked[p] for p in horizons},
             "price_eur_per_t": {
                 p: n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
@@ -215,7 +215,7 @@ def msr_response(
 ) -> tuple[dict, dict, list, dict]:
     """
     Step the MSR through the periods' years (2026-2062) with the pool's net
-    emissions and the linked systems' part of them (`linked_real`); return TNAC
+    emissions and the UK part of them (`linked_real`); return TNAC
     at the end of each period, mean annual supply per period, the yearly steps
     and the TNAC at the end of each period without the floor at zero (real
     units).

@@ -387,6 +387,11 @@ def test_eu_msr_decides_without_the_linked_part():
         pool, cap_mt=1100.0, emissions_mt=1000.0, linked_cap_mt=80.0, linked_emissions_mt=90.0
     )
     assert res.state.linked_tnac_mt == pytest.approx(67.4 - 10.0)
+    # the UK part stops at zero: EU allowances the UK surrenders leave the EU TNAC
+    res = msr.step(
+        pool, cap_mt=1100.0, emissions_mt=1000.0, linked_cap_mt=80.0, linked_emissions_mt=200.0
+    )
+    assert res.state.linked_tnac_mt == 0.0
 
 
 def test_uk_msr_endowment():
