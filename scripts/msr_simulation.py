@@ -22,10 +22,16 @@ ETS law:
 INTAKE TIMING: the Commission decides an intake volume V_x
 in May of year x from the TNAC at the end of x-1 (intake_decision_mt) and
 withholds it from 1 Sept x to 31 Aug x+1, so the calendar-year intake is
-I_y = V_y/3 + 2 V_{y-1}/3, capped at the auctioned volume. The decision rule
+I_y = V_y/3 + 2 V_{y-1}/3, capped at the EU auctioned volume. The decision rule
 reproduces all three published decisions exactly:
 24% of TNAC 2023 (1111.74) = 266.82 (2024), 24% of TNAC 2024 (1148.05) =
 275.53 (2025), TNAC 2025 - 833 = 190.49 (2026); see test_msr_simulation.py.
+
+LINKED SYSTEMS: the allowances of the linked systems (Swiss ETS; UK ETS with
+--uk-linked) form one pool with the EU allowances, but the EU MSR decides on
+the EU TNAC only: the pool's TNAC minus the linked part
+(MsrState.linked_tnac_mt). With GB linked, the UK reserve mirrors the EU
+reserve's intake and releases (see the UK_MSR constants below).
 
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
@@ -130,6 +136,25 @@ PUBLISHED_INTAKE_DECISION_MT = {
 }
 
 DEFAULT_INITIAL_MSR_STOCK_MT = 400.0  # real figure, end of 2025
+
+# --- UK market stability reserve (draft EU-UK ETS linking agreement of
+# 26 Nov 2026, Art. 11 and Annex 1 B): the EU MSR keeps counting EU allowances
+# only (its TNAC rules do not apply to the UK); the UK reserve has no TNAC
+# rule of its own but places 6.7 % of the EU reserve's monthly intake (from
+# 2031) and releases 6.7 % of its releases. Endowment: at least 29.5 M at the
+# start (link aimed at 1 Jan 2028), 34.5 M by end-2032, and by end-2034 at
+# least 6.7 % of the EU reserve in 2029 (Joint Committee decision before
+# 2030). Assumptions: the initial 29.5 M come from UK allowances outside
+# circulation (not in the UK bank); the later increases are withheld from UK
+# auctions, evenly over 2029-2032 and 2033-2034; no invalidation (Art. 1(5a)
+# does not apply to the UK).
+UK_MSR_START_YEAR = 2028
+UK_MSR_INITIAL_MT = 29.5
+UK_MSR_2032_MT = 34.5
+UK_MSR_SHARE = 0.067
+UK_MSR_INTAKE_FROM_YEAR = 2031
+UK_MSR_REFERENCE_YEAR = 2029  # EU reserve size the 2034 endowment refers to
+UK_MSR_ADJUSTMENT_YEAR = 2034
 
 # --- Real EU ETS cap trajectory (Linear Reduction Factor), MtCO2 ---
 # This is the FIXED, exogenous cap - NOT the iterated supply guess fed into PyPSA
@@ -416,6 +441,23 @@ def free_allocation_mt(year: int, review: bool | None = None) -> float:
     return free_allocation_before_cbam_mt(year, review) * (1.0 - reduction)
 
 
+def uk_msr_endowment_mt(year: int, eu_msr_reference_mt: float = 0.0) -> float:
+    """
+    Endowment of the UK reserve at the end of `year` (Mt; flows from the EU
+    mirror not included): 29.5 from 2028, rising evenly to 34.5 in 2032, then to
+    the larger of 34.5 and 6.7 % of the EU reserve of 2029 in 2034.
+    """
+    if year < UK_MSR_START_YEAR:
+        return 0.0
+    if year <= 2032:
+        return UK_MSR_INITIAL_MT + (UK_MSR_2032_MT - UK_MSR_INITIAL_MT) * (
+            year - UK_MSR_START_YEAR
+        ) / (2032 - UK_MSR_START_YEAR)
+    end = max(UK_MSR_2032_MT, UK_MSR_SHARE * eu_msr_reference_mt)
+    share = min(year - 2032, UK_MSR_ADJUSTMENT_YEAR - 2032) / (UK_MSR_ADJUSTMENT_YEAR - 2032)
+    return UK_MSR_2032_MT + (end - UK_MSR_2032_MT) * share
+
+
 def intake_decision_mt(year: int, tnac_prev_mt: float) -> float:
     """
     Intake volume decided in May of `year` from the TNAC at the end of year-1
@@ -448,6 +490,11 @@ class MsrState:
     decision_mt: float = 0.0
     # release volume decided in May of this year (2/3 of it is released next year)
     release_decision_mt: float = 0.0
+    # part of tnac_mt held outside the EU (linked systems: UK bank, UK and Swiss
+    # supply minus their emissions); the EU MSR decides on tnac_mt minus this
+    linked_tnac_mt: float = 0.0
+    uk_msr_stock_mt: float = 0.0
+    eu_msr_reference_mt: float = 0.0  # EU reserve at the end of UK_MSR_REFERENCE_YEAR
 
 
 @dataclass(frozen=True)
@@ -459,12 +506,19 @@ class MsrStepResult:
     auctioned_mt: float
     free_allocated_mt: float
     state: MsrState  # resulting state to feed into the next step
+    # UK reserve: intake and release (EU mirror), endowment withheld from auctions
+    uk_intake_mt: float = 0.0
+    uk_outtake_mt: float = 0.0
+    uk_endowment_mt: float = 0.0
 
 
 def step(
     prev_state: MsrState,
     cap_mt: float | None = None,
     emissions_mt: float | None = None,
+    linked_cap_mt: float = 0.0,
+    linked_emissions_mt: float = 0.0,
+    uk_msr: bool = False,
 ) -> MsrStepResult:
     """
     Advance the MSR simulation by one calendar year.
@@ -480,9 +534,14 @@ def step(
     prev_state : MsrState
         State at the end of year y-1 (TNAC, MSR stock, intake decided in y-1).
     cap_mt : float
-        This year's EU ETS cap (MtCO2).
+        This year's cap of the allowance pool (MtCO2): EU ETS plus linked systems.
     emissions_mt : float
-        This year's EU-ETS-covered (net) emissions (MtCO2).
+        This year's (net) emissions covered by the pool (MtCO2).
+    linked_cap_mt, linked_emissions_mt : float
+        The parts of cap_mt and emissions_mt of the linked systems (UK, Swiss
+        ETS); the EU MSR decides on the TNAC without them.
+    uk_msr : bool
+        Simulate the UK reserve (GB linked).
 
     Returns
     -------
@@ -492,15 +551,18 @@ def step(
     if cap_mt is None or emissions_mt is None:
         raise TypeError("step() needs cap_mt and emissions_mt")
     year = prev_state.year + 1
-    free_allocated_mt = min(free_allocation_mt(year), cap_mt)
+    eu_cap_mt = cap_mt - linked_cap_mt
+    free_allocated_mt = min(free_allocation_mt(year), eu_cap_mt)
     prelim_auction_mt = cap_mt - free_allocated_mt
 
     # --- Intake: 1/3 of this year's decision (Sept-Dec) + 2/3 of last year's
-    # (Jan-Aug), at most the volume up for auction ---
+    # (Jan-Aug), at most the EU volume up for auction; decided on the EU TNAC ---
     tnac_prev = prev_state.tnac_mt
-    tnac_decision = decision_tnac_mt(year, tnac_prev)
+    tnac_decision = decision_tnac_mt(year, tnac_prev - prev_state.linked_tnac_mt)
     decision_mt = intake_decision_mt(year, tnac_decision)
-    intake_mt = min(decision_mt / 3 + 2 * prev_state.decision_mt / 3, prelim_auction_mt)
+    intake_mt = min(
+        decision_mt / 3 + 2 * prev_state.decision_mt / 3, eu_cap_mt - free_allocated_mt
+    )
 
     # --- Outtake: decided in May from the TNAC at the end of y-1 (also at
     # TNAC = 0), 100 Mt or what the reserve still holds after the release
@@ -547,13 +609,39 @@ def step(
     # --- MSR stock (no extra intake term - not modeled here) ---
     msr_stock_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt - cancellation_mt
 
+    # --- UK reserve: the EU mirror plus the endowment increases, both from UK
+    # auctions; the initial endowment comes from outside circulation ---
+    uk_stock_mt = prev_state.uk_msr_stock_mt
+    reference_mt = prev_state.eu_msr_reference_mt
+    uk_intake_mt = uk_outtake_mt = uk_endowment_mt = 0.0
+    if uk_msr and year >= UK_MSR_START_YEAR and os.environ.get("ETS_NO_MSR") != "1":
+        if year == UK_MSR_START_YEAR:
+            uk_stock_mt = UK_MSR_INITIAL_MT
+        uk_outtake_mt = min(UK_MSR_SHARE * outtake_mt, uk_stock_mt)
+        if year >= UK_MSR_INTAKE_FROM_YEAR:
+            uk_intake_mt = min(UK_MSR_SHARE * intake_mt, linked_cap_mt)
+        if year > UK_MSR_START_YEAR:
+            uk_endowment_mt = min(
+                uk_msr_endowment_mt(year, reference_mt)
+                - uk_msr_endowment_mt(year - 1, reference_mt),
+                linked_cap_mt - uk_intake_mt,
+            )
+        uk_stock_mt += uk_intake_mt + uk_endowment_mt - uk_outtake_mt
+    if year == UK_MSR_REFERENCE_YEAR:
+        reference_mt = msr_stock_mt
+    uk_withheld_mt = uk_intake_mt + uk_endowment_mt - uk_outtake_mt
+
     # --- Final auctioned volume ---
-    auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt
+    auctioned_mt = prelim_auction_mt - intake_mt + outtake_mt - uk_withheld_mt
 
     # --- TNAC evolution ---
     # Floored at 0: TNAC counts allowances actually in circulation, which can't go
-    # negative (you can't surrender allowances that don't exist).
+    # negative (you can't surrender allowances that don't exist). The linked part
+    # is not floored: a linked system short of its own supply holds EU allowances.
     tnac_mt = max(tnac_prev + auctioned_mt + free_allocated_mt - emissions_mt, 0.0)
+    linked_tnac_mt = (
+        prev_state.linked_tnac_mt + linked_cap_mt - uk_withheld_mt - linked_emissions_mt
+    )
 
     new_state = MsrState(
         year=year,
@@ -562,6 +650,9 @@ def step(
         prelim_auction_mt=prelim_auction_mt,
         decision_mt=decision_mt,
         release_decision_mt=release_decision_mt,
+        linked_tnac_mt=linked_tnac_mt,
+        uk_msr_stock_mt=uk_stock_mt,
+        eu_msr_reference_mt=reference_mt,
     )
     return MsrStepResult(
         year=year,
@@ -571,6 +662,9 @@ def step(
         auctioned_mt=auctioned_mt,
         free_allocated_mt=free_allocated_mt,
         state=new_state,
+        uk_intake_mt=uk_intake_mt,
+        uk_outtake_mt=uk_outtake_mt,
+        uk_endowment_mt=uk_endowment_mt,
     )
 
 

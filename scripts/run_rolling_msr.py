@@ -194,7 +194,8 @@ def outside_ets_cap_mt(country: str, year: int, transport: bool = False) -> floa
 # cumulative 2021-2025 (DESNZ, "Report on the functioning of the UK carbon
 # market for 2025", 2026). The UK publishes no TNAC; this is the surplus held
 # in accounts, as the EU TNAC (without the UK reserve pots). With --uk-linked
-# it is added to the pool's TNAC at the end of 2025 (run suffix _ukb). The
+# it is added to the pool's TNAC at the end of 2025 (run suffix _ukb), as the
+# linked part the EU MSR does not count (msr.MsrState.linked_tnac_mt). The
 # Swiss bank is not added (small, not published).
 UK_BANK_END_2025_MT = 547.8 - 480.4
 
@@ -206,7 +207,11 @@ def seed_state() -> msr.MsrState:
     """
     seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
     if "GB" in LINKED_ETS_COUNTRIES:
-        seed = replace(seed, tnac_mt=seed.tnac_mt + UK_BANK_END_2025_MT)
+        seed = replace(
+            seed,
+            tnac_mt=seed.tnac_mt + UK_BANK_END_2025_MT,
+            linked_tnac_mt=UK_BANK_END_2025_MT,
+        )
     return seed
 
 
@@ -222,21 +227,23 @@ def link_gb() -> None:
 LINKED_TRANSPORT = False
 
 
+def linked_cap_mt(year: int) -> float:
+    """Caps of the linked systems (LINKED_ETS_COUNTRIES), real Mt/yr."""
+    return sum(outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES)
+
+
 def pool_cap_mt(year: int) -> float:
     """
     Cap of the allowance pool (real Mt/yr): the EU ETS cap plus the caps of the
-    linked systems (LINKED_ETS_COUNTRIES). The MSR runs on the pool; the Swiss
-    part (about 0.5 %) follows the EU rules, a simplification (the EU MSR only
-    counts EU allowances). With --ets-transport (aviation in the model's ETS
-    scope) the EU aviation allowances count too (run suffix _av), with
-    --investment-booster its 400 Mt in 2028-2030.
+    linked systems (linked_cap_mt). The EU MSR decides on the pool's TNAC
+    without the linked systems' part (EU allowances only); with GB linked the
+    UK reserve mirrors it (msr.step). With --ets-transport (aviation in the
+    model's ETS scope) the EU aviation allowances count too (run suffix _av),
+    with --investment-booster its 400 Mt in 2028-2030.
     """
     aviation = msr.eu_aviation_cap_mt(year) if LINKED_TRANSPORT else 0.0
     return (
-        msr.eu_ets_cap_mt(year)
-        + aviation
-        + msr.extra_supply_mt(year)
-        + sum(outside_ets_cap_mt(c, year, LINKED_TRANSPORT) for c in LINKED_ETS_COUNTRIES)
+        msr.eu_ets_cap_mt(year) + aviation + msr.extra_supply_mt(year) + linked_cap_mt(year)
     )
 
 
@@ -540,14 +547,20 @@ def window_annual(
     return msr.interpolate_period_emissions(net_real, years, start_value=start)
 
 
-def simulate_msr(state, years, net_real_by_year):
-    """Step the MSR through `years`; return step results (real units)."""
+def simulate_msr(state, years, net_real_by_year, linked_real_by_year):
+    """
+    Step the MSR through `years` with the pool's net emissions and the linked
+    systems' part of them; return step results (real units).
+    """
     steps = []
     for year in years:
         result = msr.step(
             prev_state=state,
             cap_mt=pool_cap_mt(year),
             emissions_mt=net_real_by_year[year],
+            linked_cap_mt=linked_cap_mt(year),
+            linked_emissions_mt=linked_real_by_year[year],
+            uk_msr="GB" in LINKED_ETS_COUNTRIES,
         )
         steps.append(result)
         state = result.state
@@ -673,6 +686,7 @@ class WindowResult:
     supply_real: dict[int, float]
     net_real: dict[int, float]
     annual: dict[int, float]
+    linked_annual: dict[int, float]
     steps: list
     msr_tnac: dict[int, float]
     model_tnac: dict[int, float]
@@ -685,6 +699,7 @@ def iterate_window(
     years: dict[int, list[int]],
     bank_real: float,
     committed_net: dict[int, float],
+    committed_linked: dict[int, float],
     seed,
     supply_real: dict[int, float],
     log: Callable[[str], None] = lambda m: print(m, flush=True),
@@ -699,14 +714,16 @@ def iterate_window(
     TNAC change is then measured against it. `bank`: the premiums of the
     Industrial Decarbonisation Bank, updated after every solve; the window
     converges only when its committed vintage meets its budget too.
+    `committed_linked`: the linked systems' part of `committed_net`.
     """
     window_years = years[y1] + years[y2]
+    linked_by_year = dict(committed_linked)
 
     def msr_at(net_real: dict[int, float]):
         """MSR TNAC and mean annual supply per period for the window's net emissions."""
         annual = window_annual(net_real, years, committed_net)
         net_by_year = {**committed_net, **annual}
-        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
+        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year, linked_by_year)
         steps = all_steps[-len(window_years) :]
         tnac, supply, offset = {}, {}, 0
         for p in (y1, y2):
@@ -736,7 +753,11 @@ def iterate_window(
         net_real = {p: res["net_model_mt"][p] for p in (y1, y2)}
         annual = window_annual(net_real, years, committed_net)
         net_by_year = {**committed_net, **annual}
-        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year)
+        linked_annual = window_annual(
+            {p: res["linked_model_mt"][p] for p in (y1, y2)}, years, committed_linked
+        )
+        linked_by_year.update(linked_annual)
+        all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year, linked_by_year)
         steps = all_steps[-len(window_years) :]
 
         # MSR TNAC without the floor at zero (a deficit the floor hides stays visible)
@@ -861,6 +882,7 @@ def iterate_window(
         supply_real,
         net_real,
         annual,
+        linked_annual,
         steps,
         msr_tnac,
         model_tnac,
@@ -898,6 +920,7 @@ class RollingRun:
         ef += "_fc" if self.fossil_ccu_charge else ""
         # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
         self.uk_linked = bool(getattr(args, "uk_linked", False))
+        self.linked_shares = None  # country_shares of LINKED_ETS_COUNTRIES, on first use
         self.fuel_mandates = bool(getattr(args, "fuel_mandates", False))
         self.ets_review = bool(getattr(args, "ets_review", False))
         self.investment_booster = args.investment_booster
@@ -1308,9 +1331,18 @@ class RollingRun:
             + charged.get(f"EtsFossilCcuCharge-{y}", 0.0)
             for y in years
         }
+        if self.linked_shares is None:
+            self.linked_shares = w.country_shares(
+                self.shared, self.horizons, LINKED_ETS_COUNTRIES
+            )
+        linked = w.linked_ets_emissions_by_period_mt(
+            n, LINKED_ETS_COUNTRIES, self.linked_shares
+        )
         out = {
             "net_model_mt": net_model,
             "gross_model_mt": {y: gross[y] for y in years},
+            # the linked systems' (CH, GB) part of the ETS emissions
+            "linked_model_mt": {y: linked[y] for y in years},
             # everything outside the ETS (all non-EU emissions included), and its
             # cap's price where NON_ETS_CAP_MT is set
             "non_ets_model_mt": {y: total[y] - net_model[y] for y in years},
@@ -1338,6 +1370,11 @@ class RollingRun:
         """
         src = REPO_ROOT / "results" / source_run
         progress = json.loads((src / "rolling_msr_progress.json").read_text())
+        if "committed_linked_by_year" not in progress:
+            raise SystemExit(
+                f"{source_run}: progress file without the linked systems' emissions "
+                "(made before the EU-only MSR TNAC), cannot resume from it"
+            )
         keep = progress["committed_windows"][:n_windows]
         windows = [tuple(int(y) for y in k.split("-")) for k in keep]
         for y1, y2 in windows:
@@ -1353,10 +1390,9 @@ class RollingRun:
             {
                 "committed_windows": keep,
                 "bank_real": bank_real,
-                "committed_net_by_year": {
-                    y: v
-                    for y, v in progress["committed_net_by_year"].items()
-                    if int(y) in years
+                **{
+                    key: {y: v for y, v in progress[key].items() if int(y) in years}
+                    for key in ("committed_net_by_year", "committed_linked_by_year")
                 },
                 "rows": [r for r in progress["rows"] if r["window"] in keep],
                 "summary": summary,
@@ -1673,12 +1709,21 @@ def main() -> None:
     seed = seed_state()
     bank_real = seed.tnac_mt
     committed_net = {}  # calendar year -> committed net ETS emissions (real Mt/yr)
+    committed_linked = {}  # its part in the linked systems (CH, GB)
     rows, summary, committed_windows, committed_premiums = [], {}, [], {}
     if progress_path.exists() and not args.fresh:
         progress = json.loads(progress_path.read_text())
+        if "committed_linked_by_year" not in progress:
+            raise SystemExit(
+                "progress file without the linked systems' emissions (made before the "
+                "EU-only MSR TNAC): start with --fresh"
+            )
         bank_real = progress["bank_real"]
         committed_net = {
             int(y): v for y, v in progress["committed_net_by_year"].items()
+        }
+        committed_linked = {
+            int(y): v for y, v in progress["committed_linked_by_year"].items()
         }
         rows, summary, committed_windows = (
             progress["rows"],
@@ -1717,11 +1762,16 @@ def main() -> None:
         )
         if previous in summary:
             estimate = summary[previous]["net_model_mt"][str(y1)]
+            linked = summary[previous]["linked_model_mt"][str(y1)]
             guess_net = {
                 **committed_net,
                 **window_annual({y1: estimate, y2: estimate}, years, committed_net),
             }
-            guess_steps = simulate_msr(seed, sorted(guess_net), guess_net)[
+            guess_linked = {
+                **committed_linked,
+                **window_annual({y1: linked, y2: linked}, years, committed_linked),
+            }
+            guess_steps = simulate_msr(seed, sorted(guess_net), guess_net, guess_linked)[
                 -len(window_years) :
             ]
             offset = 0
@@ -1762,6 +1812,7 @@ def main() -> None:
             years,
             bank_real,
             committed_net,
+            committed_linked,
             seed,
             supply_real,
             guess_msr_tnac=guess_msr_tnac,
@@ -1797,6 +1848,7 @@ def main() -> None:
         for msr_step, year in zip(steps[:n_commit], window_years[:n_commit]):
             period = y1 if year in years[y1] else y2
             committed_net[year] = annual[year]
+            committed_linked[year] = out.linked_annual[year]
             rows.append(
                 {
                     "year": year,
@@ -1806,6 +1858,7 @@ def main() -> None:
                     "real_cap_mt": pool_cap_mt(year),
                     "supply_guess_real_mt": supply_real[period],
                     "net_emissions_real_mt": annual[year],
+                    "linked_emissions_real_mt": out.linked_annual[year],
                     "price_eur_per_t": res["price_eur_per_t"][period],
                     "auctioned_real_mt": msr_step.auctioned_mt,
                     "intake_real_mt": msr_step.intake_mt,
@@ -1814,6 +1867,8 @@ def main() -> None:
                     "intake_decision_real_mt": msr_step.state.decision_mt,
                     "tnac_real_mt": msr_step.state.tnac_mt,
                     "msr_stock_real_mt": msr_step.state.msr_stock_mt,
+                    "linked_tnac_real_mt": msr_step.state.linked_tnac_mt,
+                    "uk_msr_stock_real_mt": msr_step.state.uk_msr_stock_mt,
                     "model_bank_real_mt": model_tnac[period]
                     if year == years[period][-1]
                     else None,
@@ -1834,6 +1889,9 @@ def main() -> None:
                 "committed_windows": committed_windows,
                 "bank_real": bank_real,
                 "committed_net_by_year": {str(y): v for y, v in committed_net.items()},
+                "committed_linked_by_year": {
+                    str(y): v for y, v in committed_linked.items()
+                },
                 "rows": rows,
                 "summary": summary,
                 **({"industrial_bank_premium": bank.saved()} if bank else {}),

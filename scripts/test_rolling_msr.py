@@ -32,6 +32,7 @@ def result(bank, supply, net, price):
     bank2 = bank1 + n2 * (supply[Y2] - net[Y2])
     return {
         "net_model_mt": dict(net),
+        "linked_model_mt": {Y1: 0.0, Y2: 0.0},
         "price_eur_per_t": {Y1: price, Y2: price * GROWTH},
         "bank_model_mt": {Y1: bank1, Y2: bank2},
     }
@@ -88,8 +89,11 @@ def run_window(
     monkeypatch.setattr(r, "MAX_ITERATIONS", max_iterations)
     monkeypatch.setattr(r, "GAP_TOL_MT", gap_tol)
     monkeypatch.setattr(r, "BAND_JUMP_AFTER", 3 if jump else 99)
+    # EU only: the pool cap is the EU cap
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", [])
     seed = msr.seed_state_from_published_tnac(r.LAST_HISTORIC_YEAR)
-    steps = r.simulate_msr(seed, sorted(COMMITTED), COMMITTED)
+    no_linked = dict.fromkeys(COMMITTED, 0.0)
+    steps = r.simulate_msr(seed, sorted(COMMITTED), COMMITTED, no_linked)
     start = seed.tnac_mt + sum(
         s.auctioned_mt + s.free_allocated_mt - COMMITTED[s.year] for s in steps
     )
@@ -97,7 +101,17 @@ def run_window(
         p: sum(msr.eu_ets_cap_mt(y) for y in ys) / len(ys) for p, ys in YEARS.items()
     }
     return r.iterate_window(
-        solve, Y1, Y2, YEARS, start, COMMITTED, seed, supply, log=lambda m: None, bank=bank
+        solve,
+        Y1,
+        Y2,
+        YEARS,
+        start,
+        COMMITTED,
+        no_linked,
+        seed,
+        supply,
+        log=lambda m: None,
+        bank=bank,
     )
 
 
@@ -205,8 +219,8 @@ def test_drift_in_the_band_converges_with_the_secant_step(monkeypatch):
     model = flat_price_model(start_tnac=1300, share=0.6)
     out = run_window(model, monkeypatch)
     assert out.converged and out.iterations <= 10
-    # the fixed point (about 1105 Mt, just above the band edge)
-    assert out.msr_tnac[Y1] == pytest.approx(1105, abs=10)
+    # the fixed point (about 1165 Mt, above the band edge; EU cap only)
+    assert out.msr_tnac[Y1] == pytest.approx(1165, abs=10)
 
 
 @pytest.mark.parametrize("start_tnac, share", [(1200, 0.5), (1400, 0.4), (1600, 0.3)])

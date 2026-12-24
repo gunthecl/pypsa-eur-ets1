@@ -474,6 +474,48 @@ def ets_emissions_by_period_mt(n: pypsa.Network) -> dict[int, float]:
     return result
 
 
+def linked_ets_emissions_by_period_mt(
+    n: pypsa.Network, countries, shares: dict
+) -> dict[int, float]:
+    """
+    ETS-covered emissions of the linked countries (`countries`, e.g. CH and GB)
+    of a multi-period network, Mt/yr per period: their own links with the ETS
+    scope, EU-level links with the countries' share of the demand they serve
+    (`shares`: country_shares) instead of the ETS countries' share. Gross: the
+    removal credit, e-fuel zero-rating and fossil CCU charge count as EU.
+    """
+    ets = _ets_definitions()
+    w = n.snapshot_weightings.generators
+    periods = [int(p) for p in n.investment_periods]
+    eu_share = json.loads(os.environ.get("ETS_EU_LEVEL_SHARE", "{}"))
+    result = dict.fromkeys(periods, 0.0)
+    if not countries:
+        return result
+    for carrier, (bus_col, eff_col) in ets.ETS_CO2_PORTS.items():
+        links = n.links[n.links.carrier == carrier]
+        links = links[links[bus_col].map(n.buses.carrier) == "co2"]
+        links = links.loc[links.index.intersection(n.links_t.p0.columns)]
+        if links.empty:
+            continue
+        location = ets.link_countries(n, links)
+        scope = ets.ets_scope(n, links, periods)
+        eff = ets.port_efficiency(links, eff_col)
+        eu_level = location.isna()
+        for period in periods:
+            sns = w.index[w.index.get_level_values("period") == period]
+            weight = location.isin(countries).astype(float)
+            if eu_level.any():
+                own = sum(shares[c][str(period)].get(carrier, 0.0) for c in countries)
+                pool = eu_share.get(str(period), {}).get(carrier, 1.0)
+                weight[eu_level] = own / pool if pool > 0 else 0.0
+            flow = n.links_t.p0.loc[sns, links.index].mul(w.loc[sns], axis=0).sum()
+            nyears = float(w.loc[sns].sum()) / 8760
+            result[period] += (
+                float((flow * eff * scope.loc[period] * weight).sum()) / 1e6 / nyears
+            )
+    return result
+
+
 def atmosphere_emissions_mt(n: pypsa.Network) -> float:
     """
     Net emissions to the atmosphere of all modelled countries (inflow of the

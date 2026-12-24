@@ -173,6 +173,13 @@ class PerfectRun:
                 raise RuntimeError("not solved to optimality (no ETS results in the solved network)")
         shutil.copy2(target, keep_as)
         gross = w.ets_emissions_by_period_mt(n)
+        if rr.linked_shares is None:
+            rr.linked_shares = w.country_shares(
+                rr.shared, horizons, rolling.LINKED_ETS_COUNTRIES
+            )
+        linked = w.linked_ets_emissions_by_period_mt(
+            n, rolling.LINKED_ETS_COUNTRIES, rr.linked_shares
+        )
         credit = n.meta.get("ets_removal_credit_mt", {})
         zero_rated = n.meta.get("ets_efuel_zero_rating_mt", {})
         charged = n.meta.get("ets_fossil_ccu_charge_mt", {})
@@ -185,6 +192,8 @@ class PerfectRun:
                 for p in horizons
             },
             "gross_model_mt": {p: gross[p] for p in horizons},
+            # the linked systems' (CH, GB) part of the ETS emissions
+            "linked_model_mt": {p: linked[p] for p in horizons},
             "price_eur_per_t": {
                 p: n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(p))
                 for p in horizons
@@ -199,30 +208,33 @@ class PerfectRun:
 
 
 def msr_response(
-    net_real: dict[int, float], horizons: list[int], method: str
+    net_real: dict[int, float],
+    linked_real: dict[int, float],
+    horizons: list[int],
+    method: str,
 ) -> tuple[dict, dict, list, dict]:
     """
-    Step the MSR through the periods' years (2026-2062); return TNAC at the
-    end of each period, mean annual supply per period, the yearly steps and
-    the TNAC at the end of each period without the floor at zero (real units).
+    Step the MSR through the periods' years (2026-2062) with the pool's net
+    emissions and the linked systems' part of them (`linked_real`); return TNAC
+    at the end of each period, mean annual supply per period, the yearly steps
+    and the TNAC at the end of each period without the floor at zero (real
+    units).
     """
     state = rolling.seed_state()  # with the UK bank when GB is linked
     # annual emissions interpolated within each period (period means kept)
-    annual = msr.interpolate_period_emissions(
-        net_real, {p: period_years(p) for p in horizons}, method=method
-    )
+    years = {p: period_years(p) for p in horizons}
+    annual = msr.interpolate_period_emissions(net_real, years, method=method)
+    linked = msr.interpolate_period_emissions(linked_real, years, method=method)
     tnac, supply, steps, unfloored = {}, {}, [], {}
     running = state.tnac_mt
+    all_years = [y for p in horizons for y in years[p]]
+    yearly = rolling.simulate_msr(state, all_years, annual, linked)
+    offset = 0
     for p in horizons:
-        period_steps = []
-        for year in period_years(p):
-            result = msr.step(
-                prev_state=state,
-                cap_mt=rolling.pool_cap_mt(year),
-                emissions_mt=annual[year],
-            )
-            period_steps.append(result)
-            state = result.state
+        period_steps = yearly[offset : offset + len(years[p])]
+        offset += len(years[p])
+        for result in period_steps:
+            year = result.year
             # the same flows without the floor (a deficit stays visible)
             running += result.auctioned_mt + result.free_allocated_mt - annual[year]
         tnac[p] = period_steps[-1].state.tnac_mt
@@ -366,7 +378,7 @@ def run(args) -> None:
         )
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, msr_supply, _, msr_raw = msr_response(
-            net_real, horizons, args.interpolation
+            net_real, res["linked_model_mt"], horizons, args.interpolation
         )
         cum, model_tnac, gap = bank_real, {}, {}
         for p in horizons:
@@ -441,7 +453,9 @@ def run(args) -> None:
             tight, supply_real, bank_real, networks / "final.nc", bank.env(horizons) if bank else None
         )
         net_real = {p: res["net_model_mt"][p] for p in horizons}
-        msr_tnac, _, steps, _ = msr_response(net_real, horizons, args.interpolation)
+        msr_tnac, _, steps, _ = msr_response(
+            net_real, res["linked_model_mt"], horizons, args.interpolation
+        )
         state["final"] = {
             "price_eur_per_t": {str(p): v for p, v in res["price_eur_per_t"].items()},
             "net_real": {str(p): v for p, v in net_real.items()},
@@ -456,6 +470,8 @@ def run(args) -> None:
                     "decision": s.state.decision_mt,
                     "tnac": s.state.tnac_mt,
                     "msr_stock": s.state.msr_stock_mt,
+                    "linked_tnac": s.state.linked_tnac_mt,
+                    "uk_msr_stock": s.state.uk_msr_stock_mt,
                 }
                 for s in steps
             ],

@@ -366,3 +366,74 @@ def test_rules_refuse_mistakes(monkeypatch, rules):
     monkeypatch.setenv("ETS_RULES", json.dumps(rules))
     with pytest.raises(ValueError):
         msr.eu_ets_cap_mt(2040)
+
+
+def test_eu_msr_decides_without_the_linked_part():
+    # pool TNAC end-2025 with the UK bank: the 2026 decision stays the
+    # published EU one (TNAC - 833 = 190.5), not 1090.9 - 833
+    seed = msr.seed_state_from_published_tnac(2025)
+    pool = msr.MsrState(
+        year=2025,
+        tnac_mt=seed.tnac_mt + 67.4,
+        msr_stock_mt=seed.msr_stock_mt,
+        prelim_auction_mt=0.0,
+        decision_mt=seed.decision_mt,
+        linked_tnac_mt=67.4,
+    )
+    res = msr.step(pool, cap_mt=1100.0, emissions_mt=1000.0, linked_cap_mt=80.0)
+    assert res.state.decision_mt == pytest.approx(msr.PUBLISHED_INTAKE_DECISION_MT[2026])
+    # the linked part moves with the linked supply and emissions only
+    res = msr.step(
+        pool, cap_mt=1100.0, emissions_mt=1000.0, linked_cap_mt=80.0, linked_emissions_mt=90.0
+    )
+    assert res.state.linked_tnac_mt == pytest.approx(67.4 - 10.0)
+
+
+def test_uk_msr_endowment():
+    assert msr.uk_msr_endowment_mt(2027) == 0.0
+    assert msr.uk_msr_endowment_mt(2028) == pytest.approx(29.5)
+    assert msr.uk_msr_endowment_mt(2030) == pytest.approx(32.0)
+    assert msr.uk_msr_endowment_mt(2032) == pytest.approx(34.5)
+    # by 2034 at least 6.7 % of the EU reserve of 2029
+    assert msr.uk_msr_endowment_mt(2034, 400.0) == pytest.approx(34.5)
+    assert msr.uk_msr_endowment_mt(2033, 700.0) == pytest.approx((34.5 + 46.9) / 2)
+    assert msr.uk_msr_endowment_mt(2040, 700.0) == pytest.approx(46.9)
+
+
+def run_uk(years, tnac=1000.0, msr_stock=400.0, cap=1000.0, emissions=1000.0):
+    state = msr.MsrState(year=years[0] - 1, tnac_mt=tnac, msr_stock_mt=msr_stock, prelim_auction_mt=0.0)
+    out = []
+    for _ in years:
+        res = msr.step(state, cap_mt=cap, emissions_mt=emissions, linked_cap_mt=60.0, uk_msr=True)
+        state = res.state
+        out.append(res)
+    return out
+
+
+def test_uk_msr_starts_in_2028_and_withholds_its_increases():
+    res = run_uk(range(2027, 2034))
+    stock = {r.year: r.state.uk_msr_stock_mt for r in res}
+    assert stock[2027] == 0.0
+    # no EU releases, intake mirrored from 2031 on
+    assert stock[2028] == pytest.approx(29.5)
+    assert all(r.uk_intake_mt == 0.0 for r in res if r.year < 2031)
+    for r in res:
+        assert r.uk_endowment_mt == pytest.approx(1.25 if 2029 <= r.year <= 2032 else 0.0)
+        if r.year >= 2031:
+            assert r.uk_intake_mt == pytest.approx(0.067 * r.intake_mt)
+        withheld = r.uk_intake_mt + r.uk_endowment_mt - r.uk_outtake_mt
+        assert r.auctioned_mt == pytest.approx(
+            r.state.prelim_auction_mt - r.intake_mt + r.outtake_mt - withheld
+        )
+    assert stock[2032] == pytest.approx(
+        34.5 + sum(r.uk_intake_mt for r in res if r.year <= 2032)
+    )
+
+
+def test_uk_msr_mirrors_releases_and_keeps_the_eu_reserve_of_2029():
+    # TNAC below 400 Mt: the EU reserve releases, the UK 6.7 % of it
+    res = run_uk(range(2028, 2032), tnac=200.0, msr_stock=700.0, cap=500.0, emissions=500.0)
+    for r in res:
+        assert r.uk_outtake_mt == pytest.approx(0.067 * r.outtake_mt)
+    eu_2029 = next(r.state.msr_stock_mt for r in res if r.year == 2029)
+    assert res[-1].state.eu_msr_reference_mt == pytest.approx(eu_2029)
