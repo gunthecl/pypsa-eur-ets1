@@ -117,7 +117,7 @@ SEED_TRANSPORT_MT = 62.0 + 87.0 * 0.7
 # GB's fuel supply is in GB's cap, added with --uk-linked)
 SEED_FUEL_SUPPLY_MT = 102.77 + 1.62 + 10.94
 SEED_MARGIN = 0.01
-# power and decentral heat pump additions of the seed (2026-27) at most this
+# power and decentral heating additions of the seed (2026-27) at most this
 # share of the existing capacity per country and technology
 SEED_BUILD_CAP = 0.25
 
@@ -968,9 +968,9 @@ class RollingRun:
             + ("_uk" if self.non_ets_policy else "")
             + ("_avm" if self.ets_transport else "")
             + ef
-            # _ns: seed cap in real units (no scope scale); _hpc: decentral
-            # heat pumps under the seed build cap
-            + "_ns_hpc"
+            # _ns: seed cap in real units (no scope scale); _dhc: decentral
+            # heating under the seed build cap
+            + "_ns_dhc"
         )
         self.shared = REPO_ROOT / "resources" / self.base
         self.results = REPO_ROOT / "results" / self.run
