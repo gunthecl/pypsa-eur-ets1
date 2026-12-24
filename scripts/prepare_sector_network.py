@@ -6060,14 +6060,15 @@ def add_steel_industry(
         )
 
 
+H2_PER_HVC = 21 * 33.3 / 1e3  # MWh by-product H2 / t HVC (21 kg)
 # naphtha per t HVC of a steam cracker, feedstock and furnace fuel (the furnace
 # burns methane from the cracked gas): DECHEMA (2017), Low carbon energy and
 # feedstock for the European chemical industry, section 4.5: feedstock 42.5 GJ/t
 # HVC (4.5.3) + specific energy consumption 16.5 GJ/t HVC (4.5.1),
 # https://dechema.de/dechema_media/Downloads/Positionspapiere/Technology_study_Low_carbon_energy_and_feedstock_for_the_European_chemical_industry.pdf
-NAPHTHA_PER_HVC = (42.5 + 16.5) / 3.6  # MWh naphtha / t HVC
+# plus the energy of the by-product H2, which DECHEMA does not include
+NAPHTHA_PER_HVC = (42.5 + 16.5) / 3.6 + H2_PER_HVC  # MWh naphtha / t HVC
 # further flows per t HVC (new and existing crackers)
-H2_PER_HVC = 21 * 33.3 / 1e3  # MWh H2 / t HVC (21 kg by-product H2)
 FURNACE_CO2_PER_HVC = 0.819  # t CO2 / t HVC
 ELEC_PER_HVC = 0.135  # MWh electricity / t HVC
 
