@@ -144,6 +144,10 @@ class ExistingCapacitiesConfig(ConfigModel):
         False,
         description="Scale the wind and solar availability profiles per country to the observed full-load hours: Eurostat gross electricity production (solar PV, wind) / average IRENA capacity of the year, averaged over the last renewable_flh_calibration_years years with data, divided by the model's capacity-weighted full-load hours (one factor per country for wind, as Eurostat does not split onshore and offshore; factors bounded to 0.5-2.0, availability clipped at 1). Applied when building each horizon to the generators added in it (scripts/calibrate_renewables.py).",
     )
+    offshore_potential_gw: dict[str, float] = Field(
+        default_factory=dict,
+        description="Offshore wind potential per country in GW, existing plants included: p_nom_max of all offwind carriers of the country scaled to this total (e.g. DE: 70, the 2045 target of the German Offshore Wind Act on the areas of the BSH site development plan).",
+    )
     renewable_flh_calibration_years: int = Field(
         4,
         description="Number of most recent years with data averaged for the observed full-load hours (renewable_flh_calibration).",

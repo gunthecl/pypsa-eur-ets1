@@ -65,6 +65,11 @@ existing_capacities:
   # the 2025 additions) and no endogenous wind and solar builds in the base year
   renewable_flh_calibration: true
   renewable_flh_calibration_years: 4
+  # German offshore wind potential at the 70 GW target for 2045 (WindSeeG,
+  # areas of the BSH site development plan 2023) instead of about 31 GW from
+  # PyPSA-Eur's 2 MW/km2 on the eligible sea area
+  offshore_potential_gw:
+    DE: 70
   renewable_baseyear_additions_share: 0.5
   baseyear_renewables_fixed: true
   # nuclear availability of the latest observed year (Eurostat / IRENA) instead

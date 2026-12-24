@@ -33,6 +33,7 @@ from scripts.build_grid_path import scale_lines_to_existing
 from scripts.calibrate_renewables import (
     calibrate_nuclear_availability,
     calibrate_renewable_profiles,
+    set_offshore_potential,
 )
 from scripts.ets_workflow import fix_horizon_at_solution
 from scripts.prepare_network import (
@@ -103,6 +104,8 @@ if __name__ == "__main__":
     costs = load_costs(snakemake.input.tech_costs)
 
     add_electricity_components(n, inputs, params, costs)
+    if params.existing_capacities.get("offshore_potential_gw"):
+        set_offshore_potential(n, params.existing_capacities["offshore_potential_gw"])
 
     if sector_mode:
         add_sector_components(n, inputs, params, costs, nyears, current_horizon)

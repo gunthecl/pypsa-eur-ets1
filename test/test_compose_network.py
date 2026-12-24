@@ -8,6 +8,7 @@ import pandas as pd
 import pypsa
 
 from scripts.add_brownfield import adjust_renewable_capacity_limits
+from scripts.calibrate_renewables import set_offshore_potential
 from scripts.prepare_perfect_foresight import (
     concatenate_network_with_previous,
     extend_snapshot_multiindex,
@@ -882,3 +883,22 @@ def test_concatenate_static_to_time_varying():
     # Check that gen2 was added with static marginal_cost
     assert "gen2" in n_result.generators.index
     assert n_result.generators.loc["gen2", "marginal_cost"] == 0.0
+
+
+def test_set_offshore_potential():
+    """The offshore potential of a country is scaled to the target, others unchanged."""
+    n = pypsa.Network()
+    n.add("Bus", ["DE0", "NL0"], country=["DE", "NL"])
+    n.add(
+        "Generator",
+        ["DE0 offwind-ac", "DE0 offwind-dc", "NL0 offwind-dc", "DE0 onwind"],
+        bus=["DE0", "DE0", "NL0", "DE0"],
+        carrier=["offwind-ac", "offwind-dc", "offwind-dc", "onwind"],
+        p_nom_max=[10e3, 20e3, 5e3, 100e3],
+    )
+    set_offshore_potential(n, {"DE": 60})
+    p = n.generators.p_nom_max
+    assert p["DE0 offwind-ac"] == 20e3
+    assert p["DE0 offwind-dc"] == 40e3
+    assert p["NL0 offwind-dc"] == 5e3
+    assert p["DE0 onwind"] == 100e3

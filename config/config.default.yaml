@@ -679,6 +679,7 @@ existing_capacities:
   biomass_power_full_load_hours: 6000
   biomass_power_efficiency: 0.38
   renewable_flh_calibration: false
+  offshore_potential_gw: {}
   renewable_flh_calibration_years: 4
   renewable_baseyear_additions_share: 1.0
   nuclear_availability_calibration: false

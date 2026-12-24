@@ -191,6 +191,26 @@ def calibrate_renewable_profiles(
     return factors
 
 
+def set_offshore_potential(n: pypsa.Network, targets_gw: dict[str, float]) -> None:
+    """
+    Scale the offshore wind potential (p_nom_max of all offwind carriers) of
+    each country in ``targets_gw`` to that total, existing plants included
+    (call before the existing capacities are subtracted from the potential).
+    """
+    offwind = n.generators.index[n.generators.carrier.str.startswith("offwind")]
+    country = n.generators.loc[offwind, "bus"].map(n.buses.country)
+    for ctry, gw in targets_gw.items():
+        sel = offwind[country == ctry]
+        total = n.generators.loc[sel, "p_nom_max"].sum()
+        if total <= 0:
+            logger.warning(f"No offshore wind potential in {ctry}, limit {gw} GW ignored")
+            continue
+        n.generators.loc[sel, "p_nom_max"] *= gw * 1e3 / total
+        logger.info(
+            f"Offshore wind potential {ctry}: {total / 1e3:.1f} GW scaled to {gw} GW"
+        )
+
+
 def calibrate_nuclear_availability(
     n: pypsa.Network,
     balances_path: str,
