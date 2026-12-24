@@ -96,8 +96,8 @@ DEFAULT_CONFIG = REPO_ROOT / "config" / "config.ets_eur28.yaml"
 CREDIT_MAX_REAL_MT = {2045: 50.0, 2060: 100.0}
 CREDIT_TAG = "_cr50to100"
 # --uk-linked: addition to the credit cap for GB in the pool (own assumption,
-# about the UK 2030 cap relative to the EU 2030 cap)
-UK_CREDIT_SHARE = 0.06
+# user decision 2026-12-24): the UK reserve's share of the EU reserve flows
+UK_CREDIT_SHARE = msr.UK_MSR_SHARE
 # with --ets-review: annual cap (real Mt/yr, anchors {year: Mt/yr}, linear in
 # between, 0 before the first, flat after the last) in place of the 250 Mt of
 # COM(2026) 616 Art. 9c(1) auctioned in 2031-2040 for removals: 2 Mt in 2031
