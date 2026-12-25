@@ -1707,16 +1707,16 @@ def h2_input_by_bus(n: pypsa.Network, plants: pd.Index) -> pd.Series:
     return df.groupby("bus").h2.sum()
 
 
-def add_existing_smr(
-    n: pypsa.Network, costs: pd.DataFrame, baseyear: int, min_part_load: float
-) -> None:
+def add_existing_smr(n: pypsa.Network, costs: pd.DataFrame, baseyear: int) -> None:
     """
     Existing steam methane reformers for the existing ammonia plants (the
     existing methanol plants are gas to methanol with their own reformer): per
     H2 bus, hydrogen capacity = hydrogen input of the fixed Haber-Bosch plants
-    there (integrated plants), a copy of the extendable SMR with minimum part
-    load ``min_part_load`` (that of the plants), built baseyear - lifetime / 2 and retiring with the last plant it
-    supplies at its bus (at the latest after its own lifetime).
+    there (integrated plants), a copy of the extendable SMR without minimum part
+    load (the plants' own minimum load already sets their hydrogen demand; one
+    of its own can force hydrogen nobody uses where crackers also supply H2),
+    built baseyear - lifetime / 2 and retiring with the last plant it supplies
+    at its bus (at the latest after its own lifetime).
     """
     fixed = n.links.index[n.links.carrier.isin(SMR_FED_CARRIERS) & ~n.links.p_nom_extendable]
     h2 = h2_input_by_bus(n, fixed)
@@ -1742,7 +1742,6 @@ def add_existing_smr(
         **{k: static[k].values for k in static.columns},
         p_nom=h2.values / efficiency,
         p_nom_extendable=False,
-        p_min_pu=min_part_load,
         build_year=build_year,
         lifetime=lifetime,
     )
@@ -1757,9 +1756,8 @@ def limit_existing_smr(n: pypsa.Network, plants: pd.Index, label) -> None:
     """
     Keep the existing SMR of a H2 bus (add_existing_smr, named by
     EXISTING_SMR_TAG) at most at the hydrogen input of the fixed ammonia
-    plants it was built for (``plants``: those active), so that its minimum
-    output fits when those plants are scaled down. SMR built by the model is
-    not touched.
+    plants it was built for (``plants``: those active), when those plants are
+    scaled down. SMR built by the model is not touched.
     """
     smr = n.links.loc[plants]
     smr = smr[(smr.carrier == "SMR") & smr.index.str.contains(EXISTING_SMR_TAG, regex=False)]
@@ -2286,4 +2284,4 @@ def main(
             n, fixed, n.get_switchable_as_dense("Load", "p_set").min(), baseyear
         )
         if params.existing_capacities.get("existing_smr") and options["SMR"]:
-            add_existing_smr(n, costs, baseyear, options["min_part_load_hb"])
+            add_existing_smr(n, costs, baseyear)

@@ -170,7 +170,7 @@ class ExistingCapacitiesConfig(ConfigModel):
     )
     existing_smr: bool = Field(
         False,
-        description="Existing steam methane reformers for the existing ammonia (Haber-Bosch) plants (the existing methanol plants are gas based, carrier 'gas to methanol'): per H2 bus, hydrogen capacity = their hydrogen input, minimum part load as the ammonia plants (sector.min_part_load_hb), built base year - lifetime / 2, retiring with the last plant they supply; scaled down with those plants in later horizons.",
+        description="Existing steam methane reformers for the existing ammonia (Haber-Bosch) plants (the existing methanol plants are gas based, carrier 'gas to methanol'): per H2 bus, hydrogen capacity = their hydrogen input, no minimum part load, built base year - lifetime / 2, retiring with the last plant they supply; scaled down with those plants in later horizons.",
     )
     existing_biogas: bool = Field(
         False,
