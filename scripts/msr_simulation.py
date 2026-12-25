@@ -45,7 +45,8 @@ ETS_RULES (environment, JSON) replaces single rules of either rule set from a
 given year on, see rule() below.
 
 Data:
-  - MSR stock at the end of 2025: 400 Mt.
+  - MSR stock at the end of 2025: 400 Mt, the holdings on 1 January 2026 after
+    that day's invalidation (C/2026/2957).
   - The EU ETS cap is a fixed, exogenous trajectory set by the Linear Reduction
     Factor (LRF): -84 Mt/yr through 2027, -86 Mt/yr from 2028, plus a one-off
     -27 Mt rebasing in 2026, anchored at the published 2024 cap (1,386.051745 Mt,
@@ -136,7 +137,10 @@ PUBLISHED_INTAKE_DECISION_MT = {
     2026: 190.494202,
 }
 
-DEFAULT_INITIAL_MSR_STOCK_MT = 400.0  # real figure, end of 2025
+# MSR holdings on 1 January 2026, after that day's invalidation (Commission
+# Communication C/2026/2957, OJ C 1.6.2026, point 3: "On 1 January 2026, there
+# were 400 000 000 allowances in the MSR.")
+DEFAULT_INITIAL_MSR_STOCK_MT = 400.0
 
 # --- UK market stability reserve (draft EU-UK ETS linking agreement of
 # 26 Nov 2026, Art. 11 and Annex 1 B): the EU MSR keeps counting EU allowances
