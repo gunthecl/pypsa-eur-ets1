@@ -156,6 +156,14 @@ OUTSIDE_ETS_CAP_REAL_MT = {
 # stationary cap.
 UK_MARITIME_CAP_ADDITION_MT = {2026: 1.00, 2027: 2.19, 2028: 2.12, 2029: 2.05, 2030: 1.96}
 CH_AVIATION_CAP_2026_MT = 1.06
+# Linked GB with --ets-transport: the UK-EU linking agreement (draft legal text
+# of 26 Nov 2026, UK Parliament deposited paper DEP2026-0718, Art. 8) caps the
+# UK allowances for the activities within the scope of Directive 2003/87/EC
+# (international maritime included) at 62.2 / 59.5 / 57.6 M in 2028-2030; the
+# UK has not set its own figures yet, so the ceilings are taken. From 2031 (Art. 8(3):
+# at most 7.1 % of the EU cap): UK_MSR_SHARE (6.7 %) of the EU cap with
+# aviation.
+UK_LINKED_CAP_CEILING_MT = {2028: 62.2, 2029: 59.5, 2030: 57.6}
 
 
 def outside_ets_cap_mt(country: str, year: int, transport: bool = False) -> float:
@@ -164,12 +172,15 @@ def outside_ets_cap_mt(country: str, year: int, transport: bool = False) -> floa
     (installations and aviation), Swiss ETS (installations); with `transport`
     the UK maritime and Swiss aviation additions. After 2030: GB on its own
     (OUTSIDE_ETS_COUNTRIES) on a line to 0 in UK_NET_ZERO_YEAR, a linked system
-    on the EU cap's relative path. Linked GB (--uk-linked): the UK-EU linking
-    agreement (agreed 20 Nov 2026, aimed at 1 Jan 2028) bounds the UK cap from
-    above (2028-2030: 62.2 / 59.5 / 57.6 M with international maritime; from
-    2031 7.1 % of the EU cap for the jointly covered activities); the
-    legislated UK caps are below it.
+    on the EU cap's relative path. Linked GB (--uk-linked) with `transport`:
+    the agreement ceilings in 2028-2030 (UK_LINKED_CAP_CEILING_MT), from 2031
+    UK_MSR_SHARE of the EU cap with aviation.
     """
+    if country == "GB" and country in LINKED_ETS_COUNTRIES and transport:
+        if year in UK_LINKED_CAP_CEILING_MT:
+            return UK_LINKED_CAP_CEILING_MT[year]
+        if year > max(UK_LINKED_CAP_CEILING_MT):
+            return msr.UK_MSR_SHARE * (msr.eu_ets_cap_mt(year) + msr.eu_aviation_cap_mt(year))
     caps = OUTSIDE_ETS_CAP_REAL_MT[country]
     last = max(caps)
 
@@ -1661,7 +1672,7 @@ def apply_policy_options(rr: RollingRun, args) -> None:
         rr.env["ETS_TRANSPORT_COVERAGE"] = json.dumps(w.transport_coverage(rr.horizons))
         # UK and Swiss ETS aviation and maritime (used with --non-ets-policy)
         rr.env["OUTSIDE_ETS_TRANSPORT_COVERAGE"] = json.dumps(
-            w.outside_transport_coverage(rr.horizons)
+            w.outside_transport_coverage(rr.horizons, rr.uk_linked)
         )
         # the driver's own emission accounting (ets_workflow) reads them too
         for key in ["ETS_TRANSPORT_COVERAGE", "OUTSIDE_ETS_TRANSPORT_COVERAGE"]:

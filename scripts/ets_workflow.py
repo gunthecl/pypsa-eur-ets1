@@ -78,12 +78,20 @@ MARITIME_PHASE_IN = {2024: 0.4, 2025: 0.7}
 #     offshore ships from 2027, not quantified): no emissions figure is
 #     published; the cap adjustment for 2027 (2.19 M allowances, first full
 #     year) stands in for the covered emissions, half of it in 2026
+#   GB maritime with GB linked, from 2028: plus 50 % of the voyages between a
+#     UK and a non-UK port (UK-EU linking agreement, draft legal text of
+#     26 Nov 2026, UK Parliament deposited paper DEP2026-0718: Art. 3 scope,
+#     Directive Art. 3ga applied to the UK, no phase-in), 50 % of the 2024
+#     UK international shipping CO2 of 4.956 Mt (bunkers sold at UK ports;
+#     DESNZ, Annual statement of emissions for 2024, Table 2)
 #   CH aviation (domestic + CH->EEA/UK flights): no verified figure found; the
 #     2026 Swiss aviation cap (1.06 Mt, ICAP) stands in for it
 OUTSIDE_TRANSPORT_COVERED_MT = {
     "GB": {"aviation emissions": 8.59, "shipping emissions": 2.19},
     "CH": {"aviation emissions": 1.06},
 }
+UK_LINKED_MARITIME_FROM_YEAR = 2028
+UK_INTERNATIONAL_SHIPPING_MT = 4.956
 OUTSIDE_TRANSPORT_MODEL_MT = {
     "GB": {"aviation emissions": 38.9, "shipping emissions": 9.6},
     "CH": {"aviation emissions": 5.1},
@@ -103,17 +111,33 @@ def _with_shipping_fuels(shares: dict[str, float]) -> dict[str, float]:
     return shares
 
 
-def outside_transport_coverage(years) -> dict[str, dict[str, dict[str, float]]]:
-    """OUTSIDE_ETS_TRANSPORT_COVERAGE for `years` (current law)."""
+def _outside_covered_mt(country: str, carrier: str, year: int, uk_linked: bool) -> float:
+    covered = OUTSIDE_TRANSPORT_COVERED_MT[country][carrier]
+    if (
+        uk_linked
+        and (country, carrier) == ("GB", "shipping emissions")
+        and year >= UK_LINKED_MARITIME_FROM_YEAR
+    ):
+        covered += 0.5 * UK_INTERNATIONAL_SHIPPING_MT
+    return covered
+
+
+def outside_transport_coverage(
+    years, uk_linked: bool = False
+) -> dict[str, dict[str, dict[str, float]]]:
+    """
+    OUTSIDE_ETS_TRANSPORT_COVERAGE for `years` (current law); `uk_linked`:
+    GB maritime with the international voyages of the linking agreement.
+    """
     return {
         country: {
             str(y): _with_shipping_fuels({
-                carrier: covered
+                carrier: _outside_covered_mt(country, carrier, y, uk_linked)
                 / OUTSIDE_TRANSPORT_MODEL_MT[country][carrier]
                 * OUTSIDE_TRANSPORT_START.get((country, carrier), {}).get(
                     y, 0.0 if y < 2026 and (country, carrier) in OUTSIDE_TRANSPORT_START else 1.0
                 )
-                for carrier, covered in carriers.items()
+                for carrier in carriers
             })
             for y in years
         }

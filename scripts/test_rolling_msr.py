@@ -17,6 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import ets_workflow as w  # noqa: E402
 import msr_simulation as msr  # noqa: E402
 import run_rolling_msr as r  # noqa: E402
 
@@ -207,6 +208,31 @@ def test_uk_bank_in_the_seed_only_when_gb_is_linked(monkeypatch):
     assert seed.decision_mt == msr.PUBLISHED_INTAKE_DECISION_MT[r.LAST_HISTORIC_YEAR]
     monkeypatch.setattr(msr, "REVIEW_2026", True)
     assert r.seed_state() == seed  # same bank under the review rules
+
+
+def test_linked_uk_cap_takes_the_agreement_ceiling_then_the_msr_share(monkeypatch):
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH", "GB"])
+    assert r.outside_ets_cap_mt("GB", 2027, True) == pytest.approx(70.3 + 2.19)
+    assert r.outside_ets_cap_mt("GB", 2028, True) == 62.2
+    assert r.outside_ets_cap_mt("GB", 2030, True) == 57.6
+    eu = msr.eu_ets_cap_mt(2031) + msr.eu_aviation_cap_mt(2031)
+    assert r.outside_ets_cap_mt("GB", 2031, True) == pytest.approx(msr.UK_MSR_SHARE * eu)
+    assert r.outside_ets_cap_mt("GB", 2031, False) != r.outside_ets_cap_mt("GB", 2031, True)
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH"])
+    assert r.outside_ets_cap_mt("GB", 2028, True) == pytest.approx(53.5 + 2.12)
+
+
+def test_linked_uk_maritime_covers_half_the_international_voyages_from_2028():
+    gb = {
+        linked: w.outside_transport_coverage([2027, 2028], linked)["GB"]
+        for linked in (False, True)
+    }
+    assert gb[True]["2027"] == gb[False]["2027"] == gb[False]["2028"]
+    added = gb[True]["2028"]["shipping emissions"] - gb[False]["2028"]["shipping emissions"]
+    model = w.OUTSIDE_TRANSPORT_MODEL_MT["GB"]["shipping emissions"]
+    assert added == pytest.approx(0.5 * w.UK_INTERNATIONAL_SHIPPING_MT / model)
+    assert gb[True]["2028"]["aviation emissions"] == gb[False]["2028"]["aviation emissions"]
+    assert gb[True]["2028"]["shipping LNG emissions"] == gb[True]["2028"]["shipping emissions"]
 
 
 def test_linear_model_converges_with_model_and_msr_consistent(monkeypatch):
