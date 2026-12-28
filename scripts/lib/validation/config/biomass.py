@@ -91,6 +91,10 @@ class BiomassConfig(BaseModel):
         },
         description="Share of unsustainable biomass use retained using primary production of Eurostat data as reference.",
     )
+    unsustainable_biogas_latest_use: bool = Field(
+        False,
+        description="Unsustainable biogas from each country's latest Eurostat biogas production up to the planning horizon, instead of the common reference year of the other unsustainable biomass (2019 with GB, 2021 otherwise); share_unsustainable_use_retained applies as for the others.",
+    )
     share_sustainable_potential_available: dict[int, float] = Field(
         default_factory=lambda: {
             2020: 0,

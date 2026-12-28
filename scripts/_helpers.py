@@ -261,7 +261,7 @@ def get_run_path(
         - If random string other than "base", this folder is used instead of the `rdir` keyword.
         - If boolean, directly specifies if the resource is shared.
     exclude_from_shared: list
-        List of filenames to exclude from shared resources. Only relevant if shared_resources is "base".
+        List of filenames to exclude from shared resources. Only relevant if shared_resources is "base" or a folder name.
 
     Returns
     -------
@@ -304,7 +304,10 @@ def get_run_path(
             is_shared = True
         rdir = "" if is_shared else rdir
     elif isinstance(shared_resources, str):
-        rdir = shared_resources + "/"
+        # ETS/MSR drivers: files in exclude_from_shared (e.g. the composed
+        # networks) stay in the run's own folder
+        if not any(fn.startswith(ex) for ex in exclude_from_shared):
+            rdir = shared_resources + "/"
     elif isinstance(shared_resources, bool):
         rdir = "" if shared_resources else rdir
     else:
@@ -764,6 +767,14 @@ def sanitize_custom_columns(n: pypsa.Network) -> None:
         # Replace NA values with default value False
         n.links.loc[n.links.reversed.isna(), "reversed"] = False
         n.links.reversed = n.links.reversed.astype(bool)
+    # boolean columns of the transmission projects (e.g. under_construction):
+    # mixed with NA after the perfect-foresight concatenation, which netCDF
+    # cannot store
+    for df in (n.links, n.lines):
+        for col in df.select_dtypes(include="object").columns:
+            values = df[col].dropna()
+            if not values.empty and values.map(type).eq(bool).all():
+                df[col] = df[col].fillna(False).astype(bool)
 
 
 def rename_techs(label: str) -> str:
@@ -968,6 +979,63 @@ def load_costs(cost_file: str) -> pd.DataFrame:
     """
 
     return pd.read_csv(cost_file, index_col=0)
+
+
+def convert_lines_to_transport_links(n: pypsa.Network) -> None:
+    """
+    Replace AC lines by a transport model of lossy, unidirectional link pairs.
+
+    Each line becomes a forward link and a ``-reversed`` link, both with losses
+    of 3% per 1000 km and the line's loading limit (``s_max_pu``), expansion
+    bounds and capital cost (on the forward link only). The two capacities are
+    kept equal by ``add_lossy_bidirectional_link_constraints`` in
+    solve_network. A single bidirectional link with efficiency < 1 would turn
+    losses into gains on reverse flows, letting loop flows create energy.
+    """
+    lines = n.lines
+    if lines.empty:
+        return
+
+    attrs = dict(
+        carrier="DC",
+        p_nom_extendable=lines.s_nom_extendable.values,
+        p_nom=lines.s_nom.values,
+        p_nom_min=lines[["s_nom", "s_nom_min"]].max(axis=1).values,
+        p_nom_max=lines.s_nom_max.values,
+        p_max_pu=lines.s_max_pu.values,
+        p_min_pu=0,
+        efficiency=(1 - 0.03 * lines.length / 1e3).values,
+        marginal_cost=0,
+    )
+    n.add(
+        "Link",
+        lines.index,
+        bus0=lines.bus0.values,
+        bus1=lines.bus1.values,
+        length=lines.length.values,
+        capital_cost=lines.capital_cost.values,
+        **attrs,
+    )
+    reversed_i = lines.index + "-reversed"
+    n.add(
+        "Link",
+        reversed_i,
+        bus0=lines.bus1.values,
+        bus1=lines.bus0.values,
+        length=0,
+        capital_cost=0,
+        **attrs,
+    )
+
+    if "reversed" not in n.links:
+        n.links["reversed"] = False
+    n.links["reversed"] = n.links["reversed"].fillna(False).astype(bool)
+    n.links.loc[reversed_i, "reversed"] = True
+    if "length_original" in n.links:
+        n.links.loc[lines.index, "length_original"] = lines.length.values
+        n.links.loc[reversed_i, "length_original"] = lines.length.values
+
+    n.remove("Line", lines.index)
 
 
 def _simplify_polys(

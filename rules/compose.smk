@@ -116,6 +116,21 @@ def get_compose_inputs(w):
                 and horizon == horizons[0]
                 else []
             ),
+            industry_heat_fuel_mix=(
+                resources("industry_heat_fuel_mix.csv")
+                if sector["industry_heat"]["enable"]
+                and cfg["existing_capacities"]["industry_heat"]
+                and foresight != "overnight"
+                and horizon == horizons[0]
+                else []
+            ),
+            existing_crackers=(
+                resources("existing_crackers.csv")
+                if sector["endo_industry"]["endo_hvc"]
+                and foresight != "overnight"
+                and horizon == horizons[0]
+                else []
+            ),
             district_heat_share=resources("district_heat_share_{horizon}.csv"),
             heating_efficiencies=resources("heating_efficiencies.csv"),
             existing_heating_distribution=resources(
@@ -227,6 +242,55 @@ def get_compose_inputs(w):
         else:
             raise ValueError(f"Invalid foresight type: {foresight}")
 
+    # ETS rolling window: committed state of the previous window as the
+    # brownfield of the window's first horizon (scripts/_ets_industry_config.py)
+    window_brownfield = cfg["ets_window"]["brownfield_network"]
+    if window_brownfield and horizon == horizons[0]:
+        inputs["window_brownfield"] = window_brownfield
+    fixed_first_horizon = cfg["ets_window"]["fixed_first_horizon"]
+    if fixed_first_horizon and horizon == horizons[0]:
+        inputs["fixed_first_horizon"] = fixed_first_horizon
+    grid_path_file = cfg["ets_window"]["grid_path_file"]
+    if grid_path_file:
+        inputs["grid_path_file"] = grid_path_file
+
+    # existing gas matched to a base-year statistic, nuclear policy fleet,
+    # district heating statistics (scripts/add_existing_baseyear.py)
+    for key in ["gas_calibration", "nuclear_fleet", "district_heat_statistics"]:
+        if cfg["existing_capacities"].get(key):
+            inputs[key] = cfg["existing_capacities"][key]
+    # existing biogas plants and solid-biomass power from the Eurostat balances
+    if (
+        sector_enabled
+        and (
+            cfg["existing_capacities"].get("existing_biogas")
+            or cfg["existing_capacities"].get("existing_biomass_power")
+        )
+    ) or any(
+        cfg["existing_capacities"].get(key)
+        for key in ["renewable_flh_calibration", "nuclear_availability_calibration"]
+    ):
+        inputs["eurostat_balances"] = resources("eurostat_energy_balances.csv")
+
+    # district heating statistics (prepare_sector_network.py, demand and waste)
+    if sector_enabled and cfg["sector"]["district_heating"].get("statistics"):
+        inputs["district_heating_statistics"] = cfg["sector"]["district_heating"][
+            "statistics"
+        ]
+
+    # process emissions not covered by the sector ratios (prepare_sector_network.py)
+    if sector_enabled and cfg["industry"].get("additional_process_emissions"):
+        inputs["additional_process_emissions"] = cfg["industry"][
+            "additional_process_emissions"
+        ]
+        inputs["industrial_production_per_country"] = resources(
+            "industrial_production_per_country.csv"
+        )
+
+    # monthly fuel prices (prepare_sector_network.py)
+    if sector_enabled and cfg["sector"].get("monthly_fuel_prices"):
+        inputs["monthly_fuel_prices"] = cfg["sector"]["monthly_fuel_prices"]
+
     # imported by compose_network.py; listed so code changes trigger reruns
     inputs["code_dependencies"] = [
         "scripts/add_electricity.py",
@@ -235,6 +299,8 @@ def get_compose_inputs(w):
         "scripts/prepare_network.py",
         "scripts/prepare_perfect_foresight.py",
         "scripts/prepare_sector_network.py",
+        "scripts/build_grid_path.py",
+        "scripts/ets_workflow.py",
         "scripts/_helpers.py",
     ]
 
@@ -261,6 +327,7 @@ rule compose_network:
         sector=config_provider("sector"),
         clustering=config_provider("clustering"),
         existing_capacities=config_provider("existing_capacities"),
+        perfect_foresight=config_provider("perfect_foresight"),
         renewable=config_provider("renewable"),
         conventional=config_provider("conventional"),
         costs=config_provider("costs"),

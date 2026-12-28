@@ -1,0 +1,17 @@
+# Fuel supply in the ETS scope (2026-11-27, user decision: cover all
+# emissions): refining (ETS1 activity 21) and oil and gas production
+# (activity 20, Norwegian offshore installations; GB's "fuel supply" in the UK
+# ETS) as emissions of the fossil oil and gas supply (prepare_sector_network.
+# add_carrier_buses; links "oil refining" and "gas upstream", ETS-covered),
+# calibrated to 2024 verified emissions on the 2025 fossil supply of the seed
+# (oil 5,471 TWh, gas 3,062 TWh; the factor applies to the link input, which
+# also carries the energy of the emitted carbon: f = E / (D + E / CO2 intensity)):
+#   oil: refining 102.77 (EU, modelled countries) + 1.62 (NO) + 0.905 x 11.0
+#        (GB fuel supply, split as EU+NO refining : upstream = 104.4 : 10.9)
+#        + 7.68 (upstream, oil's energy share) = 122.0 Mt -> 0.02052 t/MWh
+#   gas: upstream 10.94 (NO) + 0.095 x 11.0 (GB), gas's energy share 4.30 Mt
+#        -> 0.00140 t/MWh
+# Run and seed suffix _fs (run_rolling_msr.RollingRun detects both > 0).
+industry:
+  oil_refining_emissions: 0.02052
+  gas_upstream_emissions: 0.00140

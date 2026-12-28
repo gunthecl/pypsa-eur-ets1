@@ -93,7 +93,11 @@ jrc_names = {"GR": "EL", "GB": "UK"}
 
 
 def industrial_energy_demand_per_country(
-    country: str, year: int, jrc_dir: str, endogenous_ammonia: bool | str
+    country: str,
+    year: int,
+    jrc_dir: str,
+    endogenous_ammonia: bool | str,
+    biogas_as_gas: bool = False,
 ) -> pd.DataFrame:
     jrc_country = jrc_names.get(country, country)
 
@@ -109,6 +113,15 @@ def industrial_energy_demand_per_country(
 
     def get_subsector_data(sheet: str) -> pd.Series:
         df = df_dict[sheet][year].groupby(fuels).sum()
+
+        # biogas burned in industry is a gas fuel: as methane demand it is met
+        # by the gas grid, which the (upgraded) biogas supply feeds; as
+        # "Renewables and biofuels" it would become solid biomass demand on
+        # top of that biogas supply
+        if biogas_as_gas:
+            biogas = df_dict[sheet][year].get("Biogases", 0.0)
+            df["biomass"] -= biogas
+            df["gas"] += biogas
 
         df["hydrogen"] = 0.0
 
@@ -221,12 +234,14 @@ def industrial_energy_demand(
     endogenous_ammonia: bool,
     nprocesses: int,
     disable_progress: bool,
+    biogas_as_gas: bool = False,
 ) -> pd.DataFrame:
     func = partial(
         industrial_energy_demand_per_country,
         year=year,
         jrc_dir=jrc_dir,
         endogenous_ammonia=endogenous_ammonia,
+        biogas_as_gas=biogas_as_gas,
     )
     tqdm_kwargs = {
         "ascii": False,
@@ -321,6 +336,7 @@ if __name__ == "__main__":
         endogenous_ammonia,
         snakemake.threads,
         snakemake.params.disable_progressbar,
+        biogas_as_gas=params.get("biogas_as_gas", False),
     )
 
     demand = separate_basic_chemicals(demand, reference, params, endogenous_ammonia)

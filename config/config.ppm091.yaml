@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay on config/config.ets_eur28.yaml: power plant list of powerplantmatching
+# v0.9.1 (instead of v0.8.1). Existing wind and solar come from IRENASTAT in the
+# installed powerplantmatching package (>= 0.9.1: IRENA 2026 H1 release, data
+# up to 2025; installations 2021-2025 become p_nom_min of the 2025 generators).
+# Own run name, so resources/new_version/ and its runs stay unchanged.
+
+run:
+  name: ppm091
+
+data:
+  powerplants:
+    source: archive
+    version: 0.9.1

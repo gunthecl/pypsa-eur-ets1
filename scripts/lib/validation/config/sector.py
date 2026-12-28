@@ -38,6 +38,14 @@ class _DistrictHeatingConfig(ConfigModel):
         0.15,
         description="Share increase in district heat demand in urban central due to heat losses.",
     )
+    statistics: str | None = Field(
+        None,
+        description="CSV of district heating statistics (Eurostat, scripts/retrieve_eurostat_district_heat.py). If set, today's district heat share of each country is calibrated to its delivered district heat to households and services (latest year) before the progress towards the potential; countries without data keep their share.",
+    )
+    existing_waste: bool = Field(
+        False,
+        description="Add the waste incineration of district heating (CHP and heat-only) from the waste heat of `statistics`, constant over the horizons.",
+    )
     supply_temperature_approximation: dict[str, Any] = Field(
         default_factory=lambda: {
             "max_forward_temperature_baseyear": {
@@ -416,7 +424,7 @@ class _ImportsConfig(BaseModel):
         float("inf"), description="Maximum allowed renewable energy imports (TWh)."
     )
     limit_sense: str = Field("<=", description="Sense of the limit.")
-    price: dict[str, float] = Field(
+    price: dict[str, float | dict[int, float] | None] = Field(
         default_factory=lambda: {
             "H2": 74,
             "NH3": 97,
@@ -424,7 +432,21 @@ class _ImportsConfig(BaseModel):
             "gas": 122,
             "oil": 125,
         },
-        description="Price for importing renewable energy of carrier.",
+        description="Price for importing renewable energy of carrier: a number "
+        "or {year: price} (linear in between, constant outside); null leaves the "
+        "carrier out.",
+    )
+    from_year: int = Field(0, description="First year with imports.")
+    h2_at_lng_terminals: bool = Field(
+        False,
+        description="Hydrogen imports also with the capacity of the LNG terminals, "
+        "not only of the gas pipelines from outside the model.",
+    )
+    h2_routes: str | None = Field(
+        None,
+        description="CSV of hydrogen import routes (country, route, year, capacity "
+        "in GWh/day, cost in currency/MWh), e.g. data/imports/tyndp2026_h2_imports.csv; "
+        "replaces the gas entry points and h2_at_lng_terminals.",
     )
 
 
@@ -572,6 +594,10 @@ class SectorConfig(BaseModel):
     aviation: bool = Field(True, description="Add aviation sector.")
     agriculture: bool = Field(True, description="Add agriculture sector.")
     fossil_fuels: bool = Field(True, description="Allow imports of fossil fuels.")
+    monthly_fuel_prices: str | None = Field(
+        None,
+        description="CSV of monthly fuel prices (columns carrier, year, month, eur_per_mwh), e.g. data/costs/fuel_prices_monthly.csv. If set, the fuel supply generators of each listed carrier get the price of the snapshot's month in the matching investment year; other years keep the annual price.",
+    )
 
     district_heating: _DistrictHeatingConfig = Field(
         default_factory=_DistrictHeatingConfig,
@@ -905,6 +931,10 @@ class SectorConfig(BaseModel):
     perennials: _PerennialsConfig = Field(
         default_factory=_PerennialsConfig,
         description="Perennial grass on cropland freed by the phase-out of unsustainable bioliquids as carbon dioxide removal option.",
+    )
+    transport_emission_buses: bool = Field(
+        False,
+        description="Route the CO2 of aviation and shipping oil through an emissions bus per location with a vent link ('aviation emissions', 'shipping emissions'), so the EU ETS can count its coverage share (ETS_TRANSPORT_COVERAGE), and zero-rate biogenic oil there ('bio kerosene for aviation', 'bio shipping oil', mass balance).",
     )
     co2_vent: bool = Field(
         False,

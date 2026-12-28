@@ -1158,6 +1158,7 @@ rule build_industry_sector_ratios_endogenous:
         industry_sector_ratios_endogenous=resources(
             "industry_sector_ratios_endogenous.csv"
         ),
+        industry_heat_fuel_mix=resources("industry_heat_fuel_mix.csv"),
     log:
         logs("build_industry_sector_ratios_endogenous.log"),
     benchmark:
@@ -1167,6 +1168,7 @@ rule build_industry_sector_ratios_endogenous:
         mem_mb=1000,
     params:
         exclude_sectors=config_provider("sector", "industry_heat", "exclude_sectors"),
+        endogenous_sectors=config_provider("sector", "endogenous_sectors"),
     script:
         scripts("build_industry_sector_ratios_endogenous.py")
 
@@ -1202,6 +1204,7 @@ rule build_industrial_production_per_country:
     """Builds historical industrial production per country from JRC IDEES and Eurostat data."""
     input:
         ch_industrial_production="data/ch_industrial_production_per_subsector.csv",
+        gb_industrial_energy="data/gb_industry_final_energy_dukes.csv",
         ammonia_production=resources("ammonia_production.csv"),
         eurostat=resources("eurostat_energy_balances.csv"),
         jrc=rules.retrieve_jrc_idees.output["directory"],
@@ -1341,6 +1344,7 @@ rule build_industrial_energy_demand_per_node:
         mem_mb=1000,
     params:
         endogenous_sectors=config_provider("sector", "endogenous_sectors"),
+        endo_hvc=config_provider("sector", "endo_industry", "endo_hvc"),
     script:
         scripts("build_industrial_energy_demand_per_node.py")
 
@@ -1410,6 +1414,7 @@ rule build_industrial_energy_demand_per_country_today:
                 "MWh_H2_per_tCl",
                 "MWh_elec_per_tMeOH",
                 "MWh_CH4_per_tMeOH",
+                "biogas_as_gas",
             ],
         ),
         ammonia=config_provider("sector", "ammonia", default=False),
@@ -1724,6 +1729,25 @@ def input_heat_source_power(w):
             w
         ).keys()
     }
+
+
+rule build_existing_crackers:
+    """Builds the existing naphtha steam crackers (ethylene production) per model region."""
+    input:
+        regions_onshore=resources("onshore_regions.geojson"),
+        # Neuwirth et al. (2024), Supplementary Data 2, https://doi.org/10.1016/j.enconman.2024.119117
+        chemicals_ecm="data/1-s2.0-S0196890424010586-mmc2.xlsx",
+    output:
+        existing_crackers=resources("existing_crackers.csv"),
+    log:
+        logs("build_existing_crackers.log"),
+    threads: 1
+    resources:
+        mem_mb=1000,
+    params:
+        countries=config_provider("countries"),
+    script:
+        scripts("build_existing_crackers.py")
 
 
 rule build_industry_plants:

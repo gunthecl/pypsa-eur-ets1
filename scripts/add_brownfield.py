@@ -31,7 +31,12 @@ from scripts._helpers import (
     get_snapshots,
 )
 from scripts.add_electricity import flatten
-from scripts.add_existing_baseyear import add_build_year_to_new_assets
+from scripts.add_existing_baseyear import (
+    INDUSTRY_PRODUCT_LOADS,
+    add_build_year_to_new_assets,
+    limit_fixed_industry_to_min_load,
+)
+from scripts.definitions.industry_heat import INDUSTRY_HEAT_CARRIERS
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +70,12 @@ def add_brownfield(
     logger.info(f"Preparing brownfield for the year {year}")
 
     # electric transmission grid set optimised capacities of previous as minimum
-    n.lines.s_nom_min = n_p.lines.s_nom_opt
+    if n_p.lines.empty and not n.lines.empty:
+        # previous horizon was solved as a transport model (lines as links,
+        # electricity.transmission_model: transport)
+        n.lines.s_nom_min = n_p.links.p_nom_opt.reindex(n.lines.index)
+    else:
+        n.lines.s_nom_min = n_p.lines.s_nom_opt
     # Clamp s_nom_max to be at least s_nom_min to prevent solver infeasibility
     # from floating-point differences between s_nom_opt and s_nom_max
     n.lines.s_nom_max = n.lines.s_nom_max.clip(lower=n.lines.s_nom_min)
@@ -129,8 +139,12 @@ def add_brownfield(
         # existing industry heat supply may idle, otherwise its minimum part
         # load is infeasible with falling demand or emission limits
         if c.name == "Link":
-            industry_heat = c.static.carrier.str.fullmatch("heat.+ industry .+")
+            industry_heat = c.static.carrier.str.fullmatch(INDUSTRY_HEAT_CARRIERS)
             c.static.loc[industry_heat, "p_min_pu"] = 0.0
+            # also the series of the solved window (allow_industry_retirement)
+            c.dynamic["p_min_pu"] = c.dynamic["p_min_pu"].drop(
+                columns=c.static.index[industry_heat], errors="ignore"
+            )
 
         n.add(c.name, c.static.index, **c.static)
 
@@ -399,6 +413,20 @@ def update_dynamic_ptes_capacity(
     ].values
 
 
+def reduce_capacities(n: pypsa.Network, year: int) -> None:
+    """
+    Fixed crackers carried over from earlier horizons: scaled down only where
+    their minimum part load would exceed this horizon's demand
+    (limit_fixed_industry_to_min_load, per product bus).
+    """
+    plants = n.links.index[
+        n.links.carrier.isin(INDUSTRY_PRODUCT_LOADS) & ~n.links.p_nom_extendable
+    ]
+    limit_fixed_industry_to_min_load(
+        n, plants, n.get_switchable_as_dense("Load", "p_set").min(), year
+    )
+
+
 def adjust_renewable_capacity_limits(
     n: pypsa.Network, horizon: str, renewable_carriers: list[str]
 ) -> None:
@@ -453,6 +481,52 @@ def adjust_renewable_capacity_limits(
     n.links.loc[limited, "p_nom_max"] = n.links.loc[limited, "p_nom_max"].clip(lower=0)
 
 
+def adjust_window_capacity_limits(
+    n: pypsa.Network,
+    horizon: int,
+    renewable_carriers: list[str],
+) -> None:
+    """
+    Reduce the capacity limits of a later rolling-window period by the committed fleet.
+
+    The first period of a window gets this from adjust_renewable_capacity_limits.
+    The land-use constraint counts extendable generators only, so without this a
+    later period could fill the node's potential again on top of the committed
+    fleet still active in that period.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        Merged multi-period network of the window, up to and including horizon
+    horizon : int
+        The later planning horizon whose limits are reduced
+    renewable_carriers : list[str]
+        Renewable carriers of the composed network
+
+    Notes
+    -----
+    Modifies the p_nom_max of the generators built in horizon in-place and clips
+    it to non-negative values.
+    """
+    gens = n.generators
+    for carrier in renewable_carriers:
+        fleet = gens[
+            (gens.carrier == carrier)
+            & ~gens.p_nom_extendable
+            & (gens.build_year + gens.lifetime > horizon)
+        ]
+        committed = fleet.p_nom.groupby(fleet.bus).sum()
+        new = gens.index[
+            (gens.carrier == carrier)
+            & gens.p_nom_extendable
+            & (gens.build_year == horizon)
+        ]
+        reduction = gens.loc[new, "bus"].map(committed).fillna(0.0)
+        gens.loc[new, "p_nom_max"] = (gens.loc[new, "p_nom_max"] - reduction).clip(
+            lower=0
+        )
+
+
 def main(
     n: pypsa.Network,
     n_previous: pypsa.Network,
@@ -489,5 +563,7 @@ def main(
         n, get(params.electricity["transmission_limit"], current_horizon)
     )
     disable_grid_expansion_if_limit_hit(n)
+
+    reduce_capacities(n, current_horizon)
 
     adjust_renewable_capacity_limits(n, str(current_horizon), renewable_carriers)

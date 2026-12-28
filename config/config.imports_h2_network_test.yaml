@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Overlay after config/config.imports_test.yaml: also hydrogen trade between countries
+# (new hydrogen pipelines).
+run:
+  name: ppm091_bf25_ih5gc5hpal_imph2n
+
+sector:
+  H2_network: true

@@ -17,11 +17,20 @@ import numpy as np
 import pandas as pd
 
 from scripts._helpers import configure_logging, set_scenario_config
+from scripts.build_industrial_energy_demand_per_node import ENDOGENOUS_SUBSECTORS
 
 logger = logging.getLogger(__name__)
 
 FUELS = ["solid", "liquid", "gas", "heat", "biomass", "waste", "other"]
 REPLACED = ["coal", "coke", "biomass", "methane", "hydrogen", "naphtha"]
+# fuels of today's heat plants (existing_capacities.industry_heat); bought-in
+# heat, waste and other fuels are spread over them in proportion
+EXISTING_HEAT_FUELS = {
+    "gas": "gas",
+    "biomass": "solid biomass",
+    "solid": "coal",
+    "liquid": "oil",
+}
 
 
 def build_industry_sector_ratios_endogenous(
@@ -77,6 +86,35 @@ def build_industry_sector_ratios_endogenous(
     return endogenous
 
 
+def existing_heat_fuel_mix(
+    demand: pd.DataFrame, shares: pd.DataFrame, excluded: list[str]
+) -> pd.DataFrame:
+    """
+    Today's fuel mix of the process heat per country and temperature band
+    above 100 °C: the fuels of the subsectors in `shares` (without `excluded`,
+    the endogenous sectors), weighted by their band shares as in
+    build_industry_sector_ratios_endogenous.
+
+    Returns
+    -------
+    pd.DataFrame
+        Fuel shares with countries as index and (band, fuel) as columns; the
+        fuels of EXISTING_HEAT_FUELS sum to 1 per band.
+    """
+    shares = shares.drop(excluded, errors="ignore")
+    shares = shares.div(shares.sum(axis=1), axis=0).drop(columns="heat<100")
+    fuels = demand.loc[list(EXISTING_HEAT_FUELS)]
+    fuels = fuels.loc[:, fuels.columns.get_level_values(1).isin(shares.index)]
+    fuels.loc["liquid", fuels.columns.get_level_values(1) == "HVC"] = 0.0
+    mix = {}
+    for band in shares.columns:
+        weight = shares[band].reindex(fuels.columns, level=1)
+        heat = fuels.mul(weight, axis=1).T.groupby(level=0).sum()
+        heat = heat.div(heat.sum(axis=1), axis=0).fillna(0.0)
+        mix[band] = heat.rename(columns=EXISTING_HEAT_FUELS)
+    return pd.concat(mix, axis=1)
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from scripts._helpers import mock_snakemake
@@ -98,3 +136,11 @@ if __name__ == "__main__":
 
     endogenous = build_industry_sector_ratios_endogenous(demand, production, shares)
     endogenous.to_csv(snakemake.output.industry_sector_ratios_endogenous)
+
+    excluded = [
+        subsector
+        for sector in snakemake.params.endogenous_sectors
+        for subsector in ENDOGENOUS_SUBSECTORS[sector]
+    ]
+    mix = existing_heat_fuel_mix(demand, shares, excluded)
+    mix.to_csv(snakemake.output.industry_heat_fuel_mix)

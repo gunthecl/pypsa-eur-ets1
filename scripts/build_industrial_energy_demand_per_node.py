@@ -12,6 +12,7 @@ import logging
 import pandas as pd
 
 from scripts._helpers import configure_logging, set_scenario_config
+from scripts.prepare_sector_network import ELEC_PER_HVC
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,22 @@ if __name__ == "__main__":
     for sector in snakemake.params.endogenous_sectors:
         subsectors = ENDOGENOUS_SUBSECTORS[sector]
         sector_ratios.loc[:, pd.IndexSlice[:, subsectors]] = 0.0
+
+    # endogenous naphtha steam crackers (sector.endo_industry.endo_hvc): the
+    # "HVC" subsector loses the cracker flows (naphtha, its process emissions,
+    # the cracker electricity); its other energy is that of the other basic
+    # chemicals and stays exogenous. Its "process emission" is a negative
+    # remainder (IDEES minus the petrochemical and ammonia emissions) that the
+    # crackers' own furnace CO2 replaces; left alone it would make the process
+    # emissions of a node negative where steel and cement are endogenous
+    if snakemake.params.endo_hvc:
+        hvc = pd.IndexSlice[:, "HVC"]
+        sector_ratios.loc[
+            ["naphtha", "process emission", "process emission from feedstock"], hvc
+        ] = 0.0
+        sector_ratios.loc["elec", hvc] = (
+            sector_ratios.loc["elec", hvc] - ELEC_PER_HVC
+        ).clip(lower=0.0)
 
     # material demand per node and industry (Mton/a)
     fn = snakemake.input.industrial_production_per_node

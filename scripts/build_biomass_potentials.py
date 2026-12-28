@@ -25,7 +25,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from scripts._helpers import area, configure_logging, set_scenario_config
+from scripts._helpers import area, configure_logging, get, set_scenario_config
 
 logger = logging.getLogger(__name__)
 AVAILABLE_BIOMASS_YEARS = [2010, 2020, 2030, 2040, 2050]
@@ -344,7 +344,21 @@ def add_unsustainable_potentials(
     df_unsustainable = df_unsustainable[bio_carriers]
 
     # Phase out unsustainable biomass potentials linearly from 2020 to 2035 while phasing in sustainable potentials
-    share_unsus = params["share_unsustainable_use_retained"][investment_year]
+    share_unsus = get(params.get("share_unsustainable_use_retained"), investment_year)
+
+    # biogas from each country's latest use (up to the planning horizon)
+    # instead of the common reference year; same retained share
+    if params.get("unsustainable_biogas_latest_use"):
+        biogas = pd.read_csv(input_eurostat).query(
+            "siec == 'R5300' and nrg_bal == 'PPRD' and value > 0 "
+            "and year <= @investment_year"
+        )
+        biogas = biogas[biogas.year == biogas.groupby("country").year.transform("max")]
+        biogas = biogas.set_index("country").value.rename(
+            {v: k for k, v in idees_rename.items()}
+        )
+        df_unsustainable["R5300"] = biogas.reindex(df_unsustainable.index).fillna(0)
+        logger.info("Unsustainable biogas from the latest Eurostat use per country")
 
     df_wo_ch = df.drop(df.filter(regex=r"CH\d*", axis=0).index)
 
@@ -393,7 +407,9 @@ def add_unsustainable_potentials(
             * factor.reindex(df_wo_ch.index.str[:2]).values
         )
 
-    share_sus = params["share_sustainable_potential_available"][investment_year]
+    share_sus = get(
+        params.get("share_sustainable_potential_available"), investment_year
+    )
     df.loc[df_wo_ch.index] *= share_sus
 
     df = (

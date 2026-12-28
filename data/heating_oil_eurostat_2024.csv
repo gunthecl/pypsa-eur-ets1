@@ -1,0 +1,31 @@
+# Oil and petroleum products (excluding the biofuel portion, SIEC O4000XBIO) used for energy
+# by households (FC_OTH_HH_E) and commercial and public services (FC_OTH_CP_E), 2024, TWh/yr
+# (includes LPG). Eurostat, complete energy balances nrg_bal_c (updated 2026-12-17),
+# https://ec.europa.eu/eurostat/databrowser/view/nrg_bal_c/default/table
+country,households_twh,services_twh
+AT,6.47,1.232
+BE,21.128,5.154
+BG,0.14,0.405
+CZ,0.633,0.319
+DE,116.23,18.044
+DK,1.566,0.56
+EE,0.011,0.128
+ES,26.554,13.397
+FI,1.107,2.854
+FR,39.174,11.448
+GR,10.637,1.519
+HR,1.102,0.346
+HU,0.679,0.319
+IE,12.854,2.186
+IT,17.066,5.56
+LT,0.824,0.038
+LU,1.721,0.564
+LV,0.773,0.545
+NL,0.631,2.648
+NO,0.046,3.798
+PL,6.154,4.691
+PT,3.9,1.428
+RO,3.194,0.955
+SE,1.749,1.903
+SI,1.446,0.616
+SK,0.051,0.06

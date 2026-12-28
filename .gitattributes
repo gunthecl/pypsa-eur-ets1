@@ -7,3 +7,5 @@
 # SCM syntax highlighting & preventing 3-way merges
 pixi.lock merge=binary linguist-language=YAML linguist-generated=true
 *.svg -diff
+cluster/*.sbatch text eol=lf
+cluster/*.sh text eol=lf

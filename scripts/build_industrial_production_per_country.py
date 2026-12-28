@@ -131,6 +131,54 @@ ch_mapping = {
     "Andere Industrien": "Other industrial sectors",
 }
 
+# Eurostat has no UK data after 2019 (the balances keep the last reported year):
+# later years scale GB's 2019 values with the growth of the DUKES sectors
+gb_eurostat_last_year = 2019
+
+dukes_sectors = {
+    "Iron and steel": ["Iron and steel"],
+    "Chemical industry": ["Chemicals"],
+    "Non Ferrous Metals": ["Non-ferrous metals"],
+    "Non-metallic mineral products": ["Mineral products"],
+    "Transport equipment": ["Vehicles"],
+    "Machinery equipment": ["Mechanical engineering etc", "Electrical engineering etc"],
+    "Food, beverages and tobacco": ["Food, beverages etc"],
+    "Pulp, paper and printing": ["Paper, printing etc"],
+    "Wood and wood products": ["Other manufacturing etc", "Unclassified"],
+    "Textiles and leather": ["Textiles, leather etc"],
+    "Other industrial sectors": ["Other manufacturing etc", "Unclassified"],
+}
+
+
+def eurostat_industry_energy(eurostat, country, year):
+    """Industrial final energy per sector in ktoe from the Eurostat balances."""
+    return (
+        eurostat.query(
+            "year == @year and country == @country and "
+            "siec == 'TOTAL' and nrg_bal in @eb_sectors.keys()"
+        )
+        .set_index("nrg_bal")
+        .value.rename(eb_sectors)
+        .div(ktoe_to_twh)
+    )
+
+
+def gb_industry_energy(eurostat, year, fn):
+    """GB industrial final energy per sector in ktoe for years after 2019."""
+    dukes = pd.read_csv(fn, index_col=0, comment="#")
+    dukes_year = min(year, int(dukes.columns[-1]))
+    if dukes_year != year:
+        logger.info(f"Using DUKES {dukes_year} for GB industry in {year}.")
+    base = eurostat_industry_energy(eurostat, "GB", gb_eurostat_last_year)
+    growth = pd.Series(
+        {
+            sector: dukes.loc[rows, str(dukes_year)].sum()
+            / dukes.loc[rows, str(gb_eurostat_last_year)].sum()
+            for sector, rows in dukes_sectors.items()
+        }
+    )
+    return base * growth.reindex(base.index)
+
 
 def find_physical_output(df: pd.DataFrame) -> slice:
     start = np.where(df.index.str.contains("Physical output", na=False))[0][0]
@@ -139,24 +187,20 @@ def find_physical_output(df: pd.DataFrame) -> slice:
     return slice(start, end)
 
 
-def get_energy_ratio(country, eurostat, jrc_dir, year, ch_industrial_production):
+def get_energy_ratio(
+    country, eurostat, jrc_dir, year, ch_industrial_production, gb_industrial_energy
+):
     if country == "CH":
         # data ranges between 2014-2023
         e_country = pd.read_csv(ch_industrial_production, index_col=0).dropna()
         e_country = e_country.rename(index=ch_mapping).groupby(level=0).sum()
         e_country = e_country[str(year)]
         e_country *= tj_to_ktoe
+    elif country == "GB" and year > gb_eurostat_last_year:
+        e_country = gb_industry_energy(eurostat, year, gb_industrial_energy)
     else:
         # estimate physical output, energy consumption in the sector and country
-        e_country = (
-            eurostat.query(
-                "year == @year and country == @country and "
-                "siec == 'TOTAL' and nrg_bal in @eb_sectors.keys()"
-            )
-            .set_index("nrg_bal")
-            .value.rename(eb_sectors)
-            .div(ktoe_to_twh)
-        )
+        e_country = eurostat_industry_energy(eurostat, country, year)
 
     root = Path(jrc_dir, "EU27")
     fn = next(
@@ -181,7 +225,7 @@ def get_energy_ratio(country, eurostat, jrc_dir, year, ch_industrial_production)
 
 
 def industry_production_per_country(
-    country, year, eurostat, jrc_dir, ch_industrial_production
+    country, year, eurostat, jrc_dir, ch_industrial_production, gb_industrial_energy
 ):
     def get_sector_data(sector, country):
         jrc_country = jrc_names.get(country, country)
@@ -215,6 +259,7 @@ def industry_production_per_country(
             jrc_dir,
             year,
             ch_industrial_production,
+            gb_industrial_energy,
         )
 
     demand.name = country
@@ -228,6 +273,7 @@ def industry_production(
     eurostat: pd.DataFrame,
     jrc_dir: str,
     ch_industrial_production: str,
+    gb_industrial_energy: str,
     nprocesses: int,
     disable_progress: bool,
 ) -> pd.DataFrame:
@@ -237,6 +283,7 @@ def industry_production(
         eurostat=eurostat,
         jrc_dir=jrc_dir,
         ch_industrial_production=ch_industrial_production,
+        gb_industrial_energy=gb_industrial_energy,
     )
     tqdm_kwargs = {
         "ascii": False,
@@ -323,6 +370,7 @@ if __name__ == "__main__":
         eurostat,
         jrc_dir,
         snakemake.input.ch_industrial_production,
+        snakemake.input.gb_industrial_energy,
         snakemake.threads,
         snakemake.params.disable_progressbar,
     )

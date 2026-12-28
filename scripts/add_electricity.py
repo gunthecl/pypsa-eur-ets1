@@ -1229,10 +1229,13 @@ def main(
     extendable_carriers = params.electricity["extendable_carriers"]
     conventional_carriers = params.electricity["conventional_carriers"]
     if params.sector["enabled"]:
-        # with myopic or perfect foresight, add_existing_baseyear adds nuclear as links
-        sector_carriers = SECTOR_CARRIERS | (
-            {"nuclear"} if foresight != "overnight" else set()
+        # with myopic or perfect foresight, add_existing_baseyear adds nuclear as
+        # links, unless the policy fleet (existing_capacities.nuclear_fleet)
+        # replaces the nuclear generators (add_existing_baseyear.apply_nuclear_fleet)
+        nuclear_links = foresight != "overnight" and not params.existing_capacities.get(
+            "nuclear_fleet"
         )
+        sector_carriers = SECTOR_CARRIERS | ({"nuclear"} if nuclear_links else set())
         conventional_carriers = sorted(set(conventional_carriers) - sector_carriers)
         extendable_carriers = {
             c: sorted(set(carriers) - sector_carriers)

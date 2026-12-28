@@ -19,15 +19,44 @@ lifetimes. Perfect foresight is experimental and not thoroughly tested.
 
 import logging
 
+import numpy as np
 import pandas as pd
 import pypsa
 
-from scripts.add_existing_baseyear import add_build_year_to_new_assets
+from scripts._helpers import convert_lines_to_transport_links
+from scripts.add_existing_baseyear import (
+    INDUSTRY_PRODUCT_LOADS,
+    add_build_year_to_new_assets,
+    limit_fixed_industry_to_min_load,
+)
 
 logger = logging.getLogger(__name__)
 
 
 # helper functions ---------------------------------------------------
+
+
+def set_ended_loads_to_zero(
+    n: pypsa.Network, n_current: pypsa.Network, current_horizon: int
+) -> None:
+    """
+    A load absent from the current horizon has ended (e.g. land transport oil
+    once its share reaches 0); unlike an asset, it must not keep the level of
+    the previous period.
+    """
+    c = n.c["Load"]
+    ended = c.static.index.difference(n_current.c["Load"].static.index)
+    if ended.empty:
+        return
+    p_set = c.dynamic["p_set"]
+    dynamic = ended.intersection(p_set.columns)
+    static = ended.difference(dynamic)
+    p_set.loc[current_horizon, dynamic] = 0.0
+    expanded = pd.DataFrame(index=n.snapshots, columns=static, dtype=float)
+    expanded.loc[:] = c.static.loc[static, "p_set"].to_numpy()
+    expanded.loc[current_horizon] = 0.0
+    c.dynamic["p_set"] = pd.concat([p_set, expanded], axis=1)
+    logger.info(f"{len(ended)} loads ended by horizon {current_horizon}")
 
 
 def concatenate_network_with_previous(
@@ -111,6 +140,8 @@ def concatenate_network_with_previous(
                 expanded.loc[:] = previous_values[to_densify].to_numpy()
                 expanded.loc[current_horizon] = current_values[to_densify].to_numpy()
                 c.dynamic[attr] = pd.concat([c.dynamic[attr], expanded], axis=1)
+
+    set_ended_loads_to_zero(n, n_current, current_horizon)
 
     n.meta = {**n_previous.meta, **n_current.meta}
 
@@ -280,9 +311,25 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     - Sets e_cyclic_per_period=False for non-cyclic stores (CO2, biomass, etc.)
     - Sets e_initial_per_period=True for biomass, biogas, and co2 stored stores
 
+    Modifies n.storage_units attributes in-place:
+    - Sets cyclic_state_of_charge_per_period=True and cyclic_state_of_charge=False
+      for cyclic storage units (hydro reservoirs, PHS)
+
     This ensures proper storage behavior across investment periods in
     perfect foresight optimization.
     """
+    # Storage units (hydro reservoirs, PHS) cycle per investment period, like
+    # stores. Cycling over the whole horizon would shift water between periods
+    # and chain the state of charge through all periods (2060 back to the first).
+    su = n.storage_units
+    cyclic_i = su.index[su.cyclic_state_of_charge]
+    if not cyclic_i.empty:
+        su.loc[cyclic_i, "cyclic_state_of_charge_per_period"] = True
+        su.loc[cyclic_i, "cyclic_state_of_charge"] = False
+        logger.info(
+            f"Set {len(cyclic_i)} storage units to cycle per period instead of over entire horizon"
+        )
+
     if n.stores.empty:
         logger.debug("No stores in network, skipping store adjustments")
         return
@@ -301,10 +348,14 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     # - CO2: accumulates or depletes over planning horizon
     # - solid biomass/biogas: limited annual resource availability
     # - EV battery: daily charging patterns, not cyclic over long periods
+    # - non-sequestered HVC: an annual stock emptied within its period; one
+    #   store per period (make_budgets_period_specific), listed explicitly
+    #   so the behaviour does not rely on the PyPSA default
     non_cyclic_carriers = [
         "co2",
         "co2 stored",
         "co2 sequestered",
+        "non-sequestered HVC",
         "solid biomass",
         "biogas",
         "EV battery",
@@ -397,6 +448,158 @@ def add_H2_boilers(n: pypsa.Network) -> None:
     n.add("Link", df.index, **df)
 
 
+def extend_expired_assets_to_first_period(n: pypsa.Network, years: list[int]) -> None:
+    """
+    Make existing assets active in the first period, as in the myopic pathway.
+
+    add_existing_baseyear dates some existing fleets (e.g. steel plants) by
+    their start year, so a few have build_year + lifetime before the
+    base year, and some steel plants a build_year after it. The myopic pathway
+    runs all of them in its first horizon - a single-period solve ignores build
+    years - then add_brownfield drops the expired ones. In a multi-period
+    network they would instead be inactive in the first period (and the
+    expired ones in every period). Expired assets are kept for the first
+    period only; future-dated ones are moved to the first period, keeping
+    their end of life.
+    """
+    for c, nom in [
+        ("Generator", "p_nom"),
+        ("Link", "p_nom"),
+        ("Store", "e_nom"),
+        ("StorageUnit", "p_nom"),
+    ]:
+        df = n.static(c)
+        future = df.index[
+            (df.build_year > years[0]) & (df[nom] > 0) & ~df[f"{nom}_extendable"]
+        ]
+        if not future.empty:
+            end = df.loc[future, "build_year"] + df.loc[future, "lifetime"]
+            df.loc[future, "build_year"] = years[0]
+            df.loc[future, "lifetime"] = end - years[0]
+            logger.info(
+                f"Moving {len(future)} future-dated existing {c}s to {years[0]}: "
+                f"{sorted(df.loc[future, 'carrier'].unique())}"
+            )
+
+        # build year 0 means "no build year": add_build_year_to_new_assets dates
+        # these to the period afterwards (e.g. BEV chargers, lifetime 1), so they
+        # are not expired
+        expired = df.index[
+            (df.build_year > 0)
+            & (df.build_year + df.lifetime <= years[0])
+            & (df[nom] > 0)
+            & ~df[f"{nom}_extendable"]
+        ]
+        if expired.empty:
+            continue
+        df.loc[expired, "lifetime"] = years[0] + 1 - df.loc[expired, "build_year"]
+        logger.info(
+            f"Keeping {len(expired)} expired existing {c}s active in {years[0]} only: "
+            f"{sorted(df.loc[expired, 'carrier'].unique())}"
+        )
+
+
+def reduce_capacities_perfect(n: pypsa.Network) -> None:
+    """
+    Perfect-foresight equivalent of add_brownfield.reduce_capacities().
+
+    The concatenated network holds one fixed capacity per plant for every
+    period it operates in, so the minimum-part-load check
+    (add_existing_baseyear.limit_fixed_industry_to_min_load) runs for each
+    investment period on the fixed plants active in it and that period's
+    lowest demand; a plant scaled down for one period keeps the smaller
+    capacity in all periods.
+    """
+    p_set_all = n.get_switchable_as_dense("Load", "p_set")
+    fixed = ~n.links.p_nom_extendable & n.links.carrier.isin(INDUSTRY_PRODUCT_LOADS)
+    for period in n.investment_periods:
+        active = fixed & (
+            (n.links.build_year <= period)
+            & (n.links.build_year + n.links.lifetime > period)
+        )
+        limit_fixed_industry_to_min_load(
+            n,
+            n.links.index[active],
+            p_set_all.loc[period].min(),
+            f"[perfect foresight] {period}",
+        )
+
+
+def add_grid_vintages(n: pypsa.Network, is_first_horizon: bool) -> None:
+    """
+    One transmission vintage per investment period (transport model).
+
+    The lines become transport links (as solve_network does for
+    ``electricity: transmission_model: transport``) and all DC links get a
+    finite lifetime, so add_build_year_to_new_assets names them
+    ``<name>-<period>``: the first period's vintage holds the existing grid,
+    later periods' vintages start at zero and add that period's expansion.
+    Without vintages a link shared by all periods has one capacity, which
+    must already exist in the first period. The vintages of a corridor are
+    capped together by solve_network.add_dc_vintage_expansion_limit, and the
+    grid path (GridPath) counts all vintages active in a period.
+    """
+    if not n.lines.empty:
+        convert_lines_to_transport_links(n)
+    dc = n.links.index[n.links.carrier == "DC"]
+    n.links.loc[dc, "lifetime"] = 100.0
+    n.links.loc[dc, "build_year"] = 0
+    if not is_first_horizon:
+        n.links.loc[dc, ["p_nom", "p_nom_min"]] = 0.0
+
+
+def make_budgets_period_specific(
+    n: pypsa.Network, current_horizon: int, horizons: list[int]
+) -> None:
+    """
+    Turn annual budgets into assets of their own period.
+
+    Non-extendable assets without lifetime and build year whose e_sum_max or
+    e_sum_min is a budget (e.g. the yearly biomass potentials) would otherwise
+    persist through all periods under one name, and concatenation would keep a
+    single horizon-wide budget sized for one year. They are renamed with the
+    horizon as suffix and live for this period only, so every period gets its
+    own budget, as in the myopic pathway.
+
+    The same holds for annual stocks: non-cyclic, non-extendable stores that
+    start full (e_initial, e.g. the non-sequestered HVC that must be emptied
+    within the year). Under one name the stock would only exist at the start
+    of the first period, with that period's size. As assets of their own
+    period, each starts from its own e_initial at its first active snapshot.
+    """
+    i = horizons.index(current_horizon)
+    length = (
+        horizons[i + 1] - current_horizon
+        if i + 1 < len(horizons)
+        else (current_horizon - horizons[i - 1] if i > 0 else 1)
+    )
+    for c in ("Generator", "Link", "Store"):
+        df = n.static(c)
+        if df.empty:
+            continue
+        ext = "e_nom_extendable" if c == "Store" else "p_nom_extendable"
+        budget = pd.Series(False, index=df.index)
+        if "e_sum_max" in df:
+            budget |= np.isfinite(df.e_sum_max.astype(float))
+        if "e_sum_min" in df:
+            e_sum_min = df.e_sum_min.astype(float)
+            budget |= np.isfinite(e_sum_min) & (e_sum_min != 0)
+        if c == "Store":
+            budget |= (df.e_initial != 0) & ~df.e_cyclic
+        budget &= (df.lifetime == np.inf) & (df.build_year == 0) & ~df[ext]
+        names = df.index[budget]
+        if names.empty:
+            continue
+        df.loc[names, "build_year"] = current_horizon
+        df.loc[names, "lifetime"] = length
+        # renamed as in add_build_year_to_new_assets (static and time-dependent)
+        rename = {name: f"{name}-{current_horizon}" for name in names}
+        n.static(c).rename(index=rename, inplace=True)
+        for attr in n.dynamic(c):
+            n.dynamic(c)[attr] = n.dynamic(c)[attr].rename(columns=rename)
+        logger.info(f"{c} budgets made specific to {current_horizon}: {names.tolist()}")
+
+
 def main(
     n: pypsa.Network,
     n_previous: pypsa.Network | None,
@@ -409,9 +612,21 @@ def main(
     )
     is_first_horizon = current_horizon == params.horizons[0]
 
+    if is_first_horizon:
+        # existing fleets run in the first period, as in the myopic pathway
+        extend_expired_assets_to_first_period(n, list(params.horizons))
+
+    if params.electricity.get("transmission_model", "ac") == "transport":
+        add_grid_vintages(n, is_first_horizon)
+
     add_build_year_to_new_assets(n, current_horizon)
 
-    add_H2_boilers(n)
+    make_budgets_period_specific(n, current_horizon, list(params.horizons))
+
+    # retrofit option of the existing gas boilers, tied to the gas boiler fleet
+    # by solve_network.add_retrofit_gas_boiler_constraint (same switch)
+    if params.perfect_foresight["retrofit_gas_boilers"]:
+        add_H2_boilers(n)
 
     adjust_stores_for_perfect_foresight(n)
 
@@ -430,6 +645,9 @@ def main(
 
         social_discountrate = params.costs["social_discountrate"]
         apply_investment_period_weightings(n, social_discountrate)
+
+        if current_horizon == params.horizons[-1]:
+            reduce_capacities_perfect(n)
         logger.info(
             f"Investment period weightings applied for {len(n.investment_periods)} periods"
         )

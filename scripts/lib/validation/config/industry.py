@@ -216,6 +216,18 @@ class IndustryConfig(ConfigModel):
         False,
         description="Locate industrial sites without valid locations based on city and countries.",
     )
+    additional_process_emissions: str | None = Field(
+        None,
+        description="CSV (columns country, category, year, mt) of process CO2 emissions that the industry sector ratios do not cover (lime; carbide, titanium dioxide, soda ash; ferroalloys; from the national inventories, scripts/retrieve_eurostat_process_emissions.py). Each category gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector.",
+    )
+    additional_process_emissions_year: int = Field(
+        2024,
+        description="Inventory year of additional_process_emissions used for the base year.",
+    )
+    biogas_as_gas: bool = Field(
+        False,
+        description="Biogas burned in industry (JRC-IDEES 'Biogases') counts as gas (methane demand) instead of 'Renewables and biofuels' (solid biomass demand), so the biogas supply that reaches it through the gas grid is not counted twice.",
+    )
     reference_year: int = Field(
         2023,
         description="The year used as the baseline for industrial energy demand and production. Data extracted from `JRC-IDEES 2015 <https://data.jrc.ec.europa.eu/dataset/jrc-10110-10001>`_.",
@@ -227,4 +239,8 @@ class IndustryConfig(ConfigModel):
     temporal_electricity_industry_load: bool = Field(
         True,
         description="Use hourly load profiles per industry branch for the industrial electricity demand instead of a flat profile. The profiles from [FfE](https://opendata.ffe.de/dataset/normalized-industrial-electrical-load-profiles-germany/) are for Germany and are applied to all countries.",
+    )
+    gas_upstream_emissions: float = Field(
+        0.0,
+        description="Emissions of fossil gas supply before use (combustion at oil and gas production installations, e.g. Norwegian offshore platforms), tCO2 per MWh of fossil gas supplied: the gas supply then passes a 'gas upstream' link from a 'gas primary' bus, as oil passes 'oil refining'. 0 switches it off.",
     )

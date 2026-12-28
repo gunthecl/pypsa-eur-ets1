@@ -181,6 +181,7 @@ electricity:
     enable: false
     by_country: false
   transmission_limit: vopt
+  transmission_model: ac
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#atlite_cf
 atlite:
@@ -579,6 +580,7 @@ biomass:
     2040: 0
     2045: 0
     2050: 0
+  unsustainable_biogas_latest_use: false
   share_sustainable_potential_available:
     2020: 0
     2025: 0
@@ -699,6 +701,29 @@ existing_capacities:
     countries:
     - IT
     year: 2025
+  gas_calibration:
+  plant_efficiencies: false
+  existing_chp: false
+  district_heat_statistics:
+  chp_full_load_hours: 4000
+  existing_heat_only: false
+  heat_only_full_load_hours: 2500
+  existing_biomass_power: false
+  biomass_power_full_load_hours: 6000
+  biomass_power_efficiency: 0.38
+  renewable_flh_calibration: false
+  offshore_potential_gw:
+    DE: 70.0
+  renewable_flh_calibration_years: 4
+  renewable_baseyear_additions_share: 1.0
+  nuclear_availability_calibration: false
+  nuclear_availability_years: 1
+  baseyear_renewables_fixed: false
+  industry_heat: false
+  existing_smr: false
+  existing_biogas: false
+  biogas_full_load_hours: 7500
+  nuclear_fleet:
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#sector_cf
 sector:
@@ -711,6 +736,7 @@ sector:
   aviation: true
   agriculture: true
   fossil_fuels: true
+  monthly_fuel_prices:
   district_heating:
     potential: 0.6
     progress:
@@ -722,6 +748,8 @@ sector:
       2045: 0.75
       2050: 1.0
     district_heating_loss: 0.15
+    statistics:
+    existing_waste: false
     supply_temperature_approximation:
       max_forward_temperature_baseyear:
         FR: 110
@@ -978,6 +1006,7 @@ sector:
     - 8
     - 9
     - 10
+  transport_emission_buses: false
   co2_vent: false
   heat_vent:
     urban central: true
@@ -1169,8 +1198,16 @@ sector:
       methanol: 121
       gas: 122
       oil: 125
+    from_year: 0
+    h2_at_lng_terminals: false
+    h2_routes:
   endogenous_sectors: []
   hbi_relocation: false
+  endo_industry:
+    endo_hvc: false
+    regional_hvc: true
+    electric_steam_cracker: false
+  min_part_load_hvc: 0.3
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#industry_cf
 industry:
@@ -1259,9 +1296,13 @@ industry:
   MWh_naphtha_per_tHVC: 12.622
   MWh_MeOH_per_tMeOH: 5.528
   hotmaps_locate_missing: false
+  additional_process_emissions:
+  additional_process_emissions_year: 2024
+  biogas_as_gas: false
   reference_year: 2023
   oil_refining_emissions: 0.013
   temporal_electricity_industry_load: true
+  gas_upstream_emissions: 0.0
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#costs_cf
 costs:
@@ -1381,6 +1422,7 @@ solving:
     store_model: false
     model_kwargs:
       solver_dir: ""
+    fix_zero_cost_capacities:
   operations:
     rolling_horizon: false
     horizon: 365
@@ -1715,3 +1757,15 @@ overpass_api:
     project_name: "PyPSA-Eur"
     email: "contact@pypsa.org"
     website: "https://github.com/PyPSA/pypsa-eur"
+
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#perfect_foresight_cf
+perfect_foresight:
+  retrofit_gas_boilers: true
+
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#ets_window_cf
+ets_window:
+  brownfield_network:
+  fixed_first_horizon:
+  fixed_first_horizon_margin: 0.0
+  fixed_first_horizon_threshold: 0.5
+  grid_path_file:

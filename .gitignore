@@ -85,7 +85,7 @@ dev/*
 
 # ai coding tools
 CLAUDE.md
-.claude/
+.claude/*
 .github/copilot-instructions.md
 CLAUDE.local.md
 .envrc
@@ -99,3 +99,24 @@ doc/img/intro-workflow.svg
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+# ETS industry version
+linopy-problem-*.lp
+config/_*.generated.yaml
+/results_*
+*.png
+log.txt
+# hand-made inputs of the ETS industry version (deviations_from_pypsa_eur.md)
+!/data/existing_capacities/
+!/data/costs/
+/data/costs/*
+!/data/costs/archive/
+/data/costs/archive/*
+!/data/costs/archive/v0.16.0/
+/data/costs/archive/v0.16.0/*
+!/data/costs/archive/v0.16.0/costs_2055.csv
+!/data/costs/archive/v0.16.0/costs_2060.csv
+# private ETS documentation notes, local only
+doc/ets/private/
+# local skill for co-workers, never committed
+skills/

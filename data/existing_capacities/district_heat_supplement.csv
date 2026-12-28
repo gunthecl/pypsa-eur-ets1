@@ -1,0 +1,21 @@
+# District heating statistics not in Eurostat, merged into district_heat_eurostat.csv by
+# scripts/retrieve_eurostat_district_heat.py (same columns, TWh).
+# CH 2024, Swiss Federal Office of Energy (BFE):
+# - consumption: "Analyse des schweizerischen Energieverbrauchs 2000-2024 nach
+#   Verwendungszwecken" (Oct 2025): buildings space heat 13.5 PJ (table 45) + hot water
+#   2.8 PJ (table 46) = households_services; total district heat end use 24.8 PJ
+#   (table 4), industry = rest; losses 2730 TJ ("Schweizerische Statistik der
+#   erneuerbaren Energien, Ausgabe 2024", annex C.3 (118)).
+# - production: waste incineration (KVA) heat delivered to district heating 7961 TJ
+#   renewable part = 50 % of the waste (statistics of renewable energies, ch. 6.1), so
+#   15922 TJ in total, in CHP (the KVAs produce power); wood 738 + 287 GWh, heat-only;
+#   rest of production (end use + losses) as gas heat-only (the renewable district heat
+#   of 10464 TJ is covered by waste and wood).
+country,item,fuel,year,twh
+CH,consumption,households_services,2024,4.528
+CH,consumption,industry,2024,2.361
+CH,consumption,losses,2024,0.758
+CH,chp,waste,2024,4.423
+CH,chp,waste_fossil,2024,2.211
+CH,heat_only,biomass,2024,1.025
+CH,heat_only,gas,2024,2.000
