@@ -261,7 +261,7 @@ RANGES = {('msr', 'prelim_auction_mt = cap_mt - free_allocated_mt'): ('eu_cap_mt
 
 
 add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
-<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 29, 2026-12-29 (changes in section D).</p>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 30, 2026-12-29 (changes in section D).</p>
 <p><b>In short.</b></p>
 <ul>
 <li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.16). The dual of this constraint is the allowance price (A.17).</li>
@@ -821,7 +821,8 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
     ["--warm-start &lt;suffix&gt;", "the converged supply of run &lt;base&gt;_&lt;suffix&gt; (base = run.name of the configuration) as the first guess per window (e.g. a coarser temporal resolution first)", "rolling"],
     ["--resume-from &lt;suffix&gt; --resume-windows &lt;n&gt;", "take over the first n committed windows of run &lt;base&gt;_&lt;suffix&gt; and continue with this run's options", "rolling"],
     ["--initial-guess", "first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser; also gives the first industrial bank premiums)", "perfect foresight"],
-    ["--skip-final", "no final solve at the tighter barrier tolerance", "perfect foresight"],
+    ["--skip-final", "no final solve at the tighter barrier tolerance (iterations: Gurobi BarConvTol 1e-4; final solve with the converged supply: 1e-5). All perfect-foresight solves use Gurobi's homogeneous barrier (BarHomogeneous=1), because the default barrier stalls with numerical trouble once the MSR cuts the late-period supply to almost zero", "perfect foresight"],
+    ["--gurobi PARAM=VALUE", "further Gurobi parameter, repeatable; BarHomogeneous=0 switches the homogeneous barrier off", "perfect foresight"],
     ["--seq-limit", "CO<sub>2</sub> sequestration limit per year (JSON), overriding the configuration", "both"],
     ["--no-credit", "no removal credit (A.6)–(A.8); run suffix _nocr", "both"],
     ["env ESR_ZERO_YEAR=&lt;year&gt;", "year in which the Effort Sharing path reaches zero (A.18), default 2050; runs with 2050 carry the suffix _ez50", "both"],
@@ -836,7 +837,11 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
 
 # ---- E changes
 add("<h2>D. Changes in this version</h2>")
-add("""<p>Version 29 (2026-12-29), compared with version 28:</p>
+add("""<p>Version 30 (2026-12-29), compared with version 29:</p>
+<ul>
+<li>Table C1: perfect-foresight solves use Gurobi's homogeneous barrier by default (--gurobi BarHomogeneous=0 switches it off); barrier tolerances stated.</li>
+</ul>
+<p>Version 29 (2026-12-29), compared with version 28:</p>
 <ul>
 <li>Units note: the coke ovens (EU ETS activity 22, 4.9 Mt in 2024) are covered by the coal input of the BOF route; only CY, MT, IS, LI are not represented.</li>
 <li>(A.20): the oil heating minimum also applies to the 2025 period of every multi-period solve, not only the seed.</li>

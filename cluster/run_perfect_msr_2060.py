@@ -22,7 +22,8 @@ Per iteration:
    --industrial-bank-ccfds, every vintage's premium meets its budget
    (scripts/industrial_bank.py).
 Intermediate iterations use BarConvTol 1e-4; after convergence one final solve
-with the converged supply uses 1e-5.
+with the converged supply uses 1e-5. All solves use Gurobi's homogeneous
+barrier (BarHomogeneous=1; --gurobi BarHomogeneous=0 switches it off).
 
 Same setup as the rolling runs (scripts/run_rolling_msr.py): shared resources
 of the base config, 2025 fleet fixed at the seed optimum, grid path, real cap
@@ -112,7 +113,9 @@ class PerfectRun:
 
     def overlay(self, seed: Path, bar_conv_tol: float) -> Path:
         rr = self.rr
-        options = {"BarConvTol": bar_conv_tol}
+        # homogeneous barrier: the default barrier stalls with "numerical
+        # trouble" once the MSR has cut the late-period supply (50seg test)
+        options = {"BarConvTol": bar_conv_tol, "BarHomogeneous": 1}
         if self.bar_order is not None:
             options["BarOrder"] = self.bar_order
         options.update({k: gurobi_value(v) for k, v in self.gurobi.items()})
@@ -163,14 +166,10 @@ class PerfectRun:
         rr.snakemake(overlay, target, env)
         n = pypsa.Network(str(target))
         if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
-            retry = overlay.with_name(overlay.stem + "_retry.yaml")
-            w.write_overlay(retry, w.merge(yaml.safe_load(overlay.read_text(encoding="utf-8")),
-                {"solving": {"solver_options": {rr.solver_options: {"BarHomogeneous": 1}}}}))
-            print("[pfmsr] not solved to optimality, solving again with BarHomogeneous=1", flush=True)
-            rr.snakemake(retry, target, env)
-            n = pypsa.Network(str(target))
-            if "ets_tnac_price_eur_per_t_by_year" not in n.meta:
-                raise RuntimeError("not solved to optimality (no ETS results in the solved network)")
+            raise RuntimeError(
+                "not solved to optimality (suboptimal, time or iteration limit): "
+                "no ETS results in the solved network"
+            )
         shutil.copy2(target, keep_as)
         gross = w.ets_emissions_by_period_mt(n)
         if rr.linked_shares is None:
@@ -349,7 +348,9 @@ def run(args) -> None:
         }
         # first premiums of the industrial bank: those of the PF guess, if any
         if args.initial_guess.startswith("pf:"):
-            source = json.loads(Path(args.initial_guess.removeprefix("pf:")).read_text())
+            source = json.loads(
+                Path(args.initial_guess.removeprefix("pf:")).read_text()
+            )
             state["industrial_bank_premium"] = source.get("industrial_bank_premium", {})
     bank = rolling.industrial_bank(rr, state.get("industrial_bank_premium"))
     if bank:
@@ -450,7 +451,11 @@ def run(args) -> None:
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
         print("[pfmsr] final solve with BarConvTol 1e-5", flush=True)
         res = pr.solve(
-            tight, supply_real, bank_real, networks / "final.nc", bank.env(horizons) if bank else None
+            tight,
+            supply_real,
+            bank_real,
+            networks / "final.nc",
+            bank.env(horizons) if bank else None,
         )
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, _, steps, _ = msr_response(
