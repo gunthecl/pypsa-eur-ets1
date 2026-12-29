@@ -82,3 +82,20 @@ def test_base_year_has_todays_ships_and_no_new_ones():
 def test_period_length():
     assert years_since_previous_horizon([2025, 2030, 2035], 2035) == 5
     assert years_since_previous_horizon([2030, 2040], 2030) == 10
+
+
+def test_lifetime_and_renewal_from_the_reference_ship():
+    n = pypsa.Network()
+    n.add("Bus", ["A", "A gas", "co2 atmosphere"])
+    n.add("Bus", "A shipping", carrier="shipping")
+    costs = pd.DataFrame(
+        {"capital_cost": [10.0], "efficiency": [2.0], "lifetime": [32.0]},
+        index=["Container, diesel"],
+    )
+    supply = {"lng": dict(bus0="A gas", carrier="shipping LNG")}
+    cf = CF | {"lifetime": None, "newbuild_share_per_year": None}
+    demand = pd.Series(100.0, index=pd.Index(["A"]))
+    add_shipping_fleet(n, costs, supply, {"lng": 1.0}, demand, ["lng"], cf, 5.0)
+    fleet = n.links.loc["A shipping alternative fleet"]
+    assert fleet.lifetime == 32
+    assert fleet.p_nom_max == pytest.approx(100 * 5 / 32)

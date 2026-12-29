@@ -887,12 +887,12 @@ sector:
     reference_ship: Container, diesel
     ships:
       methanol: Container, methanol
-      lng: 0.25
+      lng: 0.16
     annual_distance_km: 180000.0
-    lifetime: 25.0
-    newbuild_share_per_year: 0.04
+    lifetime:
+    newbuild_share_per_year:
     existing_shares:
-      lng: 0.08
+      lng: 0.11
     existing_build_year: 2020
   shipping_hydrogen_share:
     2020: 0

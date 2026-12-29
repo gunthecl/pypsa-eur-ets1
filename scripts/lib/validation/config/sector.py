@@ -571,24 +571,28 @@ class _ShippingFleetConfig(BaseModel):
         description="Technology-data ship that burns oil; the extra investment of the other ships is counted against it.",
     )
     ships: dict[Literal["methanol", "lng"], str | float] = Field(
-        default_factory=lambda: {"methanol": "Container, methanol", "lng": 0.25},
-        description="Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet).",
+        default_factory=lambda: {"methanol": "Container, methanol", "lng": 0.16},
+        description="Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet: 16 %, a 15,000 TEU LNG newbuild at 174 against 150 million USD on fuel oil, Maersk Mc-Kinney Moller Center for Zero Carbon Shipping 2022, Preparing container vessels for conversion to green fuels, section 2.2.1).",
     )
     annual_distance_km: float = Field(
         180000.0,
         gt=0,
         description="Distance sailed per ship and year, km; turns the investment per ship into one per MW of fuel.",
     )
-    lifetime: float = Field(25.0, gt=0, description="Lifetime of the ships, years.")
-    newbuild_share_per_year: float = Field(
-        0.04,
+    lifetime: float | None = Field(
+        None,
+        gt=0,
+        description="Lifetime of the ships, years. None: the reference ship's lifetime in technology-data, over which its investment is annualised.",
+    )
+    newbuild_share_per_year: float | None = Field(
+        None,
         ge=0,
         le=1,
-        description="New non-oil ships per year at most, as share of the shipping demand.",
+        description="New non-oil ships per year at most, as share of the shipping demand. None: 1 / lifetime (fleet renewal).",
     )
     existing_shares: dict[Literal["methanol", "lng"], float] = Field(
-        default_factory=lambda: {"lng": 0.08},
-        description="Share of the shipping demand covered by ships in service in the base year, per fuel.",
+        default_factory=lambda: {"lng": 0.11},
+        description="Share of the shipping demand covered by ships in service in the base year, per fuel. LNG: fossil LNG 11 % of the energy reported under FuelEU Maritime for 2025 (DNV 2026, Pooling under FuelEU Maritime, p. 8, Figure 1-3, from EMSA and European Commission data).",
     )
     existing_build_year: int = Field(
         2020, description="Build year of the ships in service in the base year."

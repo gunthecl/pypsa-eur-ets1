@@ -6871,7 +6871,8 @@ def add_shipping(
     and each competing fuel supplies a constant output over the year.
 
     With `shipping_fleet`, oil can be burnt in any ship at no capacity cost,
-    while the other competing fuels need their own ships (add_shipping_fleet).
+    while the other competing fuels need their own ships (add_shipping_fleet);
+    oil then covers the rest of the demand without constant output.
     """
     logger.info("Add shipping")
 
@@ -7008,7 +7009,10 @@ def add_shipping(
                 nodes + " " + carrier,
                 bus1=nodes + " shipping",
                 p_nom_extendable=True,
-                p_min_pu=1,
+                # with the fleet, oil fills the rest of the demand: a must-run
+                # oil link of infinite lifetime keeps its base-year output in
+                # every period of a multi-period network
+                p_min_pu=0 if fleet else 1,
                 efficiency=1 / fuel_demand[fuel],
                 **link,
             )
@@ -7096,13 +7100,16 @@ def add_shipping_fleet(
     if "hydrogen" in fuels:
         raise ValueError("sector.shipping_fleet has no hydrogen ship")
     nodes = demand.index
-    lifetime = cf["lifetime"]
     alternative = nodes + " shipping alternative"
     reference = costs.loc[cf["reference_ship"]]
+    lifetime = cf["lifetime"] or reference["lifetime"]
+    renewal_share = cf["newbuild_share_per_year"]
+    if renewal_share is None:
+        renewal_share = 1 / lifetime
     # average fuel use of one reference ship, MW (efficiency in MWh/km)
     reference_mw = reference["efficiency"] * cf["annual_distance_km"] / 8760
 
-    renewal = cf["newbuild_share_per_year"] * period_years * demand
+    renewal = renewal_share * period_years * demand
     n.add(
         "Bus",
         alternative,
