@@ -5,9 +5,10 @@
 Build the existing naphtha steam crackers per model region.
 
 Ethylene production of the crackers from Neuwirth et al. (2024), Supplementary
-Data 2, https://doi.org/10.1016/j.enconman.2024.119117, summed over the units
-in each region, with the production-weighted year of the last modernisation as
-build year (2000 where unknown). Output: ethylene in t/a and build_year per bus.
+Data 2, https://doi.org/10.1016/j.enconman.2024.119117, per unit with its model
+region and the year of its last modernisation as build year (empty where
+unknown). Output: bus, ethylene in t/a and build_year per unit; the units are
+grouped by build year in add_existing_baseyear.add_existing_crackers.
 """
 
 import logging
@@ -41,14 +42,8 @@ def build_existing_crackers(
     )
     gdf = gpd.sjoin(gdf, regions, how="inner", predicate="within")
     year = pd.to_numeric(gdf.year, errors="coerce")
-    gdf["year"] = year.where(year >= 1000)
-    dated = gdf.dropna(subset="year")
-    build_year = (dated.ethylene * dated.year).groupby(dated.bus).sum() / dated.groupby(
-        "bus"
-    ).ethylene.sum()
-    crackers = gdf.groupby("bus").ethylene.sum().to_frame()
-    crackers["build_year"] = build_year.reindex(crackers.index).round().fillna(2000)
-    return crackers
+    gdf["build_year"] = year.where(year >= 1000)
+    return gdf[["bus", "ethylene", "build_year"]].reset_index(drop=True)
 
 
 if __name__ == "__main__":
@@ -66,6 +61,6 @@ if __name__ == "__main__":
     )
     logger.info(
         f"Existing crackers: {crackers.ethylene.sum() / 1e6:.1f} Mt ethylene/a "
-        f"in {len(crackers)} regions"
+        f"in {crackers.bus.nunique()} regions"
     )
-    crackers.to_csv(snakemake.output.existing_crackers)
+    crackers.to_csv(snakemake.output.existing_crackers, index=False)

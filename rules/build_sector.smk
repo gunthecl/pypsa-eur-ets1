@@ -1738,7 +1738,7 @@ rule build_existing_crackers:
         # Neuwirth et al. (2024), Supplementary Data 2, https://doi.org/10.1016/j.enconman.2024.119117
         chemicals_ecm="data/1-s2.0-S0196890424010586-mmc2.xlsx",
     output:
-        existing_crackers=resources("existing_crackers.csv"),
+        existing_crackers=resources("existing_cracker_units.csv"),
     log:
         logs("build_existing_crackers.log"),
     threads: 1

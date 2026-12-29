@@ -155,15 +155,59 @@ def test_sparse_credit_equals_dense(monkeypatch):
 
 
 def test_sparse_rates_only_in_credit_periods(monkeypatch):
-    # credit from 2045 only: the auxiliary rates exist for the 2045 snapshots,
-    # none for 2040 (they would only add rows and columns there)
+    # credit from 2045 only: the removal rate exists for the 2045 snapshots,
+    # none for 2040 (it would only add rows and columns there); the storage
+    # and fossil capture rates cover every period (the fossil CCU charge and
+    # the Effort Sharing removals use them there)
     credits, _ = credit_by_period(monkeypatch, sparse=True, periods=[2045])
     assert credits == pytest.approx({2045: 90.0})
     n = LAST_MODEL["n"]
-    for name in ["EtsRemovalRate", "Co2SequesteredRate"]:
-        periods = n.model[name].indexes["snapshot"].get_level_values("period")
-        assert set(periods) == {2045}
-        assert len(periods) == HOURS
+    for name, periods in [
+        ("EtsRemovalRate", [2045]),
+        ("Co2SequesteredRate", PERIODS),
+        ("FossilCaptureRate", PERIODS),
+    ]:
+        index = n.model[name].indexes["snapshot"].get_level_values("period")
+        assert set(index) == set(periods)
+        assert len(index) == HOURS * len(periods)
+
+
+@pytest.mark.parametrize("sense", [1, -1])
+@pytest.mark.parametrize(
+    "country, charged, credited",
+    [("DE", 24.0, {2040: 54.0, 2045: 90.0}), ("GB", 0.0, {2040: 30.0, 2045: 66.0})],
+)
+def test_fossil_ccu_charge(monkeypatch, country, charged, credited, sense):
+    """SMR CC captures 4 t/h x 6 h of fossil CO2 per period. At an ETS1
+    installation (DE) the storage backs the credit first (credit =
+    sequestered), so the whole capture is charged. Outside the ETS (GB) there
+    is no charge, so the storage backs that capture first and the credit is
+    smaller. The charge is pushed down (sense 1) and up (sense -1), so both
+    bounds bind."""
+    monkeypatch.setenv("ETS_CREDIT_REMOVALS", "1")
+    monkeypatch.setenv("ETS_CREDIT_REMOVALS_FROM_YEAR", str(PERIODS[0]))
+    monkeypatch.delenv("ETS_SPARSE_EMISSIONS", raising=False)
+    n = toy_network()
+    n.add("Bus", "DE0", carrier="AC", location="DE0", country="DE")
+    if country == "GB":
+        n.add("Bus", "GB0", carrier="AC", location="GB0", country="GB")
+        n.add("Bus", "GB0 gas", carrier="gas", location="GB0", country="GB")
+        n.add("Generator", "GB0 gas source", bus="GB0 gas", p_nom=1e3, p_min_pu=-1)
+        n.links.loc["DE0 SMR CC", "bus0"] = "GB0 gas"
+    n.optimize.create_model(multi_investment_periods=True)
+    for p in PERIODS:
+        cef._ets_deductions(
+            n, n.snapshots[n.snapshots.get_level_values("period") == p], p
+        )
+    cef._fossil_ccu_constraints(n)
+    credit = sum(n.model[f"EtsRemovalCredit-{p}"] for p in PERIODS)
+    charge = sum(n.model[f"EtsFossilCcuCharge-{p}"] for p in PERIODS)
+    n.model.objective = n.model.objective - 1e3 * credit + sense * 1e2 * charge
+    n.model.solve(solver_name="highs")
+    got = {p: float(n.model[f"EtsFossilCcuCharge-{p}"].solution) for p in PERIODS}
+    assert got == pytest.approx(dict.fromkeys(PERIODS, charged))
+    credits = {p: float(n.model[f"EtsRemovalCredit-{p}"].solution) for p in PERIODS}
+    assert credits == pytest.approx(credited)
 
 
 def test_ets_counts_the_uncaptured_emissions_of_every_capture_route():

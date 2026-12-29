@@ -926,8 +926,6 @@ _TECH_COLORS: dict[str, str] = {
     "methanol": "#FF7B00",
     "methanol transport": "#FF7B00",
     "shipping methanol": "#468c8b",
-    "shipping alternative": "#3b7a8c",
-    "shipping alternative fleet": "#3b7a8c",
     "industry methanol": "#468c8b",
     # co2
     "CC": "#f29dae",

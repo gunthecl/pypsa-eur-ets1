@@ -15,24 +15,26 @@ def network(p_set: float = -10.0) -> pypsa.Network:
     n = pypsa.Network()
     n.set_snapshots(pd.MultiIndex.from_product([[2030, 2035], [0, 1]]))
     n.set_investment_periods([2030, 2035])
-    n.add("Bus", ["DE0 0 lime process emissions", "co2 atmosphere", "co2 stored"])
+    n.add(
+        "Bus", ["DE0 0 ferroalloys process emissions", "co2 atmosphere", "co2 stored"]
+    )
     n.add(
         "Load",
-        "DE0 0 lime process emissions",
-        bus="DE0 0 lime process emissions",
-        carrier="lime process emissions",
+        "DE0 0 ferroalloys process emissions",
+        bus="DE0 0 ferroalloys process emissions",
+        carrier="ferroalloys process emissions",
         p_set=p_set,
     )
     n.add(
         "Link",
         [
-            "DE0 0 lime process emissions CC-2030",
-            "DE0 0 lime process emissions CC-2035",
+            "DE0 0 ferroalloys process emissions CC-2030",
+            "DE0 0 ferroalloys process emissions CC-2035",
         ],
-        bus0="DE0 0 lime process emissions",
+        bus0="DE0 0 ferroalloys process emissions",
         bus1="co2 atmosphere",
         bus2="co2 stored",
-        carrier="lime process emissions CC",
+        carrier="ferroalloys process emissions CC",
         efficiency=0.1,
         efficiency2=0.9,
         p_nom_extendable=True,
@@ -48,23 +50,28 @@ def test_process_capture_limited_by_its_emissions(monkeypatch):
         (s, p): (a, limit)
         for s, p, a, limit in industry_transition_terms(network(), (0.25, 0.10))
     }
-    a, limit = terms[("lime process emissions", 2030)]
-    assert list(a.index) == ["DE0 0 lime process emissions CC-2030"]
+    a, limit = terms[("ferroalloys process emissions", 2030)]
+    assert list(a.index) == ["DE0 0 ferroalloys process emissions CC-2030"]
     assert a.iloc[0] == 1.0
     assert limit == pytest.approx(1.0)  # 10 % of 10 t/h in 2030
-    assert terms[("lime process emissions", 2035)][1] == pytest.approx(2.5)
+    assert terms[("ferroalloys process emissions", 2035)][1] == pytest.approx(2.5)
 
 
 def test_process_capture_size_is_the_weighted_mean_emissions(monkeypatch):
     monkeypatch.setenv("INDUSTRY_TRANSITION_PROCESS_CC", "1")
     n = network()
-    n.loads_t.p_set["DE0 0 lime process emissions"] = [-10.0, -20.0, -10.0, -10.0]
+    n.loads_t.p_set["DE0 0 ferroalloys process emissions"] = [
+        -10.0,
+        -20.0,
+        -10.0,
+        -10.0,
+    ]
     n.snapshot_weightings.loc[(2030, 1), "generators"] = 3.0
     terms = {
         (s, p): limit for s, p, _, limit in industry_transition_terms(n, (0.25, 0.10))
     }
     # (10 * 1 + 20 * 3) / 4 = 17.5 t/h, 10 % in 2030
-    assert terms[("lime process emissions", 2030)] == pytest.approx(1.75)
+    assert terms[("ferroalloys process emissions", 2030)] == pytest.approx(1.75)
 
 
 def test_process_capture_without_emissions_not_limited(monkeypatch):

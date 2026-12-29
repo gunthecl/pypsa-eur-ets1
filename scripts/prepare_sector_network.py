@@ -4243,6 +4243,10 @@ def add_methanol(
         add_methanol_reforming_cc(n=n, costs=costs, spatial=spatial, options=options)
 
     if methanol_options["meoh_to_oa"]:
+        if options["endo_industry"]["endo_hvc"]:
+            # its output goes to "naphtha for industry", which carries no HVC
+            # feedstock with endogenous HVC
+            raise NotImplementedError("meoh_to_oa together with endo_hvc")
         add_meoh_to_oa(n=n, costs=costs, spatial=spatial, cf_industry=cf_industry)
 
 
@@ -4944,18 +4948,21 @@ def add_biomass(
 
 
 # categories of industry.additional_process_emissions -> subsector whose
-# production scales them (industrial production per node vs. today's per country)
+# production scales them (industrial production per node vs. today's per country).
+# Only ferroalloys: the JRC-IDEES process emissions behind the sector ratios
+# equal the inventory's 2.A Mineral and 2.B Chemical Industry, so lime (2A2)
+# and the other chemical processes (2B5-2B7) are already in them; the Metal
+# Industry (2.C) is short in JRC-IDEES (JRC-IDEES-2023
+# EmissionsComparison_UNFCCC, EU27 2021).
 ADDITIONAL_PROCESS_EMISSIONS = {
-    "lime": "Ceramics & other NMM",
-    "chemicals": "Other chemicals",
     "ferroalloys": "Other non-ferrous metals",
 }
 
 
 def add_additional_process_emissions(n, costs, inputs, options, cf_industry):
     """
-    Process CO2 that the industry sector ratios do not cover (lime, other
-    chemical processes, ferroalloys), from the national inventories.
+    Process CO2 that the industry sector ratios do not cover (ferroalloys),
+    from the national inventories.
 
     Per category and node: a "<category> process emissions" bus fed by the
     inventory emissions of the country in industry.additional_process_emissions_year,
@@ -7070,11 +7077,11 @@ def add_shipping_fleet(
     Ships for the competing fuels other than oil (sector.shipping_fleet).
 
     They pay the extra investment over the reference diesel ship per MW of
-    fuel and feed a "<node> shipping alternative" bus, whose fleet link limits
-    the new ships of a horizon to the fleet renewal of the period. The fleet
-    link runs at constant output, so ships once built stay in use; the ships
-    themselves have no minimum load, so that a fixed or rounded capacity on
-    one side of the bus cannot make the balance infeasible. The base year:
+    fuel and supply the "<node> shipping" demand at constant output, so a
+    ship once built stays in use and burns only its own fuel. Each fuel's new
+    ships of a horizon are at most the fleet renewal of the period (p_nom_max
+    = renewal / efficiency); all fuels together as well
+    (solve_network.add_shipping_renewal_limit). The base year:
     add_existing_shipping_fleet.
 
     Parameters
@@ -7101,7 +7108,6 @@ def add_shipping_fleet(
     if "hydrogen" in fuels:
         raise ValueError("sector.shipping_fleet has no hydrogen ship")
     nodes = demand.index
-    alternative = nodes + " shipping alternative"
     reference = costs.loc[cf["reference_ship"]]
     lifetime = cf["lifetime"] or reference["lifetime"]
     renewal_share = cf["newbuild_share_per_year"]
@@ -7111,24 +7117,6 @@ def add_shipping_fleet(
     reference_mw = reference["efficiency"] * cf["annual_distance_km"] / 8760
 
     renewal = renewal_share * period_years * demand
-    n.add(
-        "Bus",
-        alternative,
-        location=nodes,
-        carrier="shipping alternative",
-        unit="MWh_LHV",
-    )
-    n.add(
-        "Link",
-        alternative + " fleet",
-        bus0=alternative,
-        bus1=nodes + " shipping",
-        carrier="shipping alternative fleet",
-        p_nom_extendable=True,
-        p_nom_max=renewal.values,
-        p_min_pu=1,
-        lifetime=lifetime,
-    )
     for fuel in fuels:
         link = supply[fuel].copy()
         ship = cf["ships"][fuel]
@@ -7145,15 +7133,18 @@ def add_shipping_fleet(
         n.add(
             "Link",
             nodes + " " + link["carrier"],
-            bus1=alternative,
+            bus1=nodes + " shipping",
             p_nom_extendable=True,
-            # at most the fleet renewal per fuel too: a ship without extra
-            # cost over the diesel ship would have an arbitrary capacity
             p_nom_max=(renewal / efficiency).values,
+            p_min_pu=1,
             efficiency=efficiency,
             lifetime=lifetime,
             **link,
         )
+
+
+# competing fuel -> carrier of its ships (sector.shipping_fleet)
+SHIP_CARRIERS = {"methanol": "shipping methanol", "lng": "shipping LNG"}
 
 
 def add_existing_shipping_fleet(n: pypsa.Network, cf: dict) -> None:
@@ -7171,25 +7162,23 @@ def add_existing_shipping_fleet(n: pypsa.Network, cf: dict) -> None:
         The `shipping_fleet` options
     """
     new = n.links.index[
-        (n.links.bus1.map(n.buses.carrier) == "shipping alternative")
+        n.links.carrier.isin(SHIP_CARRIERS.values())
+        & (n.links.bus1.map(n.buses.carrier) == "shipping")
         & n.links.p_nom_extendable
     ]
     if new.empty:
         return
-    fleet = n.links.index[n.links.carrier == "shipping alternative fleet"]
-    n.links.loc[new.union(fleet), "p_nom_max"] = 0.0
+    n.links.loc[new, "p_nom_max"] = 0.0
     demand = n.loads.loc[n.loads.carrier == "shipping", "p_set"]
     build_year = cf["existing_build_year"]
     for fuel, share in cf["existing_shares"].items():
-        carrier = "shipping LNG" if fuel == "lng" else f"shipping {fuel}"
+        carrier = SHIP_CARRIERS[fuel]
         template = n.links.loc[new[n.links.loc[new, "carrier"] == carrier]]
         if template.empty or not share:
             continue
-        nodes = template.bus1.str.removesuffix(" shipping alternative").values
+        nodes = template.bus1.str.removesuffix(" shipping").values
         ports = [c for c in template.columns if c.startswith(("bus", "efficiency"))]
-        attrs = template[ports + ["carrier", "lifetime"]].copy()
-        attrs["bus1"] = nodes + " shipping"
-        attrs["p_min_pu"] = 1.0
+        attrs = template[ports + ["carrier", "lifetime", "p_min_pu"]].copy()
         attrs["p_nom"] = (
             share
             * demand.reindex(nodes + " shipping").values

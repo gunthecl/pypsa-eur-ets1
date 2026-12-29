@@ -113,7 +113,7 @@ def emission_sector(carrier: str) -> str | None:
         return "Iron and steel"
     if carrier.startswith("cement biogenic"):
         return None  # outside the ETS
-    if carrier.startswith(("cement", "lime process")):
+    if carrier.startswith("cement"):
         return "Cement and lime"
     if carrier.startswith("HVC process"):
         return "Steam cracking and organic chemicals"
@@ -121,9 +121,7 @@ def emission_sector(carrier: str) -> str | None:
         return "Ammonia, nitric acid, hydrogen"
     if carrier == "oil refining":
         return "Refining"
-    if carrier.startswith(
-        ("process emissions", "chemicals process", "ferroalloys process")
-    ):
+    if carrier.startswith(("process emissions", "ferroalloys process")):
         return OTHER
     if re.match(
         r"((gas|coal) for industry|heat\d+(-\d+|\+) industry (gas|coal|oil))( CC)?$",

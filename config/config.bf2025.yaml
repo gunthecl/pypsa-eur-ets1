@@ -20,7 +20,8 @@
 #     households and services; progress towards the potential from 2030 on
 #   - CHP: fossil CHPs of the power plant list supply district heat (power + heat);
 #     per country and fuel at most the CHP heat / 4000 h (biomass CHPs capped the
-#     same way; CH, GB: peak demand minus biomass CHP heat)
+#     same way; CH: waste CHPs only (BFE); GB reports its district heat as
+#     heat-only (CHP rows zero), so no district-heating CHPs there)
 #   - heat-only plants (gas, oil, coal, lignite, biomass boilers, heat pumps):
 #     heat-only production / 2500 h, half of their lifetime left
 #   - waste incineration (CHP, boilers) from the waste heat, constant over time

@@ -487,12 +487,12 @@ def adjust_window_capacity_limits(
     renewable_carriers: list[str],
 ) -> None:
     """
-    Reduce the capacity limits of a later rolling-window period by the committed fleet.
+    Reduce the capacity limits of a later period of a multi-period network
+    (rolling window or perfect foresight) by the fixed fleet.
 
-    The first period of a window gets this from adjust_renewable_capacity_limits.
     The land-use constraint counts extendable generators only, so without this a
-    later period could fill the node's potential again on top of the committed
-    fleet still active in that period.
+    later period could fill the node's potential again on top of the fixed
+    fleet (existing or committed plants) still active in that period.
 
     Parameters
     ----------

@@ -59,6 +59,26 @@ def set_ended_loads_to_zero(
     logger.info(f"{len(ended)} loads ended by horizon {current_horizon}")
 
 
+def set_new_loads_to_zero_before(
+    n: pypsa.Network, n_previous: pypsa.Network, current_horizon: int
+) -> None:
+    """
+    A load that first appears in the current horizon with a static p_set does
+    not exist in the earlier periods (a time series is already 0 there).
+    """
+    c = n.c["Load"]
+    new = c.static.index.difference(n_previous.c["Load"].static.index)
+    p_set = c.dynamic["p_set"]
+    static = new.difference(p_set.columns)
+    static = static[c.static.loc[static, "p_set"].ne(0)]
+    if static.empty:
+        return
+    expanded = pd.DataFrame(0.0, index=n.snapshots, columns=static)
+    expanded.loc[current_horizon] = c.static.loc[static, "p_set"].to_numpy()
+    c.dynamic["p_set"] = pd.concat([p_set, expanded], axis=1)
+    logger.info(f"{len(static)} loads start in horizon {current_horizon}")
+
+
 def concatenate_network_with_previous(
     n_previous: pypsa.Network,
     n_current: pypsa.Network,
@@ -142,6 +162,7 @@ def concatenate_network_with_previous(
                 c.dynamic[attr] = pd.concat([c.dynamic[attr], expanded], axis=1)
 
     set_ended_loads_to_zero(n, n_current, current_horizon)
+    set_new_loads_to_zero_before(n, n_previous, current_horizon)
 
     n.meta = {**n_previous.meta, **n_current.meta}
 

@@ -2151,6 +2151,17 @@ def add_existing_industry_heat(
     n.remove("Link", n.links.index[heat_plants & n.links.p_nom_extendable])
 
 
+def group_existing_crackers(
+    units: pd.DataFrame, grouping_years: list[int], lifetime: float, baseyear: int
+) -> pd.DataFrame:
+    """Ethylene of the cracker units per bus and grouping year."""
+    carrier = "naphtha steam cracker"
+    units = assign_industry_grouping_years(
+        units.assign(carrier=carrier), grouping_years, {carrier: lifetime}, baseyear
+    )
+    return units.groupby(["bus", "grouping_year"], as_index=False).ethylene.sum()
+
+
 def add_existing_crackers(
     n: pypsa.Network,
     crackers_fn: str,
@@ -2159,21 +2170,27 @@ def add_existing_crackers(
     cf_industry: dict,
     spatial: SimpleNamespace,
     baseyear: int,
+    grouping_years: list[int],
 ) -> None:
     """
-    Existing naphtha steam crackers (endo_hvc): ethylene production per node
-    (build_existing_crackers) times HVC_PER_ETHYLENE, with the flows of the new
-    crackers (prepare_sector_network.add_hvc).
+    Existing naphtha steam crackers (endo_hvc): ethylene production of the
+    units (build_existing_crackers) times HVC_PER_ETHYLENE, grouped per node by
+    build year as the other existing industry plants
+    (assign_industry_grouping_years), with the flows of the new crackers
+    (prepare_sector_network.add_hvc).
     """
-    crackers = pd.read_csv(crackers_fn, index_col=0)
-    crackers = crackers[crackers.index.isin(n.buses.index)]
-    if crackers.empty:
+    carrier = "naphtha steam cracker"
+    lifetime = costs.at[carrier, "lifetime"]
+    units = pd.read_csv(crackers_fn)
+    units = units[units.bus.isin(n.buses.index)]
+    if units.empty:
         return
-    nodes = crackers.index
+    crackers = group_existing_crackers(units, grouping_years, lifetime, baseyear)
+    nodes = pd.Index(crackers.bus)
     p_nom_hvc = crackers.ethylene * HVC_PER_ETHYLENE / 8760  # t HVC/h
     n.add(
         "Link",
-        nodes + " naphtha steam cracker-" + crackers.build_year.astype(int).astype(str),
+        nodes + f" {carrier}-" + crackers.grouping_year.astype(str).values,
         bus0=spatial.oil.nodes,
         bus1=spatial.hvc.df.loc[nodes, "nodes"].values,
         bus2=nodes + " H2",
@@ -2184,8 +2201,8 @@ def add_existing_crackers(
         p_nom_extendable=False,
         p_min_pu=options["min_part_load_hvc"],
         p_nom=(p_nom_hvc * NAPHTHA_PER_HVC).values,
-        lifetime=costs.at["naphtha steam cracker", "lifetime"],
-        build_year=crackers.build_year.values,
+        lifetime=lifetime,
+        build_year=crackers.grouping_year.values,
         **cracker_efficiencies(costs, options, cf_industry, baseyear),
     )
 
@@ -2316,6 +2333,7 @@ def main(
             params.industry,
             spatial,
             baseyear,
+            params.existing_capacities["grouping_years_industry"],
         )
 
     if inputs.get("industry_heat_fuel_mix"):

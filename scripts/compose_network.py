@@ -233,7 +233,7 @@ if __name__ == "__main__":
     if foresight == "perfect":
         n = prepare_perfect_foresight(n, n_previous, params, current_horizon)
         apply_phase_outs(n, phase_outs, horizons)
-        if not is_first_horizon and config["ets_window"]["brownfield_network"]:
+        if not is_first_horizon:
             adjust_window_capacity_limits(n, current_horizon, renewable_carriers)
 
     apply_co2_budget_constraints(

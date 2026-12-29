@@ -218,7 +218,7 @@ class IndustryConfig(ConfigModel):
     )
     additional_process_emissions: str | None = Field(
         None,
-        description="CSV (columns country, category, year, mt) of process CO2 emissions that the industry sector ratios do not cover (lime; carbide, titanium dioxide, soda ash; ferroalloys; from the national inventories, scripts/retrieve_eurostat_process_emissions.py). Each category gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector.",
+        description="CSV (columns country, category, year, mt) of process CO2 emissions from the national inventories (scripts/retrieve_eurostat_process_emissions.py). Only ferroalloys is used, as the industry sector ratios do not cover it (lime and chemicals are already in the cement and HVC process emissions). It gets its own emission bus per node, vented or captured, with the emissions of additional_process_emissions_year scaled with the production of a related subsector.",
     )
     additional_process_emissions_year: int = Field(
         2024,

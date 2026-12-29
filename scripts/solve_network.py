@@ -627,9 +627,9 @@ def allow_industry_retirement(n: pypsa.Network) -> None:
 # emissions per product, for cement with the gas-fired kiln heat). Multi-period networks only, from 2030 on
 # (PF and every rolling window); conventional plants and electrolysis are
 # not limited. With INDUSTRY_TRANSITION_PROCESS_CC=1 (run tag _itp) also the
-# capture of the remaining process emissions (lime, chemicals, ferroalloys and
-# upstream's "process emissions"), each stream a sector of its own, sized by
-# its emissions.
+# capture of the remaining process emissions (ferroalloys and upstream's
+# "process emissions"), each stream a sector of its own, sized by its
+# emissions.
 INDUSTRY_TRANSITION_SHARES = (0.25, 0.10)
 INDUSTRY_TRANSITION_FIRST_YEAR = 2030
 # carrier: (sector, kind, detail) - kind "output": product made, "capture":
@@ -667,8 +667,6 @@ PROCESS_CC_ROUTES = {
     f"{stream} CC": (stream, "emissions", None)
     for stream in [
         "process emissions",
-        "lime process emissions",
-        "chemicals process emissions",
         "ferroalloys process emissions",
     ]
 }
@@ -832,6 +830,37 @@ def industry_transition_terms(
                 continue
             terms.append((sector, int(period), pd.concat(parts), share * size))
     return terms
+
+
+def add_shipping_renewal_limit(n: pypsa.Network) -> None:
+    """
+    New ships of all competing fuels of a node and build year together at most
+    the fleet renewal (sector.shipping_fleet): output (p_nom x efficiency) at
+    most the largest output cap of one fuel, as each fuel's p_nom_max is the
+    renewal over its efficiency.
+    """
+    links = n.links[
+        n.links.carrier.isin(["shipping methanol", "shipping LNG"])
+        & (n.links.bus1.map(n.buses.carrier) == "shipping")
+        & n.links.p_nom_extendable
+        & np.isfinite(n.links.p_nom_max)
+    ]
+    if links.empty:
+        return
+    cap = links.p_nom_max * links.efficiency
+    groups = links.groupby([links.bus1, links.build_year]).groups
+    for (bus, year), idx in groups.items():
+        if len(idx) < 2:
+            continue
+        p_nom = n.model["Link-p_nom"].loc[idx]
+        dim = p_nom.dims[0]
+        eff = xr.DataArray(
+            links.loc[idx, "efficiency"].values, coords={dim: idx}, dims=dim
+        )
+        n.model.add_constraints(
+            (p_nom * eff).sum() <= cap[idx].max(),
+            name=f"ShippingRenewal-{bus}-{year}",
+        )
 
 
 def add_industry_transition_limit(n: pypsa.Network) -> None:
@@ -2008,6 +2037,7 @@ def extra_functionality(
         add_co2_atmosphere_constraint(n, snapshots)
 
     add_cement_biogenic_capture_limit(n)
+    add_shipping_renewal_limit(n)
 
     egs = config["sector"]["enhanced_geothermal"]
     if egs["enable"] and egs["flexible"]:
@@ -2346,7 +2376,7 @@ def record_ets_results(n: pypsa.Network, condition) -> None:
             logger.info(f"{prefix} shadow prices (EUR/t): {prices}")
 
     # Mt over the solved snapshots: removals credited against the cap
-    # (ETS_CREDIT_REMOVALS) and zero-rated e-fuels from DAC/biogenic CO2
+    # (ETS_CREDIT_REMOVALS) and zero-rated e-fuels
     # (ETS_EFUEL_ZERO_RATING) are subtracted from the gross ETS emissions,
     # fossil CO2 captured but not stored (always on) is added
     for pattern, key in [

@@ -9,6 +9,7 @@ from scripts.prepare_sector_network import (
     add_shipping_fleet,
     years_since_previous_horizon,
 )
+from scripts.solve_network import add_shipping_renewal_limit
 
 CF = {
     "reference_ship": "Container, diesel",
@@ -48,21 +49,32 @@ def _network():
     return n
 
 
-def test_new_ships_pay_the_premium_and_share_the_fleet_renewal():
+def test_new_ships_pay_the_premium_and_run_at_constant_output():
     n = _network()
     links = n.links
-    # 20 % of the demand per 5-year horizon, all fuels together
-    assert links.at["A shipping alternative fleet", "p_nom_max"] == pytest.approx(20)
     # premium per MW of fuel: methanol 1 EUR per ship of 2 MW
     assert links.at["A shipping methanol", "capital_cost"] == pytest.approx(0.5)
     # LNG: 25 % of the diesel ship, per MW of fuel at 1.25 MWh output, plus
-    # its own liquefaction cost
+    # its own liquefaction cost; 20 % of the demand per 5-year horizon
     lng = links.loc["A shipping LNG"]
     assert lng.capital_cost == pytest.approx(3.0 + 2.5 / 2 * 1.25)
     assert lng.p_nom_max == pytest.approx(20 / 1.25)
-    # only the fleet link is must-run, so the bus balance cannot conflict
-    assert links.at["A shipping alternative fleet", "p_min_pu"] == 1
-    assert links.at["A shipping LNG", "p_min_pu"] == 0
+    for ship in ["A shipping methanol", "A shipping LNG"]:
+        assert links.at[ship, "bus1"] == "A shipping"
+        assert links.at[ship, "p_min_pu"] == 1
+
+
+def test_all_fuels_together_within_the_fleet_renewal():
+    n = _network()
+    n.add("Generator", "oil", bus="A shipping", p_nom=100, marginal_cost=10)
+    n.add("Generator", ["gas", "methanol"], bus=["A gas", "A methanol"], p_nom=100)
+    n.add("Store", "co2 atmosphere", bus="co2 atmosphere", e_nom=1e6)
+    n.links.capital_cost = 0.0  # ships cheaper than oil: both fuels at their cap
+    n.optimize.create_model()
+    add_shipping_renewal_limit(n)
+    n.optimize.solve_model(solver_name="highs")
+    output = (n.links.p_nom_opt * n.links.efficiency).sum()
+    assert output == pytest.approx(20)
 
 
 def test_base_year_has_todays_ships_and_no_new_ones():
@@ -96,6 +108,6 @@ def test_lifetime_and_renewal_from_the_reference_ship():
     cf = CF | {"lifetime": None, "newbuild_share_per_year": None}
     demand = pd.Series(100.0, index=pd.Index(["A"]))
     add_shipping_fleet(n, costs, supply, {"lng": 1.0}, demand, ["lng"], cf, 5.0)
-    fleet = n.links.loc["A shipping alternative fleet"]
-    assert fleet.lifetime == 32
-    assert fleet.p_nom_max == pytest.approx(100 * 5 / 32)
+    ship = n.links.loc["A shipping LNG"]
+    assert ship.lifetime == 32
+    assert ship.p_nom_max == pytest.approx(100 * 5 / 32)

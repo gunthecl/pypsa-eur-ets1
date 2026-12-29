@@ -125,7 +125,7 @@ def get_compose_inputs(w):
                 else []
             ),
             existing_crackers=(
-                resources("existing_crackers.csv")
+                resources("existing_cracker_units.csv")
                 if sector["endo_industry"]["endo_hvc"]
                 and foresight != "overnight"
                 and horizon == horizons[0]
