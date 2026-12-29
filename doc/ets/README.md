@@ -70,7 +70,7 @@
 
 **Symbols.** c̄<sub>c</sub>, K<sub>c,t</sub> – annualised investment cost and capacity of component c active in t (existing extendable capacity as a constant); o<sub>c,τ</sub>, p<sub>c,τ</sub> – marginal cost (fuel, variable O&M) and dispatch in snapshot τ; w<sub>τ</sub> – snapshot objective weighting (hours); W<sub>t</sub> – investment period objective weighting n.investment_period_weightings.objective; ρ – social discount rate (costs.social_discountrate); t<sub>0</sub> – first model year of the network.
 
-**Code:** <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L206">optimize.py:206</a> period weighting · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L356">optimize.py:356</a> investment × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L413">optimize.py:413</a> capex term · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L264">optimize.py:264</a> operation: w<sub>τ</sub> × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L311">optimize.py:311</a> marginal costs · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L503">optimize.py:503</a> objective = capex + opex · <a href="../../scripts/prepare_perfect_foresight.py#L224">prepare_perfect_foresight.py:224</a> PyPSA-Eur default W<sub>t</sub> · <a href="../../scripts/prepare_perfect_foresight.py#L163">prepare_perfect_foresight.py:163</a> discount sum · <a href="../../scripts/solve_network.py#L2069">solve_network.py:2069</a> PF_PERIOD_YEARS · <a href="../../scripts/solve_network.py#L2081">solve_network.py:2081</a> apply_period_years (our change) · <a href="../../scripts/solve_network.py#L2540">solve_network.py:2540</a> called before the solve
+**Code:** <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L206">optimize.py:206</a> period weighting · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L356">optimize.py:356</a> investment × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L413">optimize.py:413</a> capex term · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L264">optimize.py:264</a> operation: w<sub>τ</sub> × W<sub>t</sub> · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L311">optimize.py:311</a> marginal costs · <a href="https://github.com/PyPSA/PyPSA/blob/v1.4.0/pypsa/optimization/optimize.py#L503">optimize.py:503</a> objective = capex + opex · <a href="../../scripts/prepare_perfect_foresight.py#L222">prepare_perfect_foresight.py:222</a> PyPSA-Eur default W<sub>t</sub> · <a href="../../scripts/prepare_perfect_foresight.py#L161">prepare_perfect_foresight.py:161</a> discount sum · <a href="../../scripts/solve_network.py#L2050">solve_network.py:2050</a> PF_PERIOD_YEARS · <a href="../../scripts/solve_network.py#L2062">solve_network.py:2062</a> apply_period_years (our change) · <a href="../../scripts/solve_network.py#L2457">solve_network.py:2457</a> called before the solve
 
 ### c. Scope of the EU ETS
 
@@ -86,11 +86,11 @@
 <p>Not covered: road transport, residential heating, agriculture, waste incineration (waste CHP) and the plastics carbon that leaves the installation (HVC to air). Biomass of every kind (solid biomass, biogas, bioliquids, including PyPSA-Eur's &quot;unsustainable&quot; biomass) has no CO<sub>2</sub> port in the ETS, as in PyPSA-Eur: sustainable biomass is zero-rated in the EU ETS (Implementing Regulation (EU) 2018/2066 Art. 38); counting the &quot;unsustainable&quot; share as zero too is an assumption, because it is not a category of the Renewable Energy Directive.</p>
 <p><b>Process emissions from the inventories (our addition).</b> PyPSA-Eur's industry sector ratios miss the process CO<sub>2</sub> of lime (inventory category 2A2), of carbide, titanium dioxide and soda ash (2B5–2B7) and of ferroalloys (2C2). They are added from the national inventories of 2024: 21.2 Mt/yr in the 28 countries (lime 15.1, ferroalloys 3.7, chemicals 2.3 Mt/yr; Eurostat env_air_gge, GB: DESNZ final UK greenhouse gas emissions 1990–2024; data/industry/additional_process_emissions.csv). 2B10 (other chemical industry) is left out, because it can contain fuel combustion and hydrogen production that the model already covers. Per category and node a load on a "&lt;category&gt; process emissions" bus holds the country's inventory emissions, scaled with the production of a related subsector (lime: ceramics and other non-metallic minerals; chemicals: other chemicals; ferroalloys: other non-ferrous metals) and split over the nodes by it (assumption). From the bus the CO<sub>2</sub> is vented or captured with the cement capture technology. Both links are ETS-covered (config industry.additional_process_emissions, year 2024).</p>
 
-**Code:** <a href="../../scripts/prepare_sector_network.py#L4953">prepare_sector_network.py:4953</a> add_additional_process_emissions · <a href="../../scripts/prepare_sector_network.py#L4946">prepare_sector_network.py:4946</a> categories and scaling subsectors · <a href="../../data/custom_extra_functionality.py#L157">custom_extra_functionality.py:157</a> ETS ports
+**Code:** <a href="../../scripts/prepare_sector_network.py#L4955">prepare_sector_network.py:4955</a> add_additional_process_emissions · <a href="../../scripts/prepare_sector_network.py#L4948">prepare_sector_network.py:4948</a> categories and scaling subsectors · <a href="../../data/custom_extra_functionality.py#L157">custom_extra_functionality.py:157</a> ETS ports
 
 <p><b>Biomass CO<sub>2</sub> of cement kilns (our change).</b> In PyPSA-Eur the biomass CO<sub>2</sub> of the kiln joins the calcination and fossil fuel CO<sub>2</sub> on the cement emission bus, so captured CO<sub>2</sub> cannot be told apart. Here it has a bus of its own, "cement biogenic emission", outside the ETS. From there it is vented carbon-neutrally or captured by "cement biogenic emission CC". The capture takes the stored CO<sub>2</sub> out of the atmosphere and counts as a removal (L<sup>rem</sup>, A.6). The proposal COM(2026) 616 asks the monitoring rules to set the order of capture for CO<sub>2</sub> from a mix of zero-rated and other sources (Art. 14(1) as amended); the separate bus is our reading of it. One capture plant serves one kiln, so the biogenic capture capacity per node and model year is at most the fossil capture capacity times the kiln's ratio of biomass CO<sub>2</sub> (with biomass heat) to process CO<sub>2</sub> (CementBiogenicCapture; assumption).</p>
 
-**Code:** <a href="../../scripts/prepare_sector_network.py#L6646">prepare_sector_network.py:6646</a> separate_cement_biogenic_co2 · <a href="../../scripts/solve_network.py#L859">solve_network.py:859</a> add_cement_biogenic_capture_limit · <a href="../../data/custom_extra_functionality.py#L527">custom_extra_functionality.py:527</a> _is_removal
+**Code:** <a href="../../scripts/prepare_sector_network.py#L6648">prepare_sector_network.py:6648</a> separate_cement_biogenic_co2 · <a href="../../scripts/solve_network.py#L854">solve_network.py:854</a> add_cement_biogenic_capture_limit · <a href="../../data/custom_extra_functionality.py#L526">custom_extra_functionality.py:526</a> _is_removal
 
 #### (A.2) ETS scope share of a link
 
@@ -102,7 +102,7 @@
 
 **Symbols.** scope – scope share; region(l) – country of the first bus of l located at a node; σ – EU-level demand share (A.3); κ – coverage share (Table A6); k(l) – carrier of l; EEA – European Economic Area; CH – Switzerland; GB – Great Britain.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L281">custom_extra_functionality.py:281</a> ets_scope · <a href="../../data/custom_extra_functionality.py#L304">custom_extra_functionality.py:304</a> _apply_eu_level_shares · <a href="../../data/custom_extra_functionality.py#L253">custom_extra_functionality.py:253</a> _apply_transport_coverage · <a href="../../data/custom_extra_functionality.py#L200">custom_extra_functionality.py:200</a> ETS_COUNTRIES · <a href="../../data/custom_extra_functionality.py#L118">custom_extra_functionality.py:118</a> ETS_CO2_PORTS · <a href="../../data/custom_extra_functionality.py#L75">custom_extra_functionality.py:75</a> INDUSTRY_CO2_PORTS
+**Code:** <a href="../../data/custom_extra_functionality.py#L280">custom_extra_functionality.py:280</a> ets_scope · <a href="../../data/custom_extra_functionality.py#L303">custom_extra_functionality.py:303</a> _apply_eu_level_shares · <a href="../../data/custom_extra_functionality.py#L252">custom_extra_functionality.py:252</a> _apply_transport_coverage · <a href="../../data/custom_extra_functionality.py#L199">custom_extra_functionality.py:199</a> ETS_COUNTRIES · <a href="../../data/custom_extra_functionality.py#L118">custom_extra_functionality.py:118</a> ETS_CO2_PORTS · <a href="../../data/custom_extra_functionality.py#L75">custom_extra_functionality.py:75</a> INDUSTRY_CO2_PORTS
 
 #### (A.3) EU-level demand share
 
@@ -112,13 +112,13 @@
 
 **Symbols.** D<sub>r,j,t</sub> – industrial energy demand of region r in demand column j; a<sub>k,j</sub> – weight of column j for carrier k (e.g. coal for industry = coal + 1.366 × coke).
 
-**Code:** <a href="../../scripts/ets_workflow.py#L566">ets_workflow.py:566</a> eu_level_shares · <a href="../../scripts/ets_workflow.py#L163">ets_workflow.py:163</a> EU_LEVEL_SHARE_COLUMNS
+**Code:** <a href="../../scripts/ets_workflow.py#L579">ets_workflow.py:579</a> eu_level_shares · <a href="../../scripts/ets_workflow.py#L176">ets_workflow.py:176</a> EU_LEVEL_SHARE_COLUMNS
 
 <div class="tcap">Table A6. Coverage of aviation and shipping emissions (κ).</div>
 
 <table><tr><th>System</th><th>Carrier</th><th>κ</th><th>Basis</th></tr><tr><td>EU ETS</td><td>aviation</td><td>62.0 / 134.8 = 0.460</td><td>EEA verified 2025, intra-EEA flights / model 2025 CO<sub>2</sub></td></tr><tr><td>EU ETS</td><td>shipping (oil, methanol, LNG)</td><td>87.0 / 125.5 = 0.693 × phase-in</td><td>phase-in 0.7 (2025), 1.0 from 2026</td></tr><tr><td>UK ETS (GB)</td><td>aviation</td><td>8.59 / 38.9 = 0.221</td><td>UK ETS 2025</td></tr><tr><td>UK ETS (GB)</td><td>shipping</td><td>2.19 / 9.6 = 0.228 × start; GB linked from 2028: (2.19 + 0.5 · 4.956) / 9.6 = 0.486</td><td>domestic maritime: UK ETS cap addition for 2027 (first full year), start 0 (2025), 0.5 (2026), 1 later. GB linked from 2028: plus half of the voyages between a UK and a non-UK port (linking agreement, draft legal text of 26 November 2026, UK Parliament deposited paper DEP2026-0718, Art. 3: Directive 2003/87/EC Art. 3ga applied to the UK, no phase-in), taken as half of the 2024 UK international shipping CO<sub>2</sub>, 4.956 Mt (bunkers sold at UK ports; DESNZ, Annual statement of emissions for 2024, Table 2)</td></tr><tr><td>Swiss ETS (CH)</td><td>aviation</td><td>1.06 / 5.1 = 0.208</td><td>2026 Swiss aviation cap</td></tr></table>
 
-**Code:** <a href="../../scripts/ets_workflow.py#L62">ets_workflow.py:62</a> constants · <a href="../../scripts/ets_workflow.py#L148">ets_workflow.py:148</a> transport_coverage · <a href="../../scripts/ets_workflow.py#L125">ets_workflow.py:125</a> outside_transport_coverage · <a href="../../scripts/ets_workflow.py#L114">ets_workflow.py:114</a> _outside_covered_mt (GB linked) · <a href="../../scripts/ets_workflow.py#L94">ets_workflow.py:94</a> UK_INTERNATIONAL_SHIPPING_MT
+**Code:** <a href="../../scripts/ets_workflow.py#L62">ets_workflow.py:62</a> constants · <a href="../../scripts/ets_workflow.py#L157">ets_workflow.py:157</a> transport_coverage · <a href="../../scripts/ets_workflow.py#L129">ets_workflow.py:129</a> outside_transport_coverage · <a href="../../scripts/ets_workflow.py#L116">ets_workflow.py:116</a> _outside_covered_mt (GB linked) · <a href="../../scripts/ets_workflow.py#L94">ets_workflow.py:94</a> UK_INTERNATIONAL_SHIPPING_MT
 
 ### d. Emissions, credits and charges
 
@@ -130,7 +130,7 @@
 
 **Symbols.** EtsRate<sub>τ</sub> – emission rate; Link-p – link flow; ε – CO<sub>2</sub> per MWh at the atmosphere port; scope – scope share (A.2); t(τ) – model year of snapshot τ.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L348">custom_extra_functionality.py:348</a> _emission_rate_variable · <a href="../../scripts/run_rolling_msr.py#L1052">run_rolling_msr.py:1052</a> ETS_SPARSE_EMISSIONS
+**Code:** <a href="../../data/custom_extra_functionality.py#L347">custom_extra_functionality.py:347</a> _emission_rate_variable · <a href="../../scripts/run_rolling_msr.py#L1096">run_rolling_msr.py:1096</a> ETS_SPARSE_EMISSIONS
 
 #### (A.5) Gross ETS emissions
 
@@ -140,7 +140,7 @@
 
 **Symbols.** w<sub>τ</sub> – snapshot length (h); T<sub>t</sub> – snapshots of t.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1213">custom_extra_functionality.py:1213</a> _co2_emissions_expression_by_period
+**Code:** <a href="../../data/custom_extra_functionality.py#L1212">custom_extra_functionality.py:1212</a> _co2_emissions_expression_by_period
 
 #### (A.6) Removal credit: removals
 
@@ -150,7 +150,7 @@
 
 **Symbols.** EtsRemovalCredit – removal credit; removals – CO<sub>2</sub> taken out of the atmosphere by removal links (EtsRemovalRate); DAC – direct air capture; BECCS – bioenergy with carbon capture and storage; L<sup>rem</sup> – removal links; t<sup>cr</sup> – first model year with a credit (credit_from_year).
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L542">custom_extra_functionality.py:542</a> _removal_credit · <a href="../../data/custom_extra_functionality.py#L527">custom_extra_functionality.py:527</a> _is_removal · <a href="../../scripts/prepare_sector_network.py#L6646">prepare_sector_network.py:6646</a> kiln biomass CO<sub>2</sub> bus and capture · <a href="../../data/custom_extra_functionality.py#L385">custom_extra_functionality.py:385</a> start year · <a href="../../scripts/run_rolling_msr.py#L489">run_rolling_msr.py:489</a> credit_from_year
+**Code:** <a href="../../data/custom_extra_functionality.py#L541">custom_extra_functionality.py:541</a> _removal_credit · <a href="../../data/custom_extra_functionality.py#L526">custom_extra_functionality.py:526</a> _is_removal · <a href="../../scripts/prepare_sector_network.py#L6648">prepare_sector_network.py:6648</a> kiln biomass CO<sub>2</sub> bus and capture · <a href="../../data/custom_extra_functionality.py#L384">custom_extra_functionality.py:384</a> start year · <a href="../../scripts/run_rolling_msr.py#L518">run_rolling_msr.py:518</a> credit_from_year
 
 #### (A.7) Removal credit: policy cap
 
@@ -163,7 +163,7 @@
 
 **Symbols.** ETS_CREDIT_MAX_MT – credit cap passed to the solve (Mt/yr); credit_max_real_mt – credit cap of the EU ETS (Mt/yr); rc(t2) – annual credit cap under --ets-review (REVIEW_CREDIT_MAX_REAL_MT; Mt/yr); Y<sub>t</sub> – calendar years of model year t (t−2 … t+2); outside_ets_cap_mt, eu_ets_cap_mt – UK and EU ETS caps 2030; nyears – years of the snapshots.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L608">custom_extra_functionality.py:608</a> -max · <a href="../../scripts/run_rolling_msr.py#L470">run_rolling_msr.py:470</a> credit_max_real_mt · <a href="../../scripts/run_rolling_msr.py#L106">run_rolling_msr.py:106</a> REVIEW_CREDIT_MAX_REAL_MT · <a href="../../scripts/run_rolling_msr.py#L484">run_rolling_msr.py:484</a> review_credit_max_annual_mt · <a href="../../scripts/run_rolling_msr.py#L505">run_rolling_msr.py:505</a> credit_env · <a href="../../scripts/run_rolling_msr.py#L100">run_rolling_msr.py:100</a> UK_CREDIT_SHARE
+**Code:** <a href="../../data/custom_extra_functionality.py#L607">custom_extra_functionality.py:607</a> -max · <a href="../../scripts/run_rolling_msr.py#L499">run_rolling_msr.py:499</a> credit_max_real_mt · <a href="../../scripts/run_rolling_msr.py#L106">run_rolling_msr.py:106</a> REVIEW_CREDIT_MAX_REAL_MT · <a href="../../scripts/run_rolling_msr.py#L513">run_rolling_msr.py:513</a> review_credit_max_annual_mt · <a href="../../scripts/run_rolling_msr.py#L536">run_rolling_msr.py:536</a> credit_env · <a href="../../scripts/run_rolling_msr.py#L100">run_rolling_msr.py:100</a> UK_CREDIT_SHARE
 
 #### (A.8) Removal credit: permanence
 
@@ -173,7 +173,7 @@
 
 **Symbols.** sequestered – CO<sub>2</sub> flowing into the "co2 sequestered" store (Co2SequesteredRate); fossil – fossil and process CO<sub>2</sub> captured into "co2 stored" (fossil_capture, FossilCaptureRate); OutsideEtsCredit – credit of an outside carbon market; CCU – carbon capture and utilisation.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L611">custom_extra_functionality.py:611</a> -permanence · <a href="../../data/custom_extra_functionality.py#L1030">custom_extra_functionality.py:1030</a> -credit-permanence (with CCU charge) · <a href="../../data/custom_extra_functionality.py#L664">custom_extra_functionality.py:664</a> joint permanence
+**Code:** <a href="../../data/custom_extra_functionality.py#L610">custom_extra_functionality.py:610</a> -permanence · <a href="../../data/custom_extra_functionality.py#L1029">custom_extra_functionality.py:1029</a> -credit-permanence (with CCU charge) · <a href="../../data/custom_extra_functionality.py#L663">custom_extra_functionality.py:663</a> joint permanence
 
 #### (A.9) E-fuel zero-rating
 
@@ -186,7 +186,7 @@
 
 **Symbols.** EtsEfuelZeroRating – zero-rated e-fuel emissions; f – fuel pool: oil (Fischer-Tropsch, FT), gas (Sabatier methanation), methanol; Ccu – CO<sub>2</sub> used in synthesis; L<sup>use</sup><sub>f</sub> – ETS carriers burning pool f; B<sup>mix</sup><sub>f</sub> – emission buses shared by users of pool f with other CO<sub>2</sub>: per node the "cement emission" bus (users "cement heat gas") and the "gas DRI emission" bus (users "gas DRI"), gas pool only (EFUEL_MIXED_BUS_USERS); u<sub>t,b</sub> – ETS emissions of pool f's fuel on bus b, LP variable EtsEfuelZeroRating[-t]-gas-&lt;bus&gt; (tCO<sub>2</sub>); in<sub>t,b,f</sub> – CO<sub>2</sub> of pool f's fuel into bus b, Σ<sub>τ∈T<sub>t</sub></sub> w<sub>τ</sub> Link-p ε scope (tCO<sub>2</sub>); out<sub>t,b</sub> – ETS-covered emissions of the links leaving bus b, Σ<sub>τ∈T<sub>t</sub></sub> w<sub>τ</sub> Link-p ε scope (tCO<sub>2</sub>); RFNBO – renewable fuel of non-biological origin.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L864">custom_extra_functionality.py:864</a> _efuel_zero_rating · <a href="../../data/custom_extra_functionality.py#L694">custom_extra_functionality.py:694</a> EFUEL_POOLS · <a href="../../data/custom_extra_functionality.py#L734">custom_extra_functionality.py:734</a> EFUEL_MIXED_BUS_USERS · <a href="../../data/custom_extra_functionality.py#L826">custom_extra_functionality.py:826</a> _mixed_bus_use
+**Code:** <a href="../../data/custom_extra_functionality.py#L863">custom_extra_functionality.py:863</a> _efuel_zero_rating · <a href="../../data/custom_extra_functionality.py#L693">custom_extra_functionality.py:693</a> EFUEL_POOLS · <a href="../../data/custom_extra_functionality.py#L733">custom_extra_functionality.py:733</a> EFUEL_MIXED_BUS_USERS · <a href="../../data/custom_extra_functionality.py#L825">custom_extra_functionality.py:825</a> _mixed_bus_use
 
 #### (A.10) Origin of zero-rated CO<sub>2</sub>
 
@@ -196,7 +196,7 @@
 
 **Symbols.** captured – CO<sub>2</sub> captured by DAC and BECCS into "co2 stored", all countries; EtsFossilCcuCharge – fossil CCU charge (A.11).
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1132">custom_extra_functionality.py:1132</a> _efuel_origin_constraints
+**Code:** <a href="../../data/custom_extra_functionality.py#L1131">custom_extra_functionality.py:1131</a> _efuel_origin_constraints
 
 #### (A.11) Fossil CCU charge: ETS part
 
@@ -206,7 +206,7 @@
 
 **Symbols.** EtsFossilCcuCharge – fossil CCU charge; fossil_ets – fossil capture at ETS1 installations (scoped); ETS1 – the EU ETS for installations, aviation and maritime.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L967">custom_extra_functionality.py:967</a> _fossil_ccu_constraints · <a href="../../data/custom_extra_functionality.py#L958">custom_extra_functionality.py:958</a> _is_ets1_fossil_capture
+**Code:** <a href="../../data/custom_extra_functionality.py#L966">custom_extra_functionality.py:966</a> _fossil_ccu_constraints · <a href="../../data/custom_extra_functionality.py#L957">custom_extra_functionality.py:957</a> _is_ets1_fossil_capture
 
 #### (A.12) Fossil CCU charge: non-ETS part
 
@@ -216,7 +216,7 @@
 
 **Symbols.** EtsFossilCcuOutside – non-ETS part; fossil – all fossil capture.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1017">custom_extra_functionality.py:1017</a> -outside
+**Code:** <a href="../../data/custom_extra_functionality.py#L1016">custom_extra_functionality.py:1016</a> -outside
 
 #### (A.13) Fossil CCU charge: bound
 
@@ -226,7 +226,7 @@
 
 **Symbols.** sequestered – sequestered CO<sub>2</sub>.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1037">custom_extra_functionality.py:1037</a> -bound
+**Code:** <a href="../../data/custom_extra_functionality.py#L1036">custom_extra_functionality.py:1036</a> -bound
 
 ### e. The EU ETS: allowance demand, supply and banking
 
@@ -239,7 +239,7 @@
 
 **Symbols.** deductions – what is subtracted from the gross ETS emissions; net_model_mt – net ETS emissions per year read by the drivers (Mt/yr); EUA – EU allowance.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1109">custom_extra_functionality.py:1109</a> _ets_deductions · <a href="../../scripts/run_rolling_msr.py#L1350">run_rolling_msr.py:1350</a> net emissions read by the driver
+**Code:** <a href="../../data/custom_extra_functionality.py#L1108">custom_extra_functionality.py:1108</a> _ets_deductions · <a href="../../scripts/run_rolling_msr.py#L1405">run_rolling_msr.py:1405</a> net emissions read by the driver
 
 #### (A.15) Supply of allowances (EUA)
 
@@ -250,7 +250,7 @@
 
 **Symbols.** supply<sub>t</sub> – allowance supply per year (code: supply_by_year; supply_real in the drivers); pool_cap_mt – pool cap: model-year mean, or annual for t2 (A.22); |Y<sub>t</sub>| – number of years represented by t.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L1774">run_rolling_msr.py:1774</a> first guess (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L275">run_perfect_msr_2060.py:275</a> first guess (PF) · <a href="../../scripts/run_rolling_msr.py#L1305">run_rolling_msr.py:1305</a> passed to the LP (ETS_TNAC_WINDOW)
+**Code:** <a href="../../scripts/run_rolling_msr.py#L1839">run_rolling_msr.py:1839</a> first guess (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L275">run_perfect_msr_2060.py:275</a> first guess (PF) · <a href="../../scripts/run_rolling_msr.py#L1360">run_rolling_msr.py:1360</a> passed to the LP (ETS_TNAC_WINDOW)
 
 #### (A.16) Banking of allowances
 
@@ -261,7 +261,7 @@
 
 **Symbols.** TNAC<sup>model</sup> – bank of the model = its TNAC (LP variable TNAC_model); |Y<sub>t</sub>| – number of years represented by t; emissions, deductions – gross ETS emissions and deductions of the representative year (A.5, A.14); initial_tnac_mt – starting bank (Mt).
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1740">custom_extra_functionality.py:1740</a> TnacBalance-t · <a href="../../scripts/run_rolling_msr.py#L525">run_rolling_msr.py:525</a> Y<sub>t</sub> (period_years)
+**Code:** <a href="../../data/custom_extra_functionality.py#L1739">custom_extra_functionality.py:1739</a> TnacBalance-t · <a href="../../scripts/run_rolling_msr.py#L556">run_rolling_msr.py:556</a> Y<sub>t</sub> (period_years)
 
 #### (A.17) Allowance price
 
@@ -271,7 +271,7 @@
 
 **Symbols.** ets_tnac_price_eur_per_t_by_year – allowance price (EUR/t), stored in n.meta; dual – n.model.dual of TnacBalance-t; n_years – years of t; weightings.objective – n.investment_period_weightings.objective (Table A3).
 
-**Code:** <a href="../../scripts/solve_network.py#L2284">solve_network.py:2284</a> record_ets_results · <a href="../../scripts/solve_network.py#L2418">solve_network.py:2418</a> price recovery · <a href="../../scripts/solve_network.py#L2666">solve_network.py:2666</a> called after the solve · <a href="../../scripts/run_rolling_msr.py#L1376">run_rolling_msr.py:1376</a> read by the driver
+**Code:** <a href="../../scripts/solve_network.py#L2265">solve_network.py:2265</a> record_ets_results · <a href="../../scripts/solve_network.py#L2343">solve_network.py:2343</a> price recovery · <a href="../../scripts/solve_network.py#L2576">solve_network.py:2576</a> called after the solve · <a href="../../scripts/run_rolling_msr.py#L1431">run_rolling_msr.py:1431</a> read by the driver
 
 ### f. Other caps
 
@@ -286,7 +286,7 @@
 
 **Symbols.** ESR – Effort Sharing Regulation; L<sup>ESR-</sup> – links outside the ESR scope; ℓ(y) – ESR emissions relative to 2005; Z – year in which ℓ reaches zero (ESR_ZERO_YEAR); E<sup>ESR</sup><sub>2025</sub> – seed emissions in this scope (Mt/yr; esr_mt of the seed); EsrUncreditedRemoval – stored removals not credited to an ETS, taken out of the ESR balance (tCO<sub>2</sub>); sequestered, fossil – as in (A.8); LULUCF – land use, land-use change and forestry; HVC – high-value chemicals.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1913">custom_extra_functionality.py:1913</a> EsrCap-t · <a href="../../data/custom_extra_functionality.py#L1307">custom_extra_functionality.py:1307</a> excluded rate · <a href="../../data/custom_extra_functionality.py#L1269">custom_extra_functionality.py:1269</a> ESR_EXCLUDED_CARRIERS · <a href="../../data/custom_extra_functionality.py#L1058">custom_extra_functionality.py:1058</a> EsrUncreditedRemoval-t · <a href="../../scripts/run_rolling_msr.py#L281">run_rolling_msr.py:281</a> path constants · <a href="../../scripts/run_rolling_msr.py#L284">run_rolling_msr.py:284</a> esr_level · <a href="../../scripts/run_rolling_msr.py#L1230">run_rolling_msr.py:1230</a> non_ets_policy_env
+**Code:** <a href="../../data/custom_extra_functionality.py#L1912">custom_extra_functionality.py:1912</a> EsrCap-t · <a href="../../data/custom_extra_functionality.py#L1306">custom_extra_functionality.py:1306</a> excluded rate · <a href="../../data/custom_extra_functionality.py#L1268">custom_extra_functionality.py:1268</a> ESR_EXCLUDED_CARRIERS · <a href="../../data/custom_extra_functionality.py#L1057">custom_extra_functionality.py:1057</a> EsrUncreditedRemoval-t · <a href="../../scripts/run_rolling_msr.py#L296">run_rolling_msr.py:296</a> path constants · <a href="../../scripts/run_rolling_msr.py#L299">run_rolling_msr.py:299</a> esr_level · <a href="../../scripts/run_rolling_msr.py#L1285">run_rolling_msr.py:1285</a> non_ets_policy_env
 
 #### (A.19) Cap of a carbon market outside the pool
 
@@ -297,7 +297,7 @@
 
 **Symbols.** c – country of the outside market; scope<sup>c</sup> – scope of c: own links fully, EU-level links with c's demand share, own transport coverage; OUTSIDE_ETS_CAP_MT – its cap.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1850">custom_extra_functionality.py:1850</a> OutsideEtsCap · <a href="../../data/custom_extra_functionality.py#L619">custom_extra_functionality.py:619</a> outside credit · <a href="../../scripts/run_rolling_msr.py#L1183">run_rolling_msr.py:1183</a> outside_ets_env
+**Code:** <a href="../../data/custom_extra_functionality.py#L1849">custom_extra_functionality.py:1849</a> OutsideEtsCap · <a href="../../data/custom_extra_functionality.py#L618">custom_extra_functionality.py:618</a> outside credit · <a href="../../scripts/run_rolling_msr.py#L1235">run_rolling_msr.py:1235</a> outside_ets_env
 
 #### (A.20) Seed cap of 2025
 
@@ -307,7 +307,7 @@
 
 **Symbols.** ETS_CAP_MT – seed cap; CO2Limit – PyPSA's economy-wide CO<sub>2</sub> constraint.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1653">custom_extra_functionality.py:1653</a> EtsCap · <a href="../../data/custom_extra_functionality.py#L1678">custom_extra_functionality.py:1678</a> NonEtsCap · <a href="../../scripts/run_rolling_msr.py#L1120">run_rolling_msr.py:1120</a> seed cap · <a href="../../scripts/run_rolling_msr.py#L122">run_rolling_msr.py:122</a> SEED_BUILD_CAP · <a href="../../data/custom_extra_functionality.py#L1525">custom_extra_functionality.py:1525</a> BuildCap · <a href="../../data/custom_extra_functionality.py#L1520">custom_extra_functionality.py:1520</a> decentral heating capped · <a href="../../scripts/run_rolling_msr.py#L124">run_rolling_msr.py:124</a> SEED_OIL_HEAT · <a href="../../scripts/add_existing_baseyear.py#L2111">add_existing_baseyear.py:2111</a> existing process heat plants
+**Code:** <a href="../../data/custom_extra_functionality.py#L1652">custom_extra_functionality.py:1652</a> EtsCap · <a href="../../data/custom_extra_functionality.py#L1677">custom_extra_functionality.py:1677</a> NonEtsCap · <a href="../../scripts/run_rolling_msr.py#L1164">run_rolling_msr.py:1164</a> seed cap · <a href="../../scripts/run_rolling_msr.py#L122">run_rolling_msr.py:122</a> SEED_BUILD_CAP · <a href="../../data/custom_extra_functionality.py#L1524">custom_extra_functionality.py:1524</a> BuildCap · <a href="../../data/custom_extra_functionality.py#L1519">custom_extra_functionality.py:1519</a> decentral heating capped · <a href="../../scripts/run_rolling_msr.py#L124">run_rolling_msr.py:124</a> SEED_OIL_HEAT · <a href="../../scripts/add_existing_baseyear.py#L2076">add_existing_baseyear.py:2076</a> existing process heat plants
 
 ### g.1 The Market Stability Reserve (MSR)
 
@@ -320,15 +320,15 @@
 
 #### (A.21) EU ETS cap
 
-> <i>eu_ets_cap_mt<sub>2024</sub></i> = 1386.05; &nbsp; <i>eu_ets_cap_mt<sub>t2</sub></i> = max(<i>eu_ets_cap_mt<sub>t2−1</sub></i> − LRF<sub>t2</sub> − rebase<sub>t2</sub>, 0)<br>
-> LRF = 84 (t2 ≤ 2027), 86 (t2 ≥ 2028); rebase<sub>2026</sub> = 27<br>
+> <i>eu_ets_cap_mt<sub>t2</sub></i> = <i>cap<sup>pub</sup><sub>t2</sub></i> for 2024 ≤ t2 ≤ 2027 &nbsp; (1386.05 / 1298.13 / 1185.42 / 1099.28 Mt for t2 = 2024 / 2025 / 2026 / 2027)<br>
+> <i>eu_ets_cap_mt<sub>t2</sub></i> = max(<i>eu_ets_cap_mt<sub>t2−1</sub></i> − λ<sub>t2</sub> · R, 0) for t2 ≥ 2028; &nbsp; λ = 4.4 %; &nbsp; R = 87.924231 / 0.043 = 2044.75 Mt; &nbsp; λ · R = 89.97 Mt/yr<br>
 > <i>eu_aviation_cap_mt<sub>2025</sub></i> = 26.233; &nbsp; <i>eu_aviation_cap_mt<sub>t2</sub></i> = max(<i>eu_aviation_cap_mt<sub>t2−1</sub></i> − 1.330 · f<sub>t2</sub>, 0), &nbsp; f = 1 (t2 ≤ 2027), 4.4/4.3 (t2 ≥ 2028)
 
-**What it does.** The cap path from the published 2024 cap: the linear reduction factor of the Directive (4.3 % to 2027, 4.4 % from 2028) continues in the Directive after 2030, reaching zero in 2040. Aviation has its own cap (in the pool, A.22): 26.233 M in 2025, −1.330 M a year (COM(2025) 735), from 2028 scaled by 4.4/4.3 like the stationary factor (assumption), zero in 2045.
+**What it does.** The cap of stationary installations and maritime transport (EEA). For 2024–2027 it is the cap published by the Commission (COM(2026) 596 Table 1; 2024 also Decision (EU) 2023/1575), which already contains the rebasing of 2024 and 2026, maritime transport and the exclusion of small installations. From 2028 the cap falls each year by the linear reduction factor of Directive 2003/87/EC (Art. 9: 4.4 % from 2028) times the reference quantity R. R is the 2008–2012 average plus maritime transport 2018–2019, whose 4.3 % are 87,924,231 allowances a year (Decision (EU) 2023/1575 recital 3); the yearly falls of COM(2026) 596 Table 1 fit it. The reduction is 89.97 Mt/yr. Art. 9 sets no end year: the reduction continues after 2030; the cap is 829.37 Mt in 2030, 379.53 Mt in 2035 and zero from 2040. The published caps are history: a scenario rule (ETS_RULES lrf, Table C1) or --ets-review (Table A8) changes λ from 2028 on only. Aviation has its own cap (in the pool, A.22): 26.233 M in 2025, −1.330 M a year (COM(2025) 735), from 2028 scaled by 4.4/4.3 like the stationary factor (assumption), zero in 2045.
 
-**Symbols.** LRF – linear reduction factor (Mt/yr); rebase – one-off cap reduction; eu_aviation_cap_mt – EU aviation cap (Mt/yr); f – scaling of the aviation reduction.
+**Symbols.** cap<sup>pub</sup><sub>t2</sub> – published EU ETS cap of t2 (Mt/yr; code: EU_ETS_CAP_PUBLISHED_MT); λ<sub>t2</sub> – linear reduction factor (% of R a year; code: EU_ETS_LRF); R – reference quantity of the linear reduction (Mt; code: EU_ETS_LRF_REFERENCE_MT); eu_aviation_cap_mt – EU aviation cap (Mt/yr); f – scaling of the aviation reduction.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L298">msr_simulation.py:298</a> eu_ets_cap_mt · <a href="../../scripts/msr_simulation.py#L170">msr_simulation.py:170</a> anchor · <a href="../../scripts/msr_simulation.py#L334">msr_simulation.py:334</a> eu_aviation_cap_mt · <a href="../../scripts/msr_simulation.py#L321">msr_simulation.py:321</a> aviation constants
+**Code:** <a href="../../scripts/msr_simulation.py#L312">msr_simulation.py:312</a> eu_ets_cap_mt · <a href="../../scripts/msr_simulation.py#L171">msr_simulation.py:171</a> published caps, λ, R · <a href="../../scripts/msr_simulation.py#L298">msr_simulation.py:298</a> annual reduction λ · R · <a href="../../scripts/msr_simulation.py#L347">msr_simulation.py:347</a> eu_aviation_cap_mt · <a href="../../scripts/msr_simulation.py#L334">msr_simulation.py:334</a> aviation constants
 
 #### (A.22) Pool cap
 
@@ -337,11 +337,11 @@
 > GB linked with --ets-transport: <i>outside_ets_cap_mt<sup>GB</sup><sub>t2</sub></i> = legislated cap + UK maritime for t2 ≤ 2027; &nbsp; = <i>ceiling<sub>t2</sub></i> (62.2 / 59.5 / 57.6 for t2 = 2028 / 2029 / 2030); &nbsp; = <i>UK_MSR_SHARE · (eu_ets_cap_mt<sub>t2</sub> + eu_aviation_cap_mt<sub>t2</sub>)</i> for t2 ≥ 2031<br>
 > <i>linked_cap_mt<sub>t2</sub></i> = <i>outside_ets_cap_mt<sup>GB</sup><sub>t2</sub></i> with GB linked, else 0
 
-**What it does.** Cap of the allowance pool: the EU cap, the EU aviation cap (with --ets-transport) and the caps of the linked Swiss and UK systems. To 2030 the linked caps are the legislated ones; after 2030 the Swiss cap, and the UK cap without --ets-transport, follow the EU cap's relative path. With GB linked and --ets-transport (the current runs) the UK cap follows the linking agreement (draft legal text of 26 November 2026, UK Parliament deposited paper DEP2026-0718, Art. 8). In 2028–2030 it is the agreement's ceiling, 62.2 / 59.5 / 57.6 M (Art. 8(1)), which includes international maritime (Table A6). The UK sets its own cap at or below the ceiling and has not yet set it, so the model takes the ceiling (assumption). From 2031 the UK cap is at most 7.1 % of the EU cap for the jointly covered activities (Art. 8(3)); the model takes UK_MSR_SHARE = 6.7 %, the share of the UK reserve in the EU reserve flows (A.28), of the EU stationary and aviation caps (assumption): 52.3 Mt in 2031, 28.9 Mt in 2035, 0.4 Mt in 2040 (only the aviation cap is left). In 2025–2027 the legislated UK cap with the domestic maritime addition applies. With --uk-linked GB is in the pool from 2025, although the link is to operate from 1 January 2028 (UK-EU linking agreement, agreed 20 November 2026; assumption). The UK cap linked_cap_mt is passed to the MSR separately: the EU MSR decides without it (A.24, A.30), and the UK reserve is fed from it (A.28). The Swiss cap stays in the EU part (simplification: about 0.3 % of the pool cap). With --investment-booster the pool also gets 133.3 Mt/yr in 2028–2030 (400 Mt, COM(2026) 616 Art. 10cc(1)), which come from reserves outside this cap.
+**What it does.** Cap of the allowance pool: the EU cap, the EU aviation cap (with --ets-transport) and the caps of the linked Swiss and UK systems. To 2030 the linked caps are the legislated ones; after 2030 the Swiss cap, and the UK cap without --ets-transport, follow the EU cap's relative path. With GB linked and --ets-transport (the current runs) the UK cap follows the linking agreement (draft legal text of 26 November 2026, UK Parliament deposited paper DEP2026-0718, Art. 8). In 2028–2030 it is the agreement's ceiling, 62.2 / 59.5 / 57.6 M (Art. 8(1)), which includes international maritime (Table A6). The UK sets its own cap at or below the ceiling and has not yet set it, so the model takes the ceiling (assumption). From 2031 the UK cap is at most 7.1 % of the EU cap for the jointly covered activities (Art. 8(3)); the model takes UK_MSR_SHARE = 6.7 %, the share of the UK reserve in the EU reserve flows (A.28), of the EU stationary and aviation caps (assumption): 50.8 Mt in 2031, 26.3 Mt in 2035, 0.4 Mt in 2040 (only the aviation cap is left). In 2025–2027 the legislated UK cap with the domestic maritime addition applies. With --uk-linked GB is in the pool from 2025, although the link is to operate from 1 January 2028 (UK-EU linking agreement, agreed 20 November 2026; assumption). The UK cap linked_cap_mt is passed to the MSR separately: the EU MSR decides without it (A.24, A.30), and the UK reserve is fed from it (A.28). The Swiss cap stays in the EU part (simplification: about 0.3 % of the pool cap). With --investment-booster the pool also gets 133.3 Mt/yr in 2028–2030 (400 Mt, COM(2026) 616 Art. 10cc(1)), which come from reserves outside this cap.
 
 **Symbols.** CH – Switzerland (Swiss ETS); GB – Great Britain (UK ETS, linked with --uk-linked); linked_cap_mt – UK cap left out by the EU MSR (msr_outside_countries: the linked countries without CH); ceiling<sub>t2</sub> – UK cap ceiling of the linking agreement, Art. 8(1) (UK_LINKED_CAP_CEILING_MT; Mt/yr); M – million allowances.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L257">run_rolling_msr.py:257</a> pool_cap_mt · <a href="../../scripts/run_rolling_msr.py#L243">run_rolling_msr.py:243</a> linked_cap_mt · <a href="../../scripts/run_rolling_msr.py#L249">run_rolling_msr.py:249</a> msr_outside_countries · <a href="../../scripts/run_rolling_msr.py#L169">run_rolling_msr.py:169</a> outside_ets_cap_mt · <a href="../../scripts/run_rolling_msr.py#L146">run_rolling_msr.py:146</a> legislated caps · <a href="../../scripts/run_rolling_msr.py#L166">run_rolling_msr.py:166</a> UK_LINKED_CAP_CEILING_MT
+**Code:** <a href="../../scripts/run_rolling_msr.py#L269">run_rolling_msr.py:269</a> pool_cap_mt · <a href="../../scripts/run_rolling_msr.py#L255">run_rolling_msr.py:255</a> linked_cap_mt · <a href="../../scripts/run_rolling_msr.py#L261">run_rolling_msr.py:261</a> msr_outside_countries · <a href="../../scripts/run_rolling_msr.py#L175">run_rolling_msr.py:175</a> outside_ets_cap_mt · <a href="../../scripts/run_rolling_msr.py#L146">run_rolling_msr.py:146</a> legislated caps · <a href="../../scripts/run_rolling_msr.py#L172">run_rolling_msr.py:172</a> UK_LINKED_CAP_CEILING_MT
 
 #### (A.23) Preliminary auction and free allocation
 
@@ -353,7 +353,7 @@
 
 **Symbols.** prelim_auction_mt – preliminary auction; free_allocated_mt – free allocation; eu_cap_mt – EU part of the pool cap (EU stationary and aviation caps, booster, Swiss cap); cbam_factor – share of the free allocation of CBAM goods still given.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L440">msr_simulation.py:440</a> free_allocation_mt · <a href="../../scripts/msr_simulation.py#L422">msr_simulation.py:422</a> cbam_factor · <a href="../../scripts/msr_simulation.py#L561">msr_simulation.py:561</a>
+**Code:** <a href="../../scripts/msr_simulation.py#L459">msr_simulation.py:459</a> free_allocation_mt · <a href="../../scripts/msr_simulation.py#L441">msr_simulation.py:441</a> cbam_factor · <a href="../../scripts/msr_simulation.py#L584">msr_simulation.py:584</a>
 
 #### (A.24) Intake decision
 
@@ -366,7 +366,7 @@
 
 **Symbols.** decision_mt – intake decision; intake_rate_for_year – intake rate; TNAC<sub>EU</sub> – EU TNAC (Mt); linked_tnac_mt – UK part of the TNAC (A.30).
 
-**Code:** <a href="../../scripts/msr_simulation.py#L466">msr_simulation.py:466</a> intake_decision_mt · <a href="../../scripts/msr_simulation.py#L411">msr_simulation.py:411</a> decision_tnac_mt · <a href="../../scripts/msr_simulation.py#L65">msr_simulation.py:65</a> thresholds
+**Code:** <a href="../../scripts/msr_simulation.py#L487">msr_simulation.py:487</a> intake_decision_mt · <a href="../../scripts/msr_simulation.py#L430">msr_simulation.py:430</a> decision_tnac_mt · <a href="../../scripts/msr_simulation.py#L63">msr_simulation.py:63</a> thresholds
 
 #### (A.25) Intake
 
@@ -376,7 +376,7 @@
 
 **Symbols.** intake_mt – intake.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L565">msr_simulation.py:565</a>
+**Code:** <a href="../../scripts/msr_simulation.py#L588">msr_simulation.py:588</a>
 
 #### (A.26) Release
 
@@ -387,7 +387,7 @@
 
 **Symbols.** release_decision_mt – release decision; outtake_mt – release; msr_stock_mt – MSR holdings.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L577">msr_simulation.py:577</a>
+**Code:** <a href="../../scripts/msr_simulation.py#L600">msr_simulation.py:600</a>
 
 #### (A.27) Cancellation
 
@@ -397,7 +397,7 @@
 
 **Symbols.** cancellation_mt – invalidated allowances.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L592">msr_simulation.py:592</a>
+**Code:** <a href="../../scripts/msr_simulation.py#L619">msr_simulation.py:619</a>
 
 #### (A.28) MSR holdings and UK reserve
 
@@ -412,7 +412,7 @@
 
 **Symbols.** msr_stock_mt – EU MSR holdings; S, uk_msr_stock_mt – UK reserve holdings (Mt); uk_intake_mt, uk_outtake_mt – UK reserve intake and release (Mt/yr); uk_endowment_mt – increase of the endowment, withheld from UK auctions (Mt/yr); E<sub>t2</sub> – endowment of the UK reserve at the end of t2 (uk_msr_endowment_mt; Mt); uk_withheld_mt – net withholding from UK auctions (Mt/yr); linked_cap_mt – UK cap (A.22); M – million allowances.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L615">msr_simulation.py:615</a> EU reserve · <a href="../../scripts/msr_simulation.py#L619">msr_simulation.py:619</a> UK reserve · <a href="../../scripts/msr_simulation.py#L449">msr_simulation.py:449</a> uk_msr_endowment_mt · <a href="../../scripts/msr_simulation.py#L156">msr_simulation.py:156</a> UK_MSR constants
+**Code:** <a href="../../scripts/msr_simulation.py#L644">msr_simulation.py:644</a> EU reserve · <a href="../../scripts/msr_simulation.py#L648">msr_simulation.py:648</a> UK reserve · <a href="../../scripts/msr_simulation.py#L468">msr_simulation.py:468</a> uk_msr_endowment_mt · <a href="../../scripts/msr_simulation.py#L154">msr_simulation.py:154</a> UK_MSR constants
 
 #### (A.29) Allowances auctioned
 
@@ -422,7 +422,7 @@
 
 **Symbols.** auctioned_mt – allowances auctioned.
 
-**Code:** <a href="../../scripts/msr_simulation.py#L640">msr_simulation.py:640</a>
+**Code:** <a href="../../scripts/msr_simulation.py#L669">msr_simulation.py:669</a>
 
 #### (A.30) TNAC
 
@@ -436,7 +436,7 @@
 
 **Symbols.** tnac_mt – TNAC of the pool; emissions_mt – allowance demand of the pool; linked_tnac_mt – part of the TNAC held in the UK (Mt); linked_emissions_mt – annual allowance demand in GB (Mt/yr); linked_model_mt<sub>t</sub> – the same per model year, from the solved network (Mt/yr); λ<sub>t,l</sub> – GB share of link l; σ<sup>GB</sup><sub>t,k</sub> – GB share of the demand served by EU-level carrier k (country_shares; cf. A.3); region(l), k(l) – as in (A.2).
 
-**Code:** <a href="../../scripts/msr_simulation.py#L647">msr_simulation.py:647</a> · <a href="../../scripts/msr_simulation.py#L785">msr_simulation.py:785</a> initial state · <a href="../../scripts/msr_simulation.py#L124">msr_simulation.py:124</a> published values · <a href="../../scripts/run_rolling_msr.py#L216">run_rolling_msr.py:216</a> seed_state (UK bank) · <a href="../../scripts/run_rolling_msr.py#L203">run_rolling_msr.py:203</a> UK_BANK_END_2025_MT · <a href="../../scripts/ets_workflow.py#L501">ets_workflow.py:501</a> linked_ets_emissions_by_period_mt · <a href="../../scripts/run_rolling_msr.py#L572">run_rolling_msr.py:572</a> simulate_msr
+**Code:** <a href="../../scripts/msr_simulation.py#L676">msr_simulation.py:676</a> · <a href="../../scripts/msr_simulation.py#L821">msr_simulation.py:821</a> initial state · <a href="../../scripts/msr_simulation.py#L122">msr_simulation.py:122</a> published values · <a href="../../scripts/run_rolling_msr.py#L228">run_rolling_msr.py:228</a> seed_state (UK bank) · <a href="../../scripts/run_rolling_msr.py#L215">run_rolling_msr.py:215</a> UK_BANK_END_2025_MT · <a href="../../scripts/ets_workflow.py#L514">ets_workflow.py:514</a> linked_ets_emissions_by_period_mt · <a href="../../scripts/run_rolling_msr.py#L603">run_rolling_msr.py:603</a> simulate_msr
 
 #### Translation between model years and calendar years
 
@@ -451,7 +451,7 @@
 
 **Symbols.** x<sub>t</sub> – midpoint of the calendar years of model year t (year; 2026.5 for 2025, 2030 for 2030); L – line through the midpoints (Mt/yr); c – last committed model year before the window (rolling; anchor in window_annual); net_real<sub>t</sub> – net_model_mt of the model year (Mt/yr); emissions_mt – annual demand passed to the MSR step (Mt/yr); previous – "line": last annual value before t (start_value; the last committed year in window_annual; Mt/yr); k – "line": position of the year in Y<sub>t</sub>; n – "line": number of years of t; slope – "line": annual change (Mt/yr per year).
 
-**Code:** <a href="../../scripts/msr_simulation.py#L746">msr_simulation.py:746</a> interpolate_midpoint · <a href="../../scripts/msr_simulation.py#L682">msr_simulation.py:682</a> interpolate_period_emissions ("line") · <a href="../../scripts/msr_simulation.py#L679">msr_simulation.py:679</a> INTERPOLATION_METHODS · <a href="../../scripts/run_rolling_msr.py#L546">run_rolling_msr.py:546</a> window_annual · <a href="../../scripts/run_rolling_msr.py#L432">run_rolling_msr.py:432</a> INTERPOLATION (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L536">run_perfect_msr_2060.py:536</a> --interpolation (perfect foresight)
+**Code:** <a href="../../scripts/msr_simulation.py#L778">msr_simulation.py:778</a> interpolate_midpoint · <a href="../../scripts/msr_simulation.py#L714">msr_simulation.py:714</a> interpolate_period_emissions ("line") · <a href="../../scripts/msr_simulation.py#L711">msr_simulation.py:711</a> INTERPOLATION_METHODS · <a href="../../scripts/run_rolling_msr.py#L577">run_rolling_msr.py:577</a> window_annual · <a href="../../scripts/run_rolling_msr.py#L461">run_rolling_msr.py:461</a> INTERPOLATION (rolling) · <a href="../../cluster/run_perfect_msr_2060.py#L536">run_perfect_msr_2060.py:536</a> --interpolation (perfect foresight)
 
 #### (A.32) Supply and TNAC per model year
 
@@ -461,7 +461,7 @@
 
 **Symbols.** msr_supply – supply returned by the MSR; msr_tnac – translated MSR TNAC.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L805">run_rolling_msr.py:805</a> · <a href="../../cluster/run_perfect_msr_2060.py#L210">run_perfect_msr_2060.py:210</a> msr_response
+**Code:** <a href="../../scripts/run_rolling_msr.py#L836">run_rolling_msr.py:836</a> · <a href="../../cluster/run_perfect_msr_2060.py#L210">run_perfect_msr_2060.py:210</a> msr_response
 
 #### (A.33) Supply update
 
@@ -473,7 +473,7 @@
 
 **Symbols.** k – iteration; f<sub>t</sub> – step factor (secant_factor; perfect foresight: relaxation); r<sub>t</sub> – residual: MSR supply minus the supply guess; msr_supply<sub>t</sub> – supply issued by the MSR (A.32); q – ratio of successive steps.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L592">run_rolling_msr.py:592</a> secant_factor · <a href="../../scripts/run_rolling_msr.py#L892">run_rolling_msr.py:892</a> secant step · <a href="../../cluster/run_perfect_msr_2060.py#L429">run_perfect_msr_2060.py:429</a> perfect foresight
+**Code:** <a href="../../scripts/run_rolling_msr.py#L623">run_rolling_msr.py:623</a> secant_factor · <a href="../../scripts/run_rolling_msr.py#L931">run_rolling_msr.py:931</a> secant step · <a href="../../cluster/run_perfect_msr_2060.py#L429">run_perfect_msr_2060.py:429</a> perfect foresight
 
 #### (A.34) Convergence
 
@@ -488,7 +488,7 @@
 
 **Symbols.** model_raw, msr_raw – TNAC of the model and of the MSR without the floor at zero; gap – model minus MSR TNAC, less the inherited gap; inherited – gap handed on by an earlier window; fixed point – the MSR issues the supply the model was given; GtC – gigatonnes of carbon; P1, P2 – first and second model year of the window.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L821">run_rolling_msr.py:821</a> gap rule · <a href="../../scripts/run_rolling_msr.py#L344">run_rolling_msr.py:344</a> lookahead_swing · <a href="../../scripts/run_rolling_msr.py#L818">run_rolling_msr.py:818</a> fixed point · <a href="../../scripts/run_rolling_msr.py#L310">run_rolling_msr.py:310</a> tolerances · <a href="../../scripts/run_rolling_msr.py#L850">run_rolling_msr.py:850</a> limit cycle · <a href="../../cluster/run_perfect_msr_2060.py#L388">run_perfect_msr_2060.py:388</a> perfect foresight: gap · <a href="../../cluster/run_perfect_msr_2060.py#L422">run_perfect_msr_2060.py:422</a> perfect foresight: test
+**Code:** <a href="../../scripts/run_rolling_msr.py#L852">run_rolling_msr.py:852</a> gap rule · <a href="../../scripts/run_rolling_msr.py#L359">run_rolling_msr.py:359</a> lookahead_swing · <a href="../../scripts/run_rolling_msr.py#L849">run_rolling_msr.py:849</a> fixed point · <a href="../../scripts/run_rolling_msr.py#L325">run_rolling_msr.py:325</a> tolerances · <a href="../../scripts/run_rolling_msr.py#L885">run_rolling_msr.py:885</a> limit cycle · <a href="../../cluster/run_perfect_msr_2060.py#L388">run_perfect_msr_2060.py:388</a> perfect foresight: gap · <a href="../../cluster/run_perfect_msr_2060.py#L422">run_perfect_msr_2060.py:422</a> perfect foresight: test
 
 #### (A.35) Band jump (rolling only)
 
@@ -500,7 +500,7 @@
 
 **Symbols.** drift – same-sign changes of the P1 TNAC between successive iterations (Mt, raw, not scaled by the step factor); rate – the latest of them; q – ratio of successive changes; m – stretch factor of the last demand change; net, previous_net – net_real of this and the previous iteration; P1 – first model year of the window (y1).
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L651">run_rolling_msr.py:651</a> · <a href="../../scripts/run_rolling_msr.py#L668">run_rolling_msr.py:668</a> extend_to_target
+**Code:** <a href="../../scripts/run_rolling_msr.py#L682">run_rolling_msr.py:682</a> · <a href="../../scripts/run_rolling_msr.py#L699">run_rolling_msr.py:699</a> extend_to_target
 
 <div class="fig"><img src="figure_1.svg" width="100%" alt="Figure 1">
 <div class="tcap">Figure A1. Iterative coupling of the optimisation with the MSR simulation.</div></div>
@@ -518,7 +518,7 @@
 
 **Symbols.** P1 – first model year of the window; P1<sup>+</sup> – next window; K – installed capacities.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L1867">run_rolling_msr.py:1867</a> commit P1, hand the bank on · <a href="../../scripts/run_rolling_msr.py#L717">run_rolling_msr.py:717</a> iterate_window · <a href="../../scripts/run_rolling_msr.py#L1260">run_rolling_msr.py:1260</a> window_overlay (brownfield)
+**Code:** <a href="../../scripts/run_rolling_msr.py#L1931">run_rolling_msr.py:1931</a> commit P1, hand the bank on · <a href="../../scripts/run_rolling_msr.py#L748">run_rolling_msr.py:748</a> iterate_window · <a href="../../scripts/run_rolling_msr.py#L1315">run_rolling_msr.py:1315</a> window_overlay (brownfield)
 
 <div class="fig"><img src="figure_2.svg" width="100%" alt="Figure 2">
 <div class="tcap">Figure A2. Perfect and myopic foresight.</div></div>
@@ -539,7 +539,7 @@
 
 **Symbols.** share(t2) – legal share in calendar year t2 (–); saf – minimum share of sustainable aviation fuel (SAF) in aviation kerosene, ReFuelEU Aviation (REFUELEU_SAF; –); synthetic – minimum share of synthetic aviation fuel, part of the SAF share (REFUELEU_SYNTHETIC; –); cut – GHG intensity reduction of FuelEU Maritime (FUELEU_GHG_CUT; –); shipping<sub>t</sub> – required non-fossil share of all shipping energy of model year t (–); κ<sup>ship</sup> – maritime coverage share (MARITIME_ETS_COVERAGE; –); GHG – greenhouse gas.
 
-**Code:** <a href="../../scripts/run_rolling_msr.py#L398">run_rolling_msr.py:398</a> REFUELEU_SAF · <a href="../../scripts/run_rolling_msr.py#L399">run_rolling_msr.py:399</a> REFUELEU_SYNTHETIC · <a href="../../scripts/run_rolling_msr.py#L400">run_rolling_msr.py:400</a> FUELEU_GHG_CUT · <a href="../../scripts/run_rolling_msr.py#L413">run_rolling_msr.py:413</a> fuel_mandates · <a href="../../scripts/run_rolling_msr.py#L1685">run_rolling_msr.py:1685</a> TRANSPORT_FUEL_MANDATES (apply_policy_options) · <a href="../../scripts/ets_workflow.py#L68">ets_workflow.py:68</a> MARITIME_ETS_COVERAGE
+**Code:** <a href="../../scripts/run_rolling_msr.py#L413">run_rolling_msr.py:413</a> REFUELEU_SAF · <a href="../../scripts/run_rolling_msr.py#L414">run_rolling_msr.py:414</a> REFUELEU_SYNTHETIC · <a href="../../scripts/run_rolling_msr.py#L422">run_rolling_msr.py:422</a> FUELEU_GHG_CUT · <a href="../../scripts/run_rolling_msr.py#L442">run_rolling_msr.py:442</a> fuel_mandates · <a href="../../scripts/run_rolling_msr.py#L1745">run_rolling_msr.py:1745</a> TRANSPORT_FUEL_MANDATES (apply_policy_options) · <a href="../../scripts/ets_workflow.py#L68">ets_workflow.py:68</a> MARITIME_ETS_COVERAGE
 
 <div class="tcap">Table A7. Mandate shares per model year (A.37), in %.</div>
 
@@ -555,7 +555,7 @@
 
 **Symbols.** kerosene<sub>t</sub> – kerosene used for aviation in the representative year of t, fossil, biogenic and synthetic (MWh); bio_kero<sub>t</sub> – biogenic oil moved to aviation by the zero-rating links "bio kerosene for aviation" (MWh); FtClaimAviation<sub>t</sub> – Fischer-Tropsch fuel claimed for aviation, LP variable FtClaimAviation-t (MWh); saf<sub>t</sub>, synthetic<sub>t</sub> – mandate shares (A.37; –); SAF – sustainable aviation fuel.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L1994">custom_extra_functionality.py:1994</a> _transport_fuel_mandates · <a href="../../data/custom_extra_functionality.py#L1995">custom_extra_functionality.py:1995</a> TRANSPORT_FUEL_MANDATES · <a href="../../data/custom_extra_functionality.py#L2050">custom_extra_functionality.py:2050</a> SafMandate-t · <a href="../../data/custom_extra_functionality.py#L2051">custom_extra_functionality.py:2051</a> SyntheticMandate-t
+**Code:** <a href="../../data/custom_extra_functionality.py#L1993">custom_extra_functionality.py:1993</a> _transport_fuel_mandates · <a href="../../data/custom_extra_functionality.py#L1994">custom_extra_functionality.py:1994</a> TRANSPORT_FUEL_MANDATES · <a href="../../data/custom_extra_functionality.py#L2049">custom_extra_functionality.py:2049</a> SafMandate-t · <a href="../../data/custom_extra_functionality.py#L2050">custom_extra_functionality.py:2050</a> SyntheticMandate-t
 
 #### (A.39) FuelEU Maritime and Fischer-Tropsch claims
 
@@ -566,7 +566,7 @@
 
 **Symbols.** oil<sub>t</sub>, LNG<sub>t</sub>, ammonia<sub>t</sub>, methanol<sub>t</sub> – fuel used by the links "shipping oil" (fossil, biogenic and synthetic), "shipping LNG", "shipping ammonia", "shipping methanol", weighted sum over T<sub>t</sub> (MWh); bio_ship<sub>t</sub> – biogenic oil moved to shipping by the zero-rating links "bio shipping oil" (MWh); FtClaimShipping<sub>t</sub> – Fischer-Tropsch fuel claimed for shipping, LP variable FtClaimShipping-t (MWh); FT<sub>t</sub> – Fischer-Tropsch fuel output (MWh); η<sub>l</sub> – efficiency of Fischer-Tropsch link l (MWh fuel/MWh input); LNG – liquefied natural gas.
 
-**Code:** <a href="../../data/custom_extra_functionality.py#L2060">custom_extra_functionality.py:2060</a> ShippingMandate-t · <a href="../../data/custom_extra_functionality.py#L2041">custom_extra_functionality.py:2041</a> FtClaims-t · <a href="../../scripts/run_rolling_msr.py#L977">run_rolling_msr.py:977</a> run suffix _fm
+**Code:** <a href="../../data/custom_extra_functionality.py#L2059">custom_extra_functionality.py:2059</a> ShippingMandate-t · <a href="../../data/custom_extra_functionality.py#L2040">custom_extra_functionality.py:2040</a> FtClaims-t · <a href="../../scripts/run_rolling_msr.py#L1021">run_rolling_msr.py:1021</a> run suffix _fm
 
 ### i. ETS review proposal (option)
 
@@ -574,7 +574,7 @@
 
 <div class="tcap">Table A8. Rules under --ets-review.</div>
 
-<table><tr><th style="width:16%">Item</th><th style="width:20%">Current law (default)</th><th style="width:34%">--ets-review</th><th style="width:30%">Basis</th></tr><tr><td>Linear reduction factor (A.21)</td><td>4.4 % (86 Mt/yr) from 2028, cap 0 in 2040</td><td>3.7 % in 2031–2035, 1.7 % from 2036, of the same reference (86 / 0.044 = 1954.5 Mt): −72.3, then −33.2 Mt/yr; cap 849.1 Mt in 2030, 487.5 in 2035, 321.3 in 2040, 0 from 2050</td><td>Art. 9; the fallback to 2.7 % from 2036 without international credits (Art. 9b(4)) is not modelled</td></tr><tr><td>Aviation cap (A.21)</td><td>−1.330 Mt/yr, scaled by 4.4/4.3 from 2028</td><td>−1.330 Mt/yr scaled by LRF / 4.3 % from 2031</td><td>assumption</td></tr><tr><td>Carbon removals</td><td>credit from 2040, cap 50 → 100 Mt/yr (A.7)</td><td>250 Mt over 2031–2040 as the credit cap (A.6)–(A.7): 2 Mt in 2031 rising to 48 Mt in 2040, then to 100 Mt in 2060; credit from model year 2030; no extra supply</td><td>Art. 9c(1),(4); after 2040 assumption. Operators' own BioCCS (e.g. the kiln biomass capture, section c) counts within the same capped credit, so it reduces the remaining volume one to one (Art. 9c(5), Art. 14(1a)); not modelled: its limit to the installation's own fossil emissions, the Commission as buyer and the cancellation of the units (Art. 9c(6)), the 10 Mt contingency (Art. 9c(2))</td></tr><tr><td>MSR intake (A.24)–(A.25)</td><td>24 % to 2030, then 12 %; band 833–1096 Mt</td><td>12 % from 2028; band 833–946.6 Mt (upper threshold / (1 − 0.12)); from 2029 the threshold falls by 4 % a year (799.7 Mt in 2029, 510.4 Mt in 2040), also after 2040</td><td>Art. 2(2); from 2028: detailed explanation of the proposal</td></tr><tr><td>MSR release (A.26)</td><td>100 Mt below 400 Mt</td><td>lower threshold 400 Mt, new buffer 300 Mt: release = 400 − TNAC between 300 and 400 Mt, 100 Mt below 300 Mt; from 2029 thresholds, buffer and release fall by 4 % a year (2040: 245.1, 183.8 and 61.3 Mt), also after 2040</td><td>Art. 2(2)–(3): "From 2029, ... shall decrease annually by 4 %, rounded to the nearest million, as specified in the Annex", with no end year; the Annex table runs 2028–2040, so the decline after 2040 is our reading of the text (assumption). The model does not round to whole millions (difference below 0.5 Mt)</td></tr><tr><td>Invalidation (A.27)</td><td>MSR holdings above 400 Mt</td><td>above 700 Mt from 2027</td><td>not in COM(2026) 616: COM(2026) 153 as adopted (PE-CONS 67/26), from its entry into force, assumed before the 2027 invalidation</td></tr><tr><td>Start TNAC (A.30)</td><td>published TNAC end of 2025</td><td>same bank; from the 2028 decision the MSR decides on the EU TNAC minus 173 Mt (net aviation demand 2012–2023)</td><td>Art. 2(1); 173 Mt and 2028: detailed explanation of the proposal</td></tr></table>
+<table><tr><th style="width:16%">Item</th><th style="width:20%">Current law (default)</th><th style="width:34%">--ets-review</th><th style="width:30%">Basis</th></tr><tr><td>Linear reduction factor (A.21)</td><td>4.4 % of R = 2044.75 Mt (89.97 Mt/yr) from 2028; cap 829.37 Mt in 2030, 379.53 in 2035, 0 from 2040</td><td>3.7 % in 2031–2035, 1.7 % from 2036, of the same reference R: −75.66, then −34.76 Mt/yr; cap 829.4 Mt in 2030 (as current law), 451.1 in 2035, 277.3 in 2040, 103.5 in 2045, 0 from 2048</td><td>Art. 9; the fallback to 2.7 % from 2036 without international credits (Art. 9b(4)) is not modelled</td></tr><tr><td>Aviation cap (A.21)</td><td>−1.330 Mt/yr, scaled by 4.4/4.3 from 2028</td><td>−1.330 Mt/yr scaled by LRF / 4.3 % from 2031</td><td>assumption</td></tr><tr><td>Carbon removals</td><td>credit from 2040, cap 50 → 100 Mt/yr (A.7)</td><td>250 Mt over 2031–2040 as the credit cap (A.6)–(A.7): 2 Mt in 2031 rising to 48 Mt in 2040, then to 100 Mt in 2060; credit from model year 2030; no extra supply</td><td>Art. 9c(1),(4); after 2040 assumption. Operators' own BioCCS (e.g. the kiln biomass capture, section c) counts within the same capped credit, so it reduces the remaining volume one to one (Art. 9c(5), Art. 14(1a)); not modelled: its limit to the installation's own fossil emissions, the Commission as buyer and the cancellation of the units (Art. 9c(6)), the 10 Mt contingency (Art. 9c(2))</td></tr><tr><td>MSR intake (A.24)–(A.25)</td><td>24 % to 2030, then 12 %; band 833–1096 Mt</td><td>12 % from 2028; band 833–946.6 Mt (upper threshold / (1 − 0.12)); from 2029 the threshold falls by 4 % a year (799.7 Mt in 2029, 510.4 Mt in 2040), also after 2040</td><td>Art. 2(2); from 2028: detailed explanation of the proposal</td></tr><tr><td>MSR release (A.26)</td><td>100 Mt below 400 Mt</td><td>lower threshold 400 Mt, new buffer 300 Mt: release = 400 − TNAC between 300 and 400 Mt, 100 Mt below 300 Mt; from 2029 thresholds, buffer and release fall by 4 % a year (2040: 245.1, 183.8 and 61.3 Mt), also after 2040</td><td>Art. 2(2)–(3): "From 2029, ... shall decrease annually by 4 %, rounded to the nearest million, as specified in the Annex", with no end year; the Annex table runs 2028–2040, so the decline after 2040 is our reading of the text (assumption). The model does not round to whole millions (difference below 0.5 Mt)</td></tr><tr><td>Invalidation (A.27)</td><td>MSR holdings above 400 Mt</td><td>above 700 Mt from 2027</td><td>not in COM(2026) 616: COM(2026) 153 as adopted (PE-CONS 67/26), from its entry into force, assumed before the 2027 invalidation</td></tr><tr><td>Start TNAC (A.30)</td><td>published TNAC end of 2025</td><td>same bank; from the 2028 decision the MSR decides on the EU TNAC minus 173 Mt (net aviation demand 2012–2023)</td><td>Art. 2(1); 173 Mt and 2028: detailed explanation of the proposal</td></tr></table>
 
 ## B. Status in the current runs
 
@@ -593,7 +593,7 @@
 <li>Industry transition limit (INDUSTRY_TRANSITION_LIMIT=1, or &lt;share&gt;[,&lt;share 2030&gt;]): per sector, the low-carbon routes built in a model year may serve at most 25 % of the sector's demand of that model year, 10 % in 2030 (assumption: a sector takes at least 20 years, about one reinvestment cycle of large plants; few first-of-a-kind plants by 2030). Sectors: steel, cement, HVC, hydrogen (H2 for industry plus the H2 of the ammonia demand), gas and solid biomass for industry, and each heat band. A capture unit counts with the product whose emissions it captures. Only the fossil capture of the kiln ("cement emission CC") counts; the biogenic capture is bounded by it (section c). Multi-period solves from 2030; conventional plants and electrolysis are not limited.</li>
 </ul>
 
-**Code:** <a href="../../scripts/solve_network.py#L606">solve_network.py:606</a> allow_industry_retirement · <a href="../../scripts/solve_network.py#L589">solve_network.py:589</a> INDUSTRY_RETIREMENT_CARRIERS · <a href="../../scripts/solve_network.py#L661">solve_network.py:661</a> transition shares · <a href="../../scripts/solve_network.py#L665">solve_network.py:665</a> INDUSTRY_TRANSITION_ROUTES · <a href="../../scripts/solve_network.py#L840">solve_network.py:840</a> add_industry_transition_limit · <a href="../../scripts/add_existing_baseyear.py#L2185">add_existing_baseyear.py:2185</a> existing crackers
+**Code:** <a href="../../scripts/solve_network.py#L575">solve_network.py:575</a> allow_industry_retirement · <a href="../../scripts/solve_network.py#L558">solve_network.py:558</a> INDUSTRY_RETIREMENT_CARRIERS · <a href="../../scripts/solve_network.py#L633">solve_network.py:633</a> transition shares · <a href="../../scripts/solve_network.py#L638">solve_network.py:638</a> INDUSTRY_TRANSITION_ROUTES · <a href="../../scripts/solve_network.py#L836">solve_network.py:836</a> add_industry_transition_limit · <a href="../../scripts/add_existing_baseyear.py#L2154">add_existing_baseyear.py:2154</a> existing crackers
 
 <div class="tcap">Table B1. Active equations.</div>
 
@@ -614,10 +614,17 @@ pixi run python cluster/run_perfect_msr_2060.py --configfile (as above) \
 
 <div class="tcap">Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py; perfect foresight: cluster/run_perfect_msr_2060.py).</div>
 
-<table><tr><th>Option</th><th>Effect</th><th>Driver</th></tr><tr><td>--ets-transport</td><td>aviation (intra-EEA) and maritime in the EU ETS with their coverage shares (Table A6); EU aviation allowances in the pool cap (A.22). Required: the cap is in real units and needs the whole ETS scope</td><td>both</td></tr><tr><td>--uk-linked</td><td>GB in the EU ETS pool over the whole horizon, with its 2025 bank (A.22, A.30); with --ets-transport the UK cap follows the linking agreement (A.22) and GB maritime covers half of the UK international voyages from 2028 (Table A6); the EU MSR decides without the UK part, and a UK reserve mirrors it from 2028 (A.28); removal credit cap × 1.067 (A.7)</td><td>both</td></tr><tr><td>--non-ets-policy</td><td>Effort Sharing cap (A.18) and the caps of carbon markets outside the pool (A.19)</td><td>both</td></tr><tr><td>--efuel-zero-rating</td><td>zero-rating of e-fuels from DAC or biogenic CO<sub>2</sub> (A.9)–(A.10)</td><td>both</td></tr><tr><td>--fossil-ccu-charge</td><td>charge on fossil CO<sub>2</sub> captured but not stored (A.11)–(A.13)</td><td>both</td></tr><tr><td>--gap-tol</td><td>tolerance of the convergence test in Mt, default 50 (A.34); run suffix _gt&lt;tol&gt;swr (rolling), _gt&lt;tol&gt; (perfect foresight)</td><td>both</td></tr><tr><td>--interpolation {midpoint, line}</td><td>annual allowance demand from the model-year means (A.31): midpoint (the default of both drivers, rolling and perfect foresight; line through the model-year midpoints, each model year rescaled to its mean; run suffix _im) or line (the earlier method, kept as an option; run names without _im)</td><td>both</td></tr><tr><td>--ets-review</td><td>cap, MSR and carbon-removal rules of the Commission's proposal COM(2026) 616 (section i, Table A8); off by default; run suffix _rve (_rvd: also the bank 173 Mt lower from the start; _rvc: 173 Mt taken from the TNAC already for the 2026 decision, 100 Mt minimum intake; _rv: also the 250 Mt as extra supply)</td><td>both</td></tr><tr><td>--fuel-mandates</td><td>ReFuelEU Aviation and FuelEU Maritime fuel mandates in every multi-period solve (A.37)–(A.39); off by default; run suffix _fm</td><td>both</td></tr><tr><td>--investment-booster</td><td>Industrial Decarbonisation Bank, phase 1 (COM(2026) 616 Art. 10cc(1)): 400 Mt of extra supply in 2028–2030, whose revenue pays a uniform premium per tonne of CO<sub>2</sub> avoided by new industrial plants over 10 years; the premium is iterated until the payments meet the budget (scripts/industrial_bank.py); existing plants on the supported routes get the same premium in the objective, unpaid, so that replacing them earns nothing (perfect foresight: the 2025 plants only); off by default; run suffix _ib</td><td>both</td></tr><tr><td>--industrial-bank-ccfds</td><td>phase 2 (Art. 10cc(2)): 400 Mt within the cap in 2031–2040, same premium per build period instead of contracts for difference; off by default; run suffix _ccfd</td><td>both</td></tr><tr><td>--industrial-bank-rule allowance</td><td>pays one allowance per tonne avoided instead of the money budget; run suffix _al</td><td>both</td></tr><tr><td>--industrial-bank-baseline &lt;json&gt;</td><td>pays only the tonnes above a run without the bank; run suffix _add</td><td>both</td></tr><tr><td>--industrial-bank-wacc-cut &lt;x&gt;</td><td>supported plants financed x percentage points below the WACC of the cost data over their lifetime (test assumption); run suffix _wc&lt;x&gt;</td><td>both</td></tr><tr><td>--warm-start &lt;suffix&gt;</td><td>the converged supply of run &lt;base&gt;_&lt;suffix&gt; (base = run.name of the configuration) as the first guess per window (e.g. a coarser temporal resolution first)</td><td>rolling</td></tr><tr><td>--resume-from &lt;suffix&gt; --resume-windows &lt;n&gt;</td><td>take over the first n committed windows of run &lt;base&gt;_&lt;suffix&gt; and continue with this run's options</td><td>rolling</td></tr><tr><td>--initial-guess</td><td>first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser; also gives the first industrial bank premiums)</td><td>perfect foresight</td></tr><tr><td>--skip-final</td><td>no final solve at the tighter barrier tolerance</td><td>perfect foresight</td></tr><tr><td>--seq-limit</td><td>CO<sub>2</sub> sequestration limit per year (JSON), overriding the configuration</td><td>both</td></tr><tr><td>--no-credit</td><td>no removal credit (A.6)–(A.8); run suffix _nocr</td><td>both</td></tr><tr><td>env ESR_ZERO_YEAR=&lt;year&gt;</td><td>year in which the Effort Sharing path reaches zero (A.18), default 2050; runs with 2050 carry the suffix _ez50</td><td>both</td></tr><tr><td>env ETS_CREDIT_CAP_SCALE=&lt;x&gt;</td><td>scales the cap on the removal credit (A.7); run suffix _cs&lt;x&gt;</td><td>both</td></tr><tr><td>env ETS_NO_INVALIDATION=1</td><td>sensitivity: the MSR invalidates no allowances (A.27); off by default; run suffix _noinv</td><td>both</td></tr><tr><td>env ETS_RULES=&lt;json&gt;</td><td>single cap and MSR rules of a scenario, {rule: {year: value}}, each from its year on instead of the rule of current law or of --ets-review: lrf (% a year, A.21; also scales the aviation cap), msr-upper-threshold (Mt) and msr-intake-rate (% of the TNAC) (A.24; the band then ends at threshold / (1 − rate)), msr-lower-threshold and msr-release (Mt, A.26), msr-invalidation-threshold (Mt, A.27), removal-credit-from (year, A.6; a changed lrf does not move it). Years from 2027; a value set here has no yearly decline. Off by default; run suffix _rules&lt;hash&gt;</td><td>both</td></tr><tr><td>env ESR_NO_REMOVALS=1</td><td>stored removals not credited to an ETS do not lower the Effort Sharing emissions (A.18); run suffix _esrnr</td><td>both</td></tr><tr><td>env INDUSTRY_EARLY_RETIREMENT=&lt;year&gt;</td><td>minimum load of industrial plants only in their build period, plants older than &lt;year&gt; counted as built then (section B); run tag _er, to be given in --tag (the drivers stop without it)</td><td>both</td></tr><tr><td>env INDUSTRY_TRANSITION_LIMIT=1 or &lt;share&gt;[,&lt;share 2030&gt;]</td><td>new low-carbon industrial routes per model year at most this share of the sector's demand, default 25 % and 10 % in 2030 (section B); run tag _itl, to be given in --tag</td><td>both</td></tr></table>
+<table><tr><th>Option</th><th>Effect</th><th>Driver</th></tr><tr><td>--ets-transport</td><td>aviation (intra-EEA) and maritime in the EU ETS with their coverage shares (Table A6); EU aviation allowances in the pool cap (A.22). Required: the cap is in real units and needs the whole ETS scope</td><td>both</td></tr><tr><td>--uk-linked</td><td>GB in the EU ETS pool over the whole horizon, with its 2025 bank (A.22, A.30); with --ets-transport the UK cap follows the linking agreement (A.22) and GB maritime covers half of the UK international voyages from 2028 (Table A6); the EU MSR decides without the UK part, and a UK reserve mirrors it from 2028 (A.28); removal credit cap × 1.067 (A.7)</td><td>both</td></tr><tr><td>--non-ets-policy</td><td>Effort Sharing cap (A.18) and the caps of carbon markets outside the pool (A.19)</td><td>both</td></tr><tr><td>--efuel-zero-rating</td><td>zero-rating of e-fuels from DAC or biogenic CO<sub>2</sub> (A.9)–(A.10)</td><td>both</td></tr><tr><td>--fossil-ccu-charge</td><td>charge on fossil CO<sub>2</sub> captured but not stored (A.11)–(A.13)</td><td>both</td></tr><tr><td>--gap-tol</td><td>tolerance of the convergence test in Mt, default 50 (A.34); run suffix _gt&lt;tol&gt;swr (rolling), _gt&lt;tol&gt; (perfect foresight)</td><td>both</td></tr><tr><td>--interpolation {midpoint, line}</td><td>annual allowance demand from the model-year means (A.31): midpoint (the default of both drivers, rolling and perfect foresight; line through the model-year midpoints, each model year rescaled to its mean; run suffix _im) or line (the earlier method, kept as an option; run names without _im)</td><td>both</td></tr><tr><td>--ets-review</td><td>cap, MSR and carbon-removal rules of the Commission's proposal COM(2026) 616 (section i, Table A8); off by default; run suffix _rve (_rvd: also the bank 173 Mt lower from the start; _rvc: 173 Mt taken from the TNAC already for the 2026 decision, 100 Mt minimum intake; _rv: also the 250 Mt as extra supply)</td><td>both</td></tr><tr><td>--fuel-mandates</td><td>ReFuelEU Aviation and FuelEU Maritime fuel mandates in every multi-period solve (A.37)–(A.39); off by default; run suffix _fm</td><td>both</td></tr><tr><td>--investment-booster</td><td>Industrial Decarbonisation Bank, phase 1 (COM(2026) 616 Art. 10cc(1)): 400 Mt of extra supply in 2028–2030, whose revenue pays a uniform premium per tonne of CO<sub>2</sub> avoided by new industrial plants over 10 years; the premium is iterated until the payments meet the budget (scripts/industrial_bank.py); existing plants on the supported routes get the same premium in the objective, unpaid, so that replacing them earns nothing (perfect foresight: the 2025 plants only); off by default; run suffix _ib</td><td>both</td></tr><tr><td>--industrial-bank-ccfds</td><td>phase 2 (Art. 10cc(2)): 400 Mt within the cap in 2031–2040, same premium per build period instead of contracts for difference; off by default; run suffix _ccfd</td><td>both</td></tr><tr><td>--industrial-bank-rule allowance</td><td>pays one allowance per tonne avoided instead of the money budget; run suffix _al</td><td>both</td></tr><tr><td>--industrial-bank-baseline &lt;json&gt;</td><td>pays only the tonnes above a run without the bank; run suffix _add</td><td>both</td></tr><tr><td>--industrial-bank-wacc-cut &lt;x&gt;</td><td>supported plants financed x percentage points below the WACC of the cost data over their lifetime (test assumption); run suffix _wc&lt;x&gt;</td><td>both</td></tr><tr><td>--warm-start &lt;suffix&gt;</td><td>the converged supply of run &lt;base&gt;_&lt;suffix&gt; (base = run.name of the configuration) as the first guess per window (e.g. a coarser temporal resolution first)</td><td>rolling</td></tr><tr><td>--resume-from &lt;suffix&gt; --resume-windows &lt;n&gt;</td><td>take over the first n committed windows of run &lt;base&gt;_&lt;suffix&gt; and continue with this run's options</td><td>rolling</td></tr><tr><td>--initial-guess</td><td>first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser; also gives the first industrial bank premiums)</td><td>perfect foresight</td></tr><tr><td>--skip-final</td><td>no final solve at the tighter barrier tolerance</td><td>perfect foresight</td></tr><tr><td>--seq-limit</td><td>CO<sub>2</sub> sequestration limit per year (JSON), overriding the configuration</td><td>both</td></tr><tr><td>--no-credit</td><td>no removal credit (A.6)–(A.8); run suffix _nocr</td><td>both</td></tr><tr><td>env ESR_ZERO_YEAR=&lt;year&gt;</td><td>year in which the Effort Sharing path reaches zero (A.18), default 2050; runs with 2050 carry the suffix _ez50</td><td>both</td></tr><tr><td>env ETS_CREDIT_CAP_SCALE=&lt;x&gt;</td><td>scales the cap on the removal credit (A.7); run suffix _cs&lt;x&gt;</td><td>both</td></tr><tr><td>env ETS_NO_INVALIDATION=1</td><td>sensitivity: the MSR invalidates no allowances (A.27); off by default; run suffix _noinv</td><td>both</td></tr><tr><td>env ETS_RULES=&lt;json&gt;</td><td>single cap and MSR rules of a scenario, {rule: {year: value}}, each from its year on instead of the rule of current law or of --ets-review: lrf (% a year of R, A.21; acts from 2028, the caps to 2027 are published; also scales the aviation cap), msr-upper-threshold (Mt) and msr-intake-rate (% of the TNAC) (A.24; the band then ends at threshold / (1 − rate)), msr-lower-threshold and msr-release (Mt, A.26), msr-invalidation-threshold (Mt, A.27), removal-credit-from (year, A.6; a changed lrf does not move it). Years from 2027; a value set here has no yearly decline. Off by default; run suffix _rules&lt;hash&gt;</td><td>both</td></tr><tr><td>env ESR_NO_REMOVALS=1</td><td>stored removals not credited to an ETS do not lower the Effort Sharing emissions (A.18); run suffix _esrnr</td><td>both</td></tr><tr><td>env INDUSTRY_EARLY_RETIREMENT=&lt;year&gt;</td><td>minimum load of industrial plants only in their build period, plants older than &lt;year&gt; counted as built then (section B); run tag _er, to be given in --tag (the drivers stop without it)</td><td>both</td></tr><tr><td>env INDUSTRY_TRANSITION_LIMIT=1 or &lt;share&gt;[,&lt;share 2030&gt;]</td><td>new low-carbon industrial routes per model year at most this share of the sector's demand, default 25 % and 10 % in 2030 (section B); run tag _itl, to be given in --tag</td><td>both</td></tr></table>
 
 ## D. Changes in this version
 
+<p>Version 25 (2026-12-29), compared with version 24:</p>
+<ul>
+<li>EU ETS cap (A.21): the published caps 2024–2027 (COM(2026) 596 Table 1), then −4.4 % of the reference 2044.75 Mt (89.97 Mt/yr, Decision (EU) 2023/1575 recital 3) from 2028, zero from 2040; before: from the 2024 cap with −84 / −86 Mt/yr and a −27 Mt rebasing in 2026.</li>
+<li>Table A8: the review factors apply to the same reference (−75.66, then −34.76 Mt/yr; before: −72.3 and −33.2 of 1954.5 Mt); review cap zero from 2048 (before: 2050).</li>
+<li>Pool cap (A.22): UK cap from 2031 follows the new EU cap (50.8 Mt in 2031, 26.3 Mt in 2035).</li>
+<li>Table C1: the scenario rule lrf changes the cap from 2028 on only.</li>
+</ul>
 <p>Version 24 (2026-12-28), compared with version 23:</p>
 <ul>
 <li>Section c: process emissions of lime, chemicals and ferroalloys from the national inventories (21.2 Mt/yr in 2024) added to the covered carriers, with their own paragraph.</li>

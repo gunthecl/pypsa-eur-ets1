@@ -239,15 +239,18 @@ def test_aviation_cap_published_figures_and_zero():
 
 def test_review_cap_follows_the_proposed_linear_reduction(monkeypatch):
     monkeypatch.setattr(msr, "REVIEW_2026", True)
-    ref = msr.REVIEW_LRF_REFERENCE_MT
-    assert msr.eu_ets_cap_mt(2030) == pytest.approx(849.051745)  # unchanged to 2030
+    ref = msr.EU_ETS_LRF_REFERENCE_MT
+    assert all(  # unchanged to 2030
+        msr.eu_ets_cap_mt(y) == msr.eu_ets_cap_mt(y, review=False)
+        for y in range(2024, 2031)
+    )
     assert msr.eu_ets_cap_mt(2030) - msr.eu_ets_cap_mt(2031) == pytest.approx(
         0.037 * ref
     )
     assert msr.eu_ets_cap_mt(2035) - msr.eu_ets_cap_mt(2036) == pytest.approx(
         0.017 * ref
     )
-    assert msr.eu_ets_cap_mt(2049) > 0 and msr.eu_ets_cap_mt(2050) == 0
+    assert msr.eu_ets_cap_mt(2047) > 0 and msr.eu_ets_cap_mt(2048) == 0
 
 
 def test_review_msr_thresholds_decline_from_2029(monkeypatch):
@@ -350,7 +353,7 @@ def test_rules_lrf_from_its_year_on(monkeypatch, review):
     monkeypatch.setattr(msr, "REVIEW_2026", review)
     plain = {y: msr.eu_ets_cap_mt(y) for y in range(2026, 2061)}
     _set_rules(monkeypatch, lrf={"2031": 3.0, "2036": 2})
-    ref = msr.REVIEW_LRF_REFERENCE_MT
+    ref = msr.EU_ETS_LRF_REFERENCE_MT
     assert all(msr.eu_ets_cap_mt(y) == plain[y] for y in range(2026, 2031))
     assert msr.eu_ets_cap_mt(2030) - msr.eu_ets_cap_mt(2031) == pytest.approx(
         0.03 * ref
@@ -513,3 +516,22 @@ def test_uk_msr_mirrors_releases_and_keeps_the_eu_reserve_of_2029():
         assert r.uk_outtake_mt == pytest.approx(0.067 * r.outtake_mt)
     eu_2029 = next(r.state.msr_stock_mt for r in res if r.year == 2029)
     assert res[-1].state.eu_msr_reference_mt == pytest.approx(eu_2029)
+
+
+def test_cap_published_through_2027_then_linear_factor(monkeypatch):
+    # COM(2026) 596 Table 1; 4.4 % of the reference from 2028 (Art. 9)
+    assert msr.eu_ets_cap_mt(2025) == pytest.approx(1298.127514)
+    assert msr.eu_ets_cap_mt(2027) == pytest.approx(1099.279241)
+    step = msr.eu_ets_cap_mt(2027) - msr.eu_ets_cap_mt(2028)
+    assert step == pytest.approx(87.924231 * 44 / 43)
+    assert msr.eu_ets_cap_mt(2039) > 0 and msr.eu_ets_cap_mt(2040) == 0
+    # published years stay as they are under a scenario rule, which acts from 2028
+    _set_rules(monkeypatch, lrf=2.0)
+    assert msr.eu_ets_cap_mt(2027) == pytest.approx(1099.279241)
+    assert msr.eu_aviation_cap_mt(2027) == pytest.approx(23.572850)
+    assert msr.eu_ets_cap_mt(2027) - msr.eu_ets_cap_mt(2028) == pytest.approx(
+        0.02 * msr.EU_ETS_LRF_REFERENCE_MT
+    )
+    assert msr.eu_aviation_cap_mt(2027) - msr.eu_aviation_cap_mt(2028) == pytest.approx(
+        1.330226 * 2 / 4.3
+    )

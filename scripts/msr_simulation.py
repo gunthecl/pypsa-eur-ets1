@@ -47,13 +47,11 @@ given year on, see rule() below.
 Data:
   - MSR stock at the end of 2025: 400 Mt, the holdings on 1 January 2026 after
     that day's invalidation (C/2026/2957).
-  - The EU ETS cap is a fixed, exogenous trajectory set by the Linear Reduction
-    Factor (LRF): -84 Mt/yr through 2027, -86 Mt/yr from 2028, plus a one-off
-    -27 Mt rebasing in 2026, anchored at the published 2024 cap (1,386.051745 Mt,
-    European Commission - already includes that year's -90 Mt rebasing and
-    +78.4 Mt maritime-transport addition). See eu_ets_cap_mt() below. The cap is
-    a different quantity from the allowance SUPPLY fed into the PyPSA solve
-    (the cap minus MSR intake plus releases) - see
+  - The EU ETS cap is a fixed, exogenous trajectory: the published caps of
+    2024-2027 (COM(2026) 596 Table 1), then the Linear Reduction Factor of
+    4.4 % of the reference quantity a year (90.0 Mt). See eu_ets_cap_mt()
+    below. The cap is a different quantity from the allowance SUPPLY fed into
+    the PyPSA solve (the cap minus MSR intake plus releases) - see
     scripts/run_rolling_msr.py's module docstring for how the two relate.
 """
 
@@ -163,22 +161,30 @@ UK_MSR_ADJUSTMENT_YEAR = 2034
 
 # --- Real EU ETS cap trajectory (Linear Reduction Factor), MtCO2 ---
 # This is the FIXED, exogenous cap - NOT the iterated supply guess fed into PyPSA
-# as ETS_CAP_MT. Anchored at the real published 2024
-# cap; -84 Mt/yr through 2027, -86 Mt/yr from 2028, plus a one-off -27 Mt
-# rebasing in 2026 (Fit-for-55 revision).
-EU_ETS_CAP_BASE_YEAR = 2024
-EU_ETS_CAP_BASE_MT = 1386.051745  # European Commission published 2024 cap
-EU_ETS_ONEOFF_REBASING_MT = {
-    2026: 27.0
-}  # 2024's own -90Mt rebasing is already baked into the base
+# as ETS_CAP_MT. Stationary installations and maritime transport, EEA.
+# 2024-2027 as published (COM(2026) 596 Table 1; 2024: Decision (EU) 2023/1575),
+# with the rebasing of 2024 and 2026, maritime and the small-installation
+# exclusions. From 2028 the cap falls each year by the linear factor (Directive
+# Art. 9: 4.4 % from 2028) times the reference quantity, the 2008-2012 average
+# plus maritime 2018-2019, whose 4.3 % are 87,924,231 a year (Decision (EU)
+# 2023/1575 recital 3; the yearly falls in COM(2026) 596 Table 1 fit it).
+EU_ETS_CAP_PUBLISHED_MT = {
+    2024: 1386.051745,
+    2025: 1298.127514,
+    2026: 1185.420090,
+    2027: 1099.279241,
+}
+EU_ETS_CAP_BASE_YEAR = min(EU_ETS_CAP_PUBLISHED_MT)
+EU_ETS_LRF_REFERENCE_MT = 87.924231 / 0.043
+EU_ETS_LRF = 0.044
 
 
 # --- Commission proposal COM(2026) 616 of 17 July 2026 (ETS Directive
 # 2003/87/EC and MSR Decision (EU) 2015/1814), source except for the invalidation:
 # https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:52026PC0616
 # Cap: Art. 1(12)(b) (Art. 9): linear factor 3.7 % in 2031-2035 and 1.7 %
-# from 2036; the factor applies to the unchanged Art. 9 reference, i.e. the
-# one of today's 4.4 % (86 Mt/yr). Not modelled: 2.7 % from 2036 without
+# from 2036; the factor applies to the unchanged Art. 9 reference
+# (EU_ETS_LRF_REFERENCE_MT). Not modelled: 2.7 % from 2036 without
 # international credits (Art. 9b(4)), the 260 Mt for international credits
 # 2036-2040 (Art. 9b(1)), the waste incineration cap increase (Art. 9).
 # MSR: Art. 2(2) intake 12 %, band 833-947 Mt; Art. 2(3) release = 400 Mt -
@@ -199,7 +205,6 @@ EU_ETS_ONEOFF_REBASING_MT = {
 # cap instead, up to the same volume in 2031-2040 (run_rolling_msr.
 # REVIEW_CREDIT_MAX_REAL_MT); the 10 Mt contingency of Art. 9c(2) not modelled.
 REVIEW_2026 = False
-REVIEW_LRF_REFERENCE_MT = 86.0 / 0.044  # cap reference of the linear reduction
 REVIEW_LRF = {2031: 0.037, 2036: 0.017}  # from the year given on
 REVIEW_MSR_FROM_YEAR = 2028  # 12 % intake rate, lower buffer
 REVIEW_DECLINE_FROM_YEAR = 2029  # thresholds, buffer and release -4 %/yr
@@ -221,10 +226,12 @@ INVESTMENT_BOOSTER_MT = (400.0, range(2028, 2031))
 # {"lrf": {"2031": 3.0}, "msr-intake-rate": {"2031": 24}}. A value holds from its
 # year until the rule's next year, instead of the rule of current law or of the
 # review proposal (whose 4 % yearly decline does not apply to it); a plain number
-# holds from RULES_FROM_YEAR on. Earlier years are history: the cap of 2026 and the
-# intake decision of May 2026 are published. Allowed range per rule:
+# holds from RULES_FROM_YEAR on. Earlier years are history: the intake decision of
+# May 2026 is published, and so are the caps through 2027, so "lrf" acts from 2028
+# (a value for 2027 holds from 2028). Allowed range per rule:
 RULES = {
-    "lrf": (0.0, 20.0),  # linear reduction, % per year of REVIEW_LRF_REFERENCE_MT
+    # linear reduction, % a year of EU_ETS_LRF_REFERENCE_MT
+    "lrf": (0.0, 20.0),
     "msr-upper-threshold": (0.0, 5000.0),  # Mt
     "msr-lower-threshold": (0.0, 5000.0),  # Mt
     "msr-intake-rate": (0.0, 99.0),  # % of the TNAC
@@ -290,9 +297,7 @@ def _changed_lrf(year: int, review: bool | None = None) -> float | None:
 
 def _eu_ets_annual_reduction_mt(year: int, review: bool | None = None) -> float:
     lrf = _changed_lrf(year, review)
-    if lrf is not None:
-        return lrf * REVIEW_LRF_REFERENCE_MT
-    return 84.0 if year <= 2027 else 86.0
+    return (EU_ETS_LRF if lrf is None else lrf) * EU_ETS_LRF_REFERENCE_MT
 
 
 def extra_supply_mt(year: int) -> float:
@@ -306,24 +311,23 @@ def extra_supply_mt(year: int) -> float:
 
 def eu_ets_cap_mt(year: int, review: bool | None = None) -> float:
     """
-    Real EU ETS cap (MtCO2) for `year`, via the Linear Reduction Factor
-    trajectory anchored at the real published 2024 cap. Not valid before 2024.
+    Real EU ETS cap (MtCO2) for `year`: published through 2027, then reduced by
+    the Linear Reduction Factor. Not valid before 2024.
 
-    The LRF is only actually legislated through 2030 (Phase 4 ends there); EU
-    law does not yet specify a Phase 5 trajectory. As an explicit
-    assumption, years beyond 2030 continue the same 2028-2030 rate (-86 Mt/yr)
-    indefinitely, floored at 0 once that would otherwise go negative (around
-    2039-2040) - not a real legislated figure, an extrapolation assumption.
+    Under current law the 4.4 % (90.0 Mt/yr) continue after 2030 (Art. 9 sets no
+    end), floored at 0 (2040). The published caps are history: scenario rules
+    and the review proposal change the cap from 2028 on only.
     review: True or False for the plain review proposal or current law; default:
     the rules of the run (REVIEW_2026 and ETS_RULES).
     """
     if year < EU_ETS_CAP_BASE_YEAR:
         raise ValueError(f"eu_ets_cap_mt only covers year >= {EU_ETS_CAP_BASE_YEAR}")
-    cap = EU_ETS_CAP_BASE_MT
-    for y in range(EU_ETS_CAP_BASE_YEAR + 1, year + 1):
-        cap -= _eu_ets_annual_reduction_mt(y, review)
-        cap -= EU_ETS_ONEOFF_REBASING_MT.get(y, 0.0)
-        cap = max(cap, 0.0)
+    last = max(EU_ETS_CAP_PUBLISHED_MT)
+    if year <= last:
+        return EU_ETS_CAP_PUBLISHED_MT[year]
+    cap = EU_ETS_CAP_PUBLISHED_MT[last]
+    for y in range(last + 1, year + 1):
+        cap = max(cap - _eu_ets_annual_reduction_mt(y, review), 0.0)
     return cap
 
 
@@ -350,8 +354,10 @@ def eu_aviation_cap_mt(year: int) -> float:
     if year < EU_AVIATION_CAP_BASE_YEAR:
         return cap + EU_AVIATION_ANNUAL_REDUCTION_MT
     for y in range(EU_AVIATION_CAP_BASE_YEAR + 1, year + 1):
-        lrf = _changed_lrf(y)
-        scale = lrf / 0.043 if lrf is not None else (1.0 if y <= 2027 else 4.4 / 4.3)
+        scale = 1.0
+        if y > max(EU_ETS_CAP_PUBLISHED_MT):
+            lrf = _changed_lrf(y)
+            scale = (EU_ETS_LRF if lrf is None else lrf) / 0.043
         cap -= EU_AVIATION_ANNUAL_REDUCTION_MT * scale
     return max(cap, 0.0)
 
