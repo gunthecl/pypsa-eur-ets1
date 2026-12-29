@@ -493,19 +493,15 @@ def _interp(anchors: dict[int, float], x: int, before: float | None = None) -> f
     return anchors[lo] + (anchors[hi] - anchors[lo]) * (x - lo) / (hi - lo)
 
 
-def _review(review: bool | None) -> bool:
-    return msr.REVIEW_2026 if review is None else review
-
-
-def credit_max_real_mt(period: int, review: bool | None = None) -> float:
+def credit_max_real_mt(period: int) -> float:
     """
     Credit cap (real Mt/yr) of a period, from the CREDIT_MAX_REAL_MT anchors
-    (review rules, default msr.REVIEW_2026: the mean of
+    (review rules, msr.REVIEW_2026: the mean of
     REVIEW_CREDIT_MAX_REAL_MT over the period's years), times
     ETS_CREDIT_CAP_SCALE (sensitivity tests; default 1).
     """
     scale = float(os.environ.get("ETS_CREDIT_CAP_SCALE", "1"))
-    if _review(review):
+    if msr.REVIEW_2026:
         years = period_years(period)
         return scale * sum(map(review_credit_max_annual_mt, years)) / len(years)
     return scale * _interp(CREDIT_MAX_REAL_MT, period)
@@ -516,18 +512,18 @@ def review_credit_max_annual_mt(year: int) -> float:
     return _interp(REVIEW_CREDIT_MAX_REAL_MT, year, before=0.0)
 
 
-def credit_from_year(review: bool | None = None) -> int:
+def credit_from_year() -> int:
     """
     First period year of the removal credit: the year the current-law EU cap
-    reaches 0 (2040); under the review rules (default msr.REVIEW_2026) the
+    reaches 0 (2040); under the review rules (msr.REVIEW_2026) the
     first period whose years (t-2..t+2) reach the first year of
     REVIEW_CREDIT_MAX_REAL_MT (2029, so from period 2030). ETS_RULES can set
     another year (removal-credit-from); a changed LRF does not move it.
     """
-    year = msr.rule("removal-credit-from", 2100) if review is None else None
+    year = msr.rule("removal-credit-from", 2100)
     if year is not None:
         return int(year)
-    if _review(review):
+    if msr.REVIEW_2026:
         return min(REVIEW_CREDIT_MAX_REAL_MT) - 2
     return next(
         y for y in range(2025, 2101) if msr.eu_ets_cap_mt(y, review=False) <= 0.0
@@ -976,13 +972,12 @@ class RollingRun:
         self.horizons = [int(y) for y in config["planning_horizons"]]
         self.windows = list(zip(self.horizons[:-1], self.horizons[1:]))
         self.efuel_zero_rating = bool(getattr(args, "efuel_zero_rating", False))
-        # _ef: e-fuels from DAC/biogenic CO2 zero-rated in the ETS; _bm: with
-        # biomethane zero-rated as well (default, ETS_BIOMETHANE_ZERO_RATING)
+        # _ef: e-fuels zero-rated in the ETS; _bm: with biomethane zero-rated as
+        # well (default, ETS_BIOMETHANE_ZERO_RATING); _fc: the fossil CCU
+        # source charge, on in every ETS solve, kept in the name of the
+        # zero-rating runs
         bm = os.environ.get("ETS_BIOMETHANE_ZERO_RATING", "1") == "1"
-        ef = ("_ef_bm" if bm else "_ef") if self.efuel_zero_rating else ""
-        # _fc: fossil CO2 captured but not stored charged at the source
-        self.fossil_ccu_charge = bool(getattr(args, "fossil_ccu_charge", False))
-        ef += "_fc" if self.fossil_ccu_charge else ""
+        ef = ("_ef_bm_fc" if bm else "_ef_fc") if self.efuel_zero_rating else ""
         # _ukl: GB linked to the EU ETS (one pool) instead of its own cap
         self.uk_linked = bool(getattr(args, "uk_linked", False))
         self.linked_shares = (
@@ -1271,34 +1266,11 @@ class RollingRun:
             f"{ {y: {c: round(v, 1) for c, v in cap.items()} for y, cap in caps.items()} }",
             flush=True,
         )
-        # removal credit as for the EU ETS under current law (the review
-        # proposal does not apply to these markets), from the year the EU cap
-        # reaches 0: the EU credit cap scaled by the country's 2030 cap
-        # relative to the EU 2030 cap
-        credit_years = [
-            int(y) for y in years if int(y) >= credit_from_year(review=False)
-        ]
-        credit = {
-            str(y): {
-                c: credit_max_real_mt(y, review=False)
-                * outside_ets_cap_mt(c, 2030, self.ets_transport)
-                / msr.eu_ets_cap_mt(2030, review=False)
-                for c in OUTSIDE_ETS_COUNTRIES
-            }
-            for y in credit_years
-        }
-        if credit:
-            print(
-                f"[rolling-msr] UK removal credit cap (Mt/yr, model scope): "
-                f"{ {y: {c: round(v, 2) for c, v in m.items()} for y, m in credit.items()} }",
-                flush=True,
-            )
         return {
             "OUTSIDE_ETS_CAP_MT": json.dumps(caps),
             "OUTSIDE_ETS_COUNTRY_SHARE": json.dumps(
                 w.country_shares(self.shared, self.horizons, OUTSIDE_ETS_COUNTRIES)
             ),
-            "OUTSIDE_ETS_CREDIT_MAX_MT": json.dumps(credit),
         }
 
     def non_ets_policy_env(self) -> dict[str, str]:
@@ -1573,18 +1545,12 @@ def parse_args():
     parser.add_argument(
         "--efuel-zero-rating",
         action="store_true",
-        help="zero-rate e-fuels made from CO2 of direct air capture or biogenic capture "
-        "in the EU ETS (ETS_EFUEL_ZERO_RATING), jointly bounded with the removal "
-        "credits so no captured tonne counts twice (run and seed suffix _ef); "
-        "biomethane burnt by ETS users zero-rated too unless "
-        "ETS_BIOMETHANE_ZERO_RATING=0 (suffix _ef_bm)",
-    )
-    parser.add_argument(
-        "--fossil-ccu-charge",
-        action="store_true",
-        help="charge fossil CO2 captured but not stored at its source in the EU ETS "
-        "(ETS_FOSSIL_CCU_CHARGE), with e-fuels made from it zero-rated; replaces "
-        "the ban on fossil CO2 in fuels (run and seed suffix _fc)",
+        help="zero-rate e-fuels burnt by ETS users (ETS_EFUEL_ZERO_RATING) made from "
+        "CO2 of direct air capture, biogenic capture or fossil capture charged at "
+        "its source (the source charge is on in every ETS solve), jointly bounded "
+        "with the removal credit so no captured tonne counts twice; biomethane "
+        "zero-rated too unless ETS_BIOMETHANE_ZERO_RATING=0 (run and seed suffix "
+        "_ef_bm_fc, _ef_fc)",
     )
     parser.add_argument(
         "--non-ets-policy",
@@ -1731,8 +1697,8 @@ def industrial_bank(rr: RollingRun, premiums=None, handouts=None) -> ib.Bank | N
 
 def apply_policy_options(rr: RollingRun, args) -> None:
     """
-    Scope and environment of --ets-transport, --efuel-zero-rating and
-    --fossil-ccu-charge (also used by cluster/run_perfect_msr_2060.py, which
+    Scope and environment of --ets-transport and --efuel-zero-rating (also
+    used by cluster/run_perfect_msr_2060.py, which
     reads pool_cap_mt from this module). Before rr.seed().
     """
     global LINKED_TRANSPORT
@@ -1765,8 +1731,6 @@ def apply_policy_options(rr: RollingRun, args) -> None:
             os.environ[key] = rr.env[key]
     if rr.efuel_zero_rating:
         rr.env["ETS_EFUEL_ZERO_RATING"] = "1"
-    if rr.fossil_ccu_charge:
-        rr.env["ETS_FOSSIL_CCU_CHARGE"] = "1"
     if rr.fuel_mandates:
         rr.env["TRANSPORT_FUEL_MANDATES"] = json.dumps(fuel_mandates(rr.horizons))
         print(

@@ -32,7 +32,8 @@ def toy_network() -> pypsa.Network:
     """
     One node in DE with fixed flows: DAC removes 10 t/h from the atmosphere
     into storage, SMR CC captures 4 t/h of fossil CO2, 9 t/h are sequestered
-    (2045: 20, 4, 15), so the credit is min(DAC, sequestered - fossil).
+    (2045: 20, 4, 15), so the credit is min(DAC, sequestered); the fossil
+    CO2 not stored is charged at its source (_fossil_ccu_constraints).
     """
     n = pypsa.Network()
     n.set_snapshots(range(HOURS))
@@ -144,8 +145,8 @@ def credit_by_period(
 def test_sparse_credit_equals_dense(monkeypatch):
     dense, dense_rows = credit_by_period(monkeypatch, sparse=False)
     sparse, sparse_rows = credit_by_period(monkeypatch, sparse=True)
-    # 3 snapshots x weight 2: 2040 min(60, 54 - 24) = 30, 2045 min(120, 90 - 24) = 66
-    assert dense == pytest.approx({2040: 30.0, 2045: 66.0})
+    # 3 snapshots x weight 2: 2040 min(60, 54) = 54, 2045 min(120, 90) = 90
+    assert dense == pytest.approx({2040: 54.0, 2045: 90.0})
     assert sparse == pytest.approx(dense)
     # dense rows: one entry per link and snapshot (+ credit); sparse rows: one per
     # snapshot of the auxiliary rate (+ credit), whatever the number of links
@@ -157,9 +158,9 @@ def test_sparse_rates_only_in_credit_periods(monkeypatch):
     # credit from 2045 only: the auxiliary rates exist for the 2045 snapshots,
     # none for 2040 (they would only add rows and columns there)
     credits, _ = credit_by_period(monkeypatch, sparse=True, periods=[2045])
-    assert credits == pytest.approx({2045: 66.0})
+    assert credits == pytest.approx({2045: 90.0})
     n = LAST_MODEL["n"]
-    for name in ["EtsRemovalRate", "Co2SequesteredRate", "FossilCaptureRate"]:
+    for name in ["EtsRemovalRate", "Co2SequesteredRate"]:
         periods = n.model[name].indexes["snapshot"].get_level_values("period")
         assert set(periods) == {2045}
         assert len(periods) == HOURS

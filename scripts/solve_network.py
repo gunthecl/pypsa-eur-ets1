@@ -2348,7 +2348,7 @@ def record_ets_results(n: pypsa.Network, condition) -> None:
     # Mt over the solved snapshots: removals credited against the cap
     # (ETS_CREDIT_REMOVALS) and zero-rated e-fuels from DAC/biogenic CO2
     # (ETS_EFUEL_ZERO_RATING) are subtracted from the gross ETS emissions,
-    # fossil CO2 captured but not stored (ETS_FOSSIL_CCU_CHARGE) is added
+    # fossil CO2 captured but not stored (always on) is added
     for pattern, key in [
         (r"EtsRemovalCredit.*", "ets_removal_credit_mt"),
         (r"EtsEfuelZeroRating(-\d{4})?", "ets_efuel_zero_rating_mt"),

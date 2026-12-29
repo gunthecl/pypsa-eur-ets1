@@ -404,14 +404,6 @@ def test_review_credit_cap(monkeypatch):
     assert env["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2030"
 
 
-def test_outside_credit_keeps_current_law(monkeypatch):
-    # markets outside the pool (UK, Swiss ETS) keep the current-law credit
-    monkeypatch.setattr(msr, "REVIEW_2026", True)
-    assert r.credit_from_year() == 2029
-    assert r.credit_from_year(review=False) == 2040
-    assert r.credit_max_real_mt(2040, review=False) == pytest.approx(50.0)
-
-
 class SlowBank:
     """Industrial bank whose premium needs `solves` solves."""
 
@@ -442,4 +434,3 @@ def test_rules_credit_start_and_gb_factor(monkeypatch):
     monkeypatch.setenv("ETS_RULES", '{"removal-credit-from": 2035}')
     assert r.credit_from_year() == 2035
     assert r.credit_env(horizons)["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2035"
-    assert r.credit_from_year(review=False) == 2040

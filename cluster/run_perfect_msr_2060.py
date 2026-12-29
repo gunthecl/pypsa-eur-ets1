@@ -609,7 +609,6 @@ def main() -> None:
     )
     rolling.add_bank_arguments(parser)
     parser.add_argument("--efuel-zero-rating", action="store_true")
-    parser.add_argument("--fossil-ccu-charge", action="store_true")
     parser.add_argument(
         "--extra-exclude",
         nargs="*",

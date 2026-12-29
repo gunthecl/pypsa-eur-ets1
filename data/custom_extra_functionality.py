@@ -24,10 +24,6 @@ Each block is switched on by an environment variable set by the drivers
                         the emissions of the ETS-covered carriers outside the
                         ETS countries (UK, Swiss ETS), jointly or per country
                         (OUTSIDE_ETS_COUNTRY_SHARE: their share of EU-level links)
-    OUTSIDE_ETS_CREDIT_MAX_MT
-                        OutsideEtsCredit-<country>-<period>: removals located in
-                        the country credited against its OutsideEtsCap, at most
-                        this (JSON {"year": {"<country>": Mt/yr}})
     ETS_LINKED_EXTRA_COUNTRIES
                         further countries linked to the EU ETS (JSON list,
                         e.g. ["GB"]), added to ETS_COUNTRIES
@@ -38,6 +34,9 @@ Each block is switched on by an environment variable set by the drivers
                         credited to an ETS do not lower the EsrCap emissions
     ETS_CREDIT_REMOVALS removals (DAC, BECCS) credited against the ETS, from
                         ETS_CREDIT_REMOVALS_FROM_YEAR, at most ETS_CREDIT_MAX_MT
+    ETS_EFUEL_ZERO_RATING
+                        EtsEfuelZeroRating-<period>: e-fuels (and biomethane)
+                        burnt by ETS users zero-rated
     GRID_PATH_FILE      GridPath-<period>-<corridor>: transmission capacity path
                         (GRID_PATH_IDLE_FIX: inactive projects kept at 0)
     FIRST_HORIZON_BUILD_CAP
@@ -52,7 +51,8 @@ Each block is switched on by an environment variable set by the drivers
                         and the 2025 period of multi-period solves; without
                         it, every single-period solve)
 
-Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
+Always on with an ETS cap: EtsFossilCcuCharge-<period> (fossil CO2 captured
+but not stored, charged at the source). Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
 the bank balance). Quantities in model units (Mt/yr of the modelled coverage).
 """
@@ -546,10 +546,10 @@ def _removal_credit(n, snapshots, name, horizon=None):
     (tCO2 over the snapshots). It is bounded by
       - the CO2 actually taken out of the atmosphere by DAC/BECCS in ETS
         countries (ets_scope), and
-      - permanence: removals plus fossil CO2 captured into storage cannot
-        exceed what is sequestered (captured CO2 used for e-fuels is
-        re-emitted later and earns no credit); this one is checked over all
-        modelled countries, which share the CO2 storage.
+      - permanence: at most what is sequestered (all modelled countries,
+        which share the CO2 storage); fossil CO2 captured but not stored is
+        charged at its source (_fossil_ccu_constraints), so a credited tonne
+        cannot be passed on for fuels.
     The caller subtracts it from the ETS emissions; whatever is not credited
     to the ETS stays with the non-ETS sectors, so no tonne counts twice.
     The variable is created once per name and reused by later callers.
@@ -568,33 +568,13 @@ def _removal_credit(n, snapshots, name, horizon=None):
     )
     if removals is None:
         return None
-    seq_links = n.links.carrier == "co2 sequestered"
-    sequestered = (
-        _co2_port_flows(
-            n,
-            snapshots,
-            lambda L: L.carrier == "co2 sequestered",
-            "co2 sequestered",
-            1,
-            rate_name="Co2SequesteredRate",
-        )
-        if seq_links.any()
-        else None
-    )
-    # with the fossil CCU source charge (ETS_FOSSIL_CCU_CHARGE), fossil CO2
-    # captured but not stored is charged instead (_fossil_ccu_constraints);
-    # without it, it may not leave storage at all (no fossil CO2 in fuels)
-    fossil_capture = (
-        None
-        if _fossil_ccu_charge_enabled()
-        else _co2_port_flows(
-            n,
-            snapshots,
-            _is_fossil_capture,
-            "co2 stored",
-            1,
-            rate_name="FossilCaptureRate",
-        )
+    sequestered = _co2_port_flows(
+        n,
+        snapshots,
+        lambda L: L.carrier == "co2 sequestered",
+        "co2 sequestered",
+        1,
+        rate_name="Co2SequesteredRate",
     )
     credit = n.model.add_variables(lower=0, name=name)
     n.model.add_constraints(credit - removals <= 0, name=f"{name}-removals")
@@ -610,88 +590,17 @@ def _removal_credit(n, snapshots, name, horizon=None):
             credit <= float(max_mt) * 1e6 * nyears, name=f"{name}-max"
         )
     if sequestered is not None:
-        lhs = credit - sequestered
-        if fossil_capture is not None:
-            lhs = lhs + fossil_capture
-        n.model.add_constraints(lhs <= 0, name=f"{name}-permanence")
+        n.model.add_constraints(credit - sequestered <= 0, name=f"{name}-permanence")
     return credit
-
-
-def _outside_removal_credit(n, country, period, snapshots):
-    """
-    Carbon removals (DAC, BECCS) located in `country` credited against its
-    outside-ETS cap (UK/Swiss ETS) in `period`, as for the EU ETS: a
-    non-negative variable OutsideEtsCredit-<country>-<period> (tCO2 over the
-    snapshots), at most the country's removals and OUTSIDE_ETS_CREDIT_MAX_MT
-    (JSON {"year": {"<country>": Mt/yr}}). None if the period has no credit
-    (no entry) or the country no removal links. Permanence is checked jointly
-    with the EU ETS credit (_outside_credit_permanence). Removals in non-ETS
-    countries are outside the EU ETS scope, so no tonne is credited twice.
-    """
-    max_mt = (
-        json.loads(os.environ.get("OUTSIDE_ETS_CREDIT_MAX_MT", "{}"))
-        .get(str(period), {})
-        .get(country)
-    )
-    if max_mt is None:
-        return None
-    name = f"OutsideEtsCredit-{country}-{period}"
-    if name in n.model.variables:
-        return n.model[name]
-    location = link_countries(n, n.links)
-    removals = _co2_port_rate(
-        n,
-        snapshots,
-        lambda L: (
-            _is_removal(L)
-            & location.reindex(L.index).astype(object).fillna("").eq(country)
-        ),
-        "co2",
-        -1,
-        False,
-        None,
-    )
-    if removals is None:
-        return None
-    weighting = n.snapshot_weightings.generators.loc[snapshots]
-    w = xr.DataArray(weighting.values, dims="snapshot", coords={"snapshot": snapshots})
-    credit = n.model.add_variables(lower=0, name=name)
-    n.model.add_constraints(credit - (removals * w).sum() <= 0, name=f"{name}-removals")
-    nyears = weighting.sum() / 8760
-    n.model.add_constraints(credit <= float(max_mt) * 1e6 * nyears, name=f"{name}-max")
-    return credit
-
-
-def _outside_credit_permanence(n, period, snapshots, credits):
-    """
-    All credited removals of `period` (EU ETS credit and the outside-ETS
-    credits) plus fossil CO2 captured into storage at most the CO2
-    sequestered: the shared storage backs every credit only once.
-    """
-    seq = _co2_port_flows(
-        n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
-    )
-    if seq is None:
-        return
-    lhs = sum(credits) - seq
-    if not _fossil_ccu_charge_enabled():
-        fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
-        if fossil is not None:
-            lhs = lhs + fossil
-    eu = f"EtsRemovalCredit-{period}"
-    if eu in n.model.variables:
-        lhs = lhs + n.model[eu]
-    n.model.add_constraints(lhs <= 0, name=f"OutsideEtsCredit-permanence-{period}")
 
 
 # E-fuel zero-rating (ETS_EFUEL_ZERO_RATING=1): synthetic fuel pool ->
 # (synthesis links drawing CO2 from "co2 stored", ETS-covered carriers burning
 # that pool's fuel). RFNBOs are zero-rated in the EU ETS (MRR as amended by
 # Implementing Regulation (EU) 2024/2493); the CO2 they are made from is
-# counted where it was captured. Here only fuel made from CO2 of direct air
-# capture or biogenic capture is zero-rated: fossil CO2 captured for e-fuels
-# is already deducted at the capturing installation (it leaves via "co2
-# stored"), so zero-rating its fuel as well would count it twice.
+# counted where it was captured. Zero-rated fuel must be backed by CO2 of
+# direct air capture or biogenic capture, or by fossil CO2 already charged at
+# its capturing installation (EtsFossilCcuCharge, _efuel_origin_constraints).
 EFUEL_POOLS = {
     "oil": (
         ["Fischer-Tropsch"],
@@ -873,8 +782,9 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
         pool's fuel (mass balance: the zero-rated fuel is claimed by ETS
         users; biogenic oil is already zero-rated on its own links), users
         on shared emission buses through _mixed_bus_use.
-    The joint bound with the removal credits - zero-rated tonnes plus
-    credited removals at most the CO2 captured by DAC and BECCS, so no tonne
+    The joint bound with the removal credit - zero-rated tonnes plus the
+    credited removal at most the CO2 captured by DAC and BECCS plus the
+    fossil CCU charge, so no tonne
     counts both as removal and as e-fuel - is added once all credits exist
     (_efuel_origin_constraints). The gas pool has one more variable for
     biomethane (_biomethane_carbon), kept out of that bound and sharing the
@@ -934,17 +844,13 @@ def _efuel_zero_rating(n, snapshots, name, horizon=None):
     return total
 
 
-# Fossil CCU source charge (ETS_FOSSIL_CCU_CHARGE=1): in the EU ETS, CO2
+# Fossil CCU source charge: in the EU ETS, CO2
 # captured at an installation counts as not emitted only if it is stored
 # permanently or chemically bound for good (Directive 2003/87/EC Art. 12(3a),
 # (3b)); fossil CO2 passed on for synthetic fuels is charged at the
 # capturing installation, and the fuel (RFNBO) is zero-rated where it is
-# burnt (MRR as amended by Implementing Regulation (EU) 2024/2493). Replaces
-# the implicit ban on fossil CO2 in fuels (permanence with the fossil term).
-def _fossil_ccu_charge_enabled():
-    return os.environ.get("ETS_FOSSIL_CCU_CHARGE") == "1"
-
-
+# burnt (MRR as amended by Implementing Regulation (EU) 2024/2493). On in
+# every ETS solve.
 def _fossil_ccu_charge(n, name):
     """
     Fossil CO2 captured but not stored, charged to the ETS in the snapshots
@@ -967,19 +873,13 @@ def _is_ets1_fossil_capture(links):
 
 def _fossil_ccu_constraints(n, horizon=None):
     """
-    Per period (or once for a single-year solve): fossil CO2 captured into
-    "co2 stored" (all modelled countries, which share the storage) that is
-    not sequestered, after the storage backing the credited removals (EU ETS,
-    UK/Swiss), is split into
-      - the charge (EU ETS): at most the fossil capture at EU ETS1
-        installations (ETS1 carriers, ETS-covered share, ets_scope), and
-      - a non-ETS part (EtsFossilCcuOutside...): at most the other fossil
-        capture (non-ETS countries such as GB, non-ETS carriers), not charged
-        to the EU ETS; it stays on the non-ETS side where its fuel is burnt,
-    with charge + non-ETS part >= fossil capture + credits - sequestered.
-    Only the charge backs zero-rated fuel (_efuel_origin_constraints): RFNBO
-    fossil CO2 must come from ETS1 activities. Credited removals stay within
-    what is sequestered.
+    Per period (or once for a single-year solve): the charge is at least the
+    fossil CO2 captured at EU ETS1 installations (ETS1 carriers, ETS-covered
+    share, ets_scope) plus the credited removals minus what is sequestered
+    (the storage, shared by all modelled countries, backs the credits first),
+    and at most that capture: only it backs zero-rated fuel
+    (_efuel_origin_constraints), as RFNBO fossil CO2 must come from ETS1
+    activities.
     """
     for name in [
         v for v in n.model.variables if re.fullmatch(r"EtsFossilCcuCharge(-\d{4})?", v)
@@ -989,8 +889,7 @@ def _fossil_ccu_constraints(n, horizon=None):
         if suffix:
             period = int(suffix[1:])
             snapshots = snapshots[snapshots.get_level_values("period") == period]
-        fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
-        fossil_ets = _co2_port_flows(
+        fossil = _co2_port_flows(
             n,
             snapshots,
             _is_ets1_fossil_capture,
@@ -1003,39 +902,19 @@ def _fossil_ccu_constraints(n, horizon=None):
             n, snapshots, lambda L: L.carrier == "co2 sequestered", "co2 sequestered", 1
         )
         charge = n.model[name]
-        outside = n.model.add_variables(
-            lower=0, name=name.replace("EtsFossilCcuCharge", "EtsFossilCcuOutside")
+        n.model.add_constraints(
+            charge - (0 if fossil is None else fossil) <= 0, name=f"{name}-ets1"
         )
-        # charge at most the ETS1 capture, the non-ETS part at most the rest
-        if fossil_ets is None:
-            n.model.add_constraints(charge <= 0, name=f"{name}-ets1")
-        else:
-            n.model.add_constraints(charge - fossil_ets <= 0, name=f"{name}-ets1")
-        if fossil is None:
-            n.model.add_constraints(outside <= 0, name=f"{name}-outside")
-        else:
-            rest = fossil if fossil_ets is None else fossil - fossil_ets
-            n.model.add_constraints(outside - rest <= 0, name=f"{name}-outside")
-        credits = [
-            n.model[v]
-            for v in n.model.variables
-            if v == f"EtsRemovalCredit{suffix}"
-            or (suffix and v.startswith("OutsideEtsCredit-") and v.endswith(suffix))
-        ]
-        rhs = None
-        if fossil is not None:
-            rhs = fossil
-        if credits:
-            rhs = sum(credits) if rhs is None else rhs + sum(credits)
-            if seq is not None:
-                n.model.add_constraints(
-                    sum(credits) - seq <= 0, name=f"{name}-credit-permanence"
-                )
+        # the credit itself stays within what is sequestered (_removal_credit)
+        credit = f"EtsRemovalCredit{suffix}"
+        rhs = fossil
+        if credit in n.model.variables:
+            rhs = n.model[credit] if rhs is None else rhs + n.model[credit]
         if rhs is None:
             continue
         if seq is not None:
             rhs = rhs - seq
-        n.model.add_constraints(charge + outside - rhs >= 0, name=f"{name}-bound")
+        n.model.add_constraints(charge - rhs >= 0, name=f"{name}-bound")
         print(
             f"{name}: fossil CO2 captured at ETS1 installations but not stored "
             "charged at the source",
@@ -1059,11 +938,11 @@ def _esr_no_removals_enabled():
 def _esr_removal_constraints(n):
     """
     Per period: EsrUncreditedRemoval-<period> (added to the Effort Sharing
-    emissions) at least the CO2 sequestered beyond the credited removals (EU
-    ETS, UK/Swiss) and the fossil CO2 stored - the storage backs the credits
-    first, then fossil capture (as _fossil_ccu_constraints: fossil CO2 not
-    stored is the charge plus the non-ETS part), the rest is uncredited
-    removal. All modelled countries, which share the storage.
+    emissions) at least the CO2 sequestered beyond the credited removals and
+    the fossil CO2 stored - the storage backs the credits first, then fossil
+    capture (as _fossil_ccu_constraints: fossil CO2 not stored is the
+    charge), the rest is uncredited removal. All modelled countries, which
+    share the storage.
     """
     all_snapshots = n.model["Link-p"].indexes["snapshot"]
     for name in [
@@ -1080,14 +959,10 @@ def _esr_removal_constraints(n):
         fossil = _co2_port_flows(n, snapshots, _is_fossil_capture, "co2 stored", 1)
         if fossil is not None:
             rhs = rhs - fossil
-            for v in (f"EtsFossilCcuCharge-{period}", f"EtsFossilCcuOutside-{period}"):
-                if v in n.model.variables:
-                    rhs = rhs + n.model[v]
-        for v in n.model.variables:
-            if v == f"EtsRemovalCredit-{period}" or (
-                v.startswith("OutsideEtsCredit-") and v.endswith(f"-{period}")
-            ):
-                rhs = rhs - n.model[v]
+            if f"EtsFossilCcuCharge-{period}" in n.model.variables:
+                rhs = rhs + n.model[f"EtsFossilCcuCharge-{period}"]
+        if f"EtsRemovalCredit-{period}" in n.model.variables:
+            rhs = rhs - n.model[f"EtsRemovalCredit-{period}"]
         n.model.add_constraints(n.model[name] - rhs >= 0, name=f"{name}-bound")
         print(
             f"{name}: stored removals not credited to an ETS left out of EsrCap",
@@ -1095,30 +970,15 @@ def _esr_removal_constraints(n):
         )
 
 
-def _ets_charges(n, period=None):
-    """
-    What is added to the gross ETS emissions of one period (or of a
-    single-year solve, period None): the fossil CCU source charge
-    (ETS_FOSSIL_CCU_CHARGE). None if off.
-    """
-    if not _fossil_ccu_charge_enabled():
-        return None
-    suffix = "" if period is None else f"-{period}"
-    return _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
-
-
 def _ets_deductions(n, snapshots, period=None, horizon=None):
     """
     What is subtracted from the gross ETS emissions of one period (or of a
     single-year solve, period None): the removal credit (ETS_CREDIT_REMOVALS)
     and the e-fuel zero-rating (ETS_EFUEL_ZERO_RATING), less the fossil CCU
-    source charge (ETS_FOSSIL_CCU_CHARGE). None if none of them.
+    source charge.
     """
     suffix = "" if period is None else f"-{period}"
-    terms = []
-    charge = _ets_charges(n, period)
-    if charge is not None:
-        terms.append(-charge)
+    terms = [-_fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")]
     if _removal_credit_enabled(period):
         credit = _removal_credit(n, snapshots, f"EtsRemovalCredit{suffix}", horizon)
         if credit is not None:
@@ -1127,18 +987,16 @@ def _ets_deductions(n, snapshots, period=None, horizon=None):
         z = _efuel_zero_rating(n, snapshots, f"EtsEfuelZeroRating{suffix}", horizon)
         if z is not None:
             terms.append(z)
-    return sum(terms) if terms else None
+    return sum(terms)
 
 
 def _efuel_origin_constraints(n):
     """
-    Per period (or once for a single-year solve): e-fuel zero-rating plus every
-    removal credit (EU ETS, UK/Swiss) at most the CO2 that DAC and BECCS
-    captured into "co2 stored" (all modelled countries, which share the
-    storage pool). With the permanence constraint of the credits (credited
-    removals plus fossil capture at most what is sequestered), the fuel's
-    carbon is then attributed to non-fossil CO2 and each captured tonne
-    backs either a credited removal or a zero-rated fuel, never both.
+    Per period (or once for a single-year solve): e-fuel zero-rating plus the
+    removal credit at most the CO2 that DAC and BECCS captured into "co2
+    stored" (all modelled countries, which share the storage pool) plus the
+    fossil CCU charge; each captured tonne backs either a credited removal or
+    a zero-rated fuel, never both.
     """
     for name in [
         v for v in n.model.variables if re.fullmatch(r"EtsEfuelZeroRating(-\d{4})?", v)
@@ -1154,13 +1012,9 @@ def _efuel_origin_constraints(n):
             if v in n.model.variables:
                 lhs = lhs - n.model[v]
         # fossil CO2 already charged at its source backs zero-rated fuel too
-        if _fossil_ccu_charge_enabled():
-            lhs = lhs - _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
-        for v in n.model.variables:
-            if v == f"EtsRemovalCredit{suffix}" or (
-                suffix and v.startswith("OutsideEtsCredit-") and v.endswith(suffix)
-            ):
-                lhs = lhs + n.model[v]
+        lhs = lhs - _fossil_ccu_charge(n, f"EtsFossilCcuCharge{suffix}")
+        if f"EtsRemovalCredit{suffix}" in n.model.variables:
+            lhs = lhs + n.model[f"EtsRemovalCredit{suffix}"]
         if captured is None:
             n.model.add_constraints(lhs <= 0, name=f"{name}-origin")
         else:
@@ -1674,9 +1528,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
         ets_expr = _co2_emissions_expression(n, snapshots, ETS_CO2_PORTS, horizon)
         if ets_expr is not None:
             rhs = ets_cap_mt * 1e6 * nyears
-            deductions = _ets_deductions(n, snapshots, None, horizon)
-            if deductions is not None:
-                ets_expr = ets_expr - deductions
+            ets_expr = ets_expr - _ets_deductions(n, snapshots, None, horizon)
             n.model.add_constraints(ets_expr <= rhs, name="EtsCap")
             print(
                 f"EtsCap: bound ETS-covered emissions at {ets_cap_mt:.2f} Mt/yr",
@@ -1734,9 +1586,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
 
             ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
             if ets_expr is not None:
-                deductions = _ets_deductions(n, period_snapshots, period)
-                if deductions is not None:
-                    ets_expr = ets_expr - deductions
+                ets_expr = ets_expr - _ets_deductions(n, period_snapshots, period)
                 rhs = ets_cap_by_year[period] * 1e6 * nyears
                 n.model.add_constraints(ets_expr <= rhs, name=f"EtsCap-{period}")
                 print(
@@ -1788,9 +1638,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
             ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
             if ets_expr is None:
                 raise ValueError(f"No ETS emissions found for period {period}.")
-            deductions = _ets_deductions(n, period_snapshots, period)
-            if deductions is not None:
-                ets_expr = ets_expr - deductions
+            ets_expr = ets_expr - _ets_deductions(n, period_snapshots, period)
             lhs = bank[period] + ets_expr * period_years
             rhs = supply_by_year[period] * 1e6 * nyears * period_years
             if previous is None:
@@ -1841,9 +1689,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
             lhs = -(store_p * w).sum() - _co2_emissions_expression_by_period(
                 n, ETS_CO2_PORTS, period
             )
-            deductions = _ets_deductions(n, period_snapshots, period)
-            if deductions is not None:
-                lhs = lhs + deductions
+            lhs = lhs + _ets_deductions(n, period_snapshots, period)
             n.model.add_constraints(
                 lhs <= float(cap_mt) * 1e6 * nyears, name=f"NonEtsCap-{period}"
             )
@@ -1858,9 +1704,8 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # country, e.g. GB (UK ETS) and CH (Swiss ETS); per country, EU-level links
     # count with the country's demand share OUTSIDE_ETS_COUNTRY_SHARE, JSON
     # {"<country>": {"year": {carrier: share}}}) ---
-    # Stands in for the UK and Swiss ETS: gross emissions per period, no bank;
-    # per country, removals located there are credited from the periods in
-    # OUTSIDE_ETS_CREDIT_MAX_MT on (as the EU ETS credit, multi-period only).
+    # Stands in for the UK and Swiss ETS: gross emissions per period, no bank,
+    # no removal credit.
     # Single-year solves take the entry of their horizon (per-country caps only).
     outside_caps = json.loads(os.environ.get("OUTSIDE_ETS_CAP_MT", "{}"))
     country_shares = json.loads(os.environ.get("OUTSIDE_ETS_COUNTRY_SHARE", "{}"))
@@ -1878,7 +1723,6 @@ def custom_extra_functionality(n, snapshots, snakemake):
             continue
         weighting = n.snapshot_weightings.generators.loc[period_snapshots]
         caps = cap if isinstance(cap, dict) else {None: cap}
-        period_credits = []
         for country, cap_mt in caps.items():
             if country is None:
                 rate = _outside_ets_rate_variable(n)
@@ -1896,26 +1740,14 @@ def custom_extra_functionality(n, snapshots, snakemake):
                 dims="snapshot",
                 coords={"snapshot": rate_p.indexes["snapshot"]},
             )
-            lhs = (rate_p * w).sum()
-            credit = (
-                _outside_removal_credit(n, country, period, period_snapshots)
-                if country is not None and not n.investment_periods.empty
-                else None
-            )
-            if credit is not None:
-                lhs = lhs - credit
-                period_credits.append(credit)
             n.model.add_constraints(
-                lhs <= float(cap_mt) * 1e6 * weighting.sum() / 8760,
+                (rate_p * w).sum() <= float(cap_mt) * 1e6 * weighting.sum() / 8760,
                 name=name,
             )
             print(
-                f"{name}: bound outside-ETS emissions at {float(cap_mt):.2f} Mt/yr"
-                + (" (removal credit)" if credit is not None else ""),
+                f"{name}: bound outside-ETS emissions at {float(cap_mt):.2f} Mt/yr",
                 flush=True,
             )
-        if period_credits:
-            _outside_credit_permanence(n, period, period_snapshots, period_credits)
 
     # --- Effort Sharing cap per period, multi-period solve (ESR_CAP_MT, JSON
     # {"year": Mt/yr}) ---
@@ -1957,13 +1789,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
                 lhs = lhs - (exc_p * wg).sum()
             # credited removals and zero-rated e-fuels (whose DAC/BECCS CO2
             # would otherwise stay here as a removal) leave this side
-            deductions = _ets_deductions(n, period_snapshots, period)
-            if deductions is not None:
-                lhs = lhs + deductions
-            # removals credited to the UK/Swiss ETS leave this side as well
-            for name in n.model.variables:
-                if name.startswith("OutsideEtsCredit-") and name.endswith(f"-{period}"):
-                    lhs = lhs + n.model[name]
+            lhs = lhs + _ets_deductions(n, period_snapshots, period)
             unclaimed = _esr_unclaimed_imports(n, period, period_snapshots)
             if unclaimed is not None:
                 lhs = lhs + unclaimed
@@ -1984,9 +1810,8 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # credit variable exists ---
     if _efuel_zero_rating_enabled():
         _efuel_origin_constraints(n)
-    # --- fossil CCU source charge: lower bound, once every credit exists ---
-    if _fossil_ccu_charge_enabled():
-        _fossil_ccu_constraints(n, horizon)
+    # --- fossil CCU source charge: bounds, once every credit exists ---
+    _fossil_ccu_constraints(n, horizon)
     # --- ESR_NO_REMOVALS bound: after all credit and fossil CCU variables exist ---
     if _esr_no_removals_enabled():
         _esr_removal_constraints(n)
