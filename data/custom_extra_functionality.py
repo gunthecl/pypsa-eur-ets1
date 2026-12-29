@@ -46,9 +46,11 @@ Each block is switched on by an environment variable set by the drivers
                         solve (the 2025 seed) at most this fraction of the
                         existing capacity
     FIRST_HORIZON_OIL_HEAT
-                        OilHeatMin-<country>: decentral oil boilers of a
-                        single-period solve (the 2025 seed) burn at least the
-                        oil of households and services in this CSV
+                        OilHeatMin-<country>: decentral oil boilers burn at
+                        least the oil of households and services in this CSV,
+                        in the year FIRST_HORIZON_OIL_HEAT_YEAR (the 2025 seed
+                        and the 2025 period of multi-period solves; without
+                        it, every single-period solve)
 
 Further switches: ETS_SPARSE_EMISSIONS (one emission variable per snapshot,
 easier for the barrier solver), PF_PERIOD_YEARS (calendar years per period in
@@ -1579,28 +1581,37 @@ SEED_OIL_BOILER_MAX_LOAD = 0.5
 
 def _add_first_horizon_oil_heat(n, horizon):
     """
-    OilHeatMin-<country>: in a single-period solve (the 2025 seed), the
-    decentral oil boilers of each country burn at least the oil that
-    households and services used for energy (CSV FIRST_HORIZON_OIL_HEAT,
-    TWh/yr). The model has no buildings without a gas connection, so without
-    this the existing gas boilers, whose fuel is cheaper, take over the heat of
-    the existing oil boilers. The minimum is capped at SEED_OIL_BOILER_MAX_LOAD
-    of the existing boilers' full-load fuel use (in some countries, e.g. NL,
-    PT, RO, the model's oil boiler stock is too small for the Eurostat oil,
-    which includes LPG). Countries missing in the CSV get no minimum.
+    OilHeatMin-<country>: in the base year FIRST_HORIZON_OIL_HEAT_YEAR (the
+    2025 seed, and the 2025 period of a multi-period solve), the decentral oil
+    boilers of each country burn at least the oil that households and services
+    used for energy (CSV FIRST_HORIZON_OIL_HEAT, TWh/yr). Without the year the
+    minimum applies to any single-period solve. The model has no buildings
+    without a gas connection, so without this the existing gas boilers, whose
+    fuel is cheaper, take over the heat of the existing oil boilers. The
+    minimum is capped at SEED_OIL_BOILER_MAX_LOAD of the existing boilers'
+    full-load fuel use (in some countries, e.g. NL, PT, RO, the model's oil
+    boiler stock is too small for the Eurostat oil, which includes LPG).
+    Countries missing in the CSV get no minimum.
     """
     path = os.environ.get("FIRST_HORIZON_OIL_HEAT")
-    if path is None or horizon is None or not n.investment_periods.empty:
+    year = os.environ.get("FIRST_HORIZON_OIL_HEAT_YEAR")
+    if path is None:
         return
+    weighting = n.snapshot_weightings.generators
+    boilers = n.links[n.links.carrier.isin(SEED_OIL_BOILERS)]
+    if n.investment_periods.empty:
+        if horizon is None or (year is not None and horizon != int(year)):
+            return
+    else:
+        if year is None or int(year) not in n.investment_periods:
+            return
+        period = weighting.index.get_level_values("period") == int(year)
+        weighting = weighting[period]
+        boilers = boilers[n.get_active_assets("Link", int(year))[boilers.index]]
     data = pd.read_csv(path, comment="#", index_col="country")
     oil_twh = data.sum(axis=1)
-    boilers = n.links[n.links.carrier.isin(SEED_OIL_BOILERS)]
     country = link_countries(n, boilers)
-    weighting = n.snapshot_weightings.generators
     hours = weighting.sum()
-    w = xr.DataArray(
-        weighting.values, dims="snapshot", coords={"snapshot": weighting.index}
-    )
     existing_mw = boilers.p_nom.where(~boilers.p_nom_extendable, boilers.p_nom_min)
     for ct, idx in boilers.groupby(country).groups.items():
         if ct not in oil_twh.index:
@@ -1612,7 +1623,12 @@ def _add_first_horizon_oil_heat(n, horizon):
             logging.getLogger(__name__).info(
                 f"OilHeatMin {ct}: {target / 1e6:.2f} TWh capped at {limit / 1e6:.2f}"
             )
-        p = n.model["Link-p"].sel({LINK_DIM: idx})
+        p = n.model["Link-p"].sel({LINK_DIM: idx, "snapshot": weighting.index})
+        w = xr.DataArray(
+            weighting.values,
+            dims="snapshot",
+            coords={"snapshot": p.indexes["snapshot"]},
+        )
         n.model.add_constraints(
             (p * w).sum() >= min(target, limit), name=f"OilHeatMin-{ct}"
         )

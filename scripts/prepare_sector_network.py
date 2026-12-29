@@ -5093,16 +5093,17 @@ def add_industry_heat(
             bus0, steam, firing = supply[tech]
             key = steam if band == "heat100-200" else firing
             name = f"{carrier} {tech}"
-            # TODO: placeholder until costs of hydrogen firing are available
-            cost_factor = 10 if tech == "hydrogen" else 1
+            hydrogen = tech == "hydrogen"
+            capital_factor = cf["hydrogen_capital_cost_factor"] if hydrogen else 1
+            vom_factor = cf["hydrogen_vom_factor"] if hydrogen else 1
             link = dict(
                 bus0=bus0,
                 bus1=bus,
                 efficiency=costs.at[key, "efficiency"],
-                capital_cost=cost_factor
+                capital_cost=capital_factor
                 * costs.at[key, "capital_cost"]
                 * costs.at[key, "efficiency"],
-                marginal_cost=cost_factor
+                marginal_cost=vom_factor
                 * costs.at[key, "VOM"]
                 * costs.at[key, "efficiency"],
                 lifetime=costs.at[key, "lifetime"],

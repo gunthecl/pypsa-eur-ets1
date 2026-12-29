@@ -120,7 +120,8 @@ SEED_MARGIN = 0.01
 # power and decentral heating additions of the seed (2026-27) at most this
 # share of the existing capacity per country and technology
 SEED_BUILD_CAP = 0.25
-# minimum oil use of decentral oil boilers in the seed: Eurostat 2024
+# minimum oil use of decentral oil boilers in the first period (seed, and the
+# first period of the windows and perfect foresight): Eurostat 2024
 SEED_OIL_HEAT = REPO_ROOT / "data" / "heating_oil_eurostat_2024.csv"
 
 # --- policies outside the EU ETS (--non-ets-policy) ---
@@ -1101,6 +1102,10 @@ class RollingRun:
         env = w.base_env()
         env["ETS_SPARSE_EMISSIONS"] = "1"
         env["GRID_PATH_FILE"] = w.repo_path(self.grid_path)
+        # also for the multi-period solves, so their first period burns the
+        # seed's oil
+        env["FIRST_HORIZON_OIL_HEAT"] = str(SEED_OIL_HEAT)
+        env["FIRST_HORIZON_OIL_HEAT_YEAR"] = str(self.horizons[0])
         env.update(self.env)
         return env
 
@@ -1179,7 +1184,6 @@ class RollingRun:
             + (SEED_FUEL_SUPPLY_MT if self.fuel_supply else 0.0)
         )
         env["FIRST_HORIZON_BUILD_CAP"] = str(SEED_BUILD_CAP)
-        env["FIRST_HORIZON_OIL_HEAT"] = str(SEED_OIL_HEAT)
         if self.non_ets_policy:
             env.update(self.outside_ets_env([y0]))
         self.snakemake(overlay, solved, env, rebuild=False)

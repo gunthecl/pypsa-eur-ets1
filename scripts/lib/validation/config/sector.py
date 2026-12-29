@@ -557,6 +557,16 @@ class _IndustryHeatConfig(BaseModel):
         },
         description="Supply technologies per temperature band in °C. Solid biomass and gas are also added with carbon capture if `industry: solid_biomass_for_industry_cc` and `industry: gas_for_industry_cc` are enabled. Heat pumps and electric boilers only supply `heat100-200`. Heat pumps have a constant coefficient of performance that assumes excess heat as source.",
     )
+    hydrogen_capital_cost_factor: float = Field(
+        10.0,
+        gt=0,
+        description="Capital cost of hydrogen boilers and firing as a multiple of the gas technology (no hydrogen firing costs in technology-data; the default 10 is a placeholder).",
+    )
+    hydrogen_vom_factor: float = Field(
+        10.0,
+        gt=0,
+        description="Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
+    )
 
 
 class _ShippingFleetConfig(BaseModel):

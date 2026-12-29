@@ -96,6 +96,11 @@ sector:
   endogenous_sectors: [steel, cement]
   industry_heat:
     enable: true
+    # hydrogen burners: 30 % more capital than the fossil equivalent for 100 %
+    # hydrogen with oxyfuel burner (Ricardo-AEA 2012, cited in TNO 2020,
+    # Technology factsheet H2 industrial boiler, L. Rutten), running costs as gas
+    hydrogen_capital_cost_factor: 1.3
+    hydrogen_vom_factor: 1.0
   endo_industry:
     endo_hvc: true
     regional_hvc: true

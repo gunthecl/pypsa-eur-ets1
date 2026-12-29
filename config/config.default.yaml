@@ -1167,6 +1167,8 @@ sector:
       heat500+:
       - gas
       - hydrogen
+    hydrogen_capital_cost_factor: 10.0
+    hydrogen_vom_factor: 10.0
   biomass_to_liquid: true
   biomass_to_liquid_cc: false
   electrobiofuels: true

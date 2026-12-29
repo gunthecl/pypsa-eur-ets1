@@ -6663,6 +6663,18 @@
                 ]
               },
               "type": "object"
+            },
+            "hydrogen_capital_cost_factor": {
+              "default": 10.0,
+              "description": "Capital cost of hydrogen boilers and firing as a multiple of the gas technology (no hydrogen firing costs in technology-data; the default 10 is a placeholder).",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "hydrogen_vom_factor": {
+              "default": 10.0,
+              "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
+              "exclusiveMinimum": 0,
+              "type": "number"
             }
           }
         },
@@ -9406,6 +9418,18 @@
             ]
           },
           "type": "object"
+        },
+        "hydrogen_capital_cost_factor": {
+          "default": 10.0,
+          "description": "Capital cost of hydrogen boilers and firing as a multiple of the gas technology (no hydrogen firing costs in technology-data; the default 10 is a placeholder).",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "hydrogen_vom_factor": {
+          "default": 10.0,
+          "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
+          "exclusiveMinimum": 0,
+          "type": "number"
         }
       }
     },
@@ -15261,6 +15285,18 @@
                 ]
               },
               "type": "object"
+            },
+            "hydrogen_capital_cost_factor": {
+              "default": 10.0,
+              "description": "Capital cost of hydrogen boilers and firing as a multiple of the gas technology (no hydrogen firing costs in technology-data; the default 10 is a placeholder).",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "hydrogen_vom_factor": {
+              "default": 10.0,
+              "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
+              "exclusiveMinimum": 0,
+              "type": "number"
             }
           }
         },
