@@ -626,11 +626,15 @@ def allow_industry_retirement(n: pypsa.Network) -> None:
 # the product whose emissions they capture (the conventional route's
 # emissions per product, for cement with the gas-fired kiln heat). Multi-period networks only, from 2030 on
 # (PF and every rolling window); conventional plants and electrolysis are
-# not limited.
+# not limited. With INDUSTRY_TRANSITION_PROCESS_CC=1 (run tag _itp) also the
+# capture of the remaining process emissions (lime, chemicals, ferroalloys and
+# upstream's "process emissions"), each stream a sector of its own, sized by
+# its emissions.
 INDUSTRY_TRANSITION_SHARES = (0.25, 0.10)
 INDUSTRY_TRANSITION_FIRST_YEAR = 2030
 # carrier: (sector, kind, detail) - kind "output": product made, "capture":
-# conventional route whose process emissions the unit captures
+# conventional route whose process emissions the unit captures, "emissions":
+# CO2 entering the unit (sector = the emission stream)
 INDUSTRY_TRANSITION_ROUTES = {
     "H2 DRI": ("steel", "output", "DRI reduction agent"),
     "steel emission CC": ("steel", "capture", "BOF"),
@@ -657,6 +661,25 @@ INDUSTRY_TRANSITION_ROUTES = {
         ]
     },
 }
+
+
+PROCESS_CC_ROUTES = {
+    f"{stream} CC": (stream, "emissions", None)
+    for stream in [
+        "process emissions",
+        "lime process emissions",
+        "chemicals process emissions",
+        "ferroalloys process emissions",
+    ]
+}
+
+
+def industry_transition_routes() -> dict[str, tuple[str, str, str | None]]:
+    """INDUSTRY_TRANSITION_ROUTES, with INDUSTRY_TRANSITION_PROCESS_CC also
+    the process emissions capture (PROCESS_CC_ROUTES)."""
+    if os.environ.get("INDUSTRY_TRANSITION_PROCESS_CC"):
+        return INDUSTRY_TRANSITION_ROUTES | PROCESS_CC_ROUTES
+    return INDUSTRY_TRANSITION_ROUTES
 
 
 def industry_transition_shares() -> tuple[float, float] | None:
@@ -736,16 +759,19 @@ def industry_transition_terms(
 ) -> list[tuple[str, int, pd.Series, float]]:
     """
     (sector, period, product served per unit of p_nom of each new extendable
-    route link, limit in product per hour) for every sector and model year
-    from INDUSTRY_TRANSITION_FIRST_YEAR on.
+    route link, limit in product (process emissions: t CO2) per hour) for
+    every sector and model year from INDUSTRY_TRANSITION_FIRST_YEAR on.
     """
     links = n.links
+    routes = industry_transition_routes()
     factor = {}
-    for carrier, (sector, kind, detail) in INDUSTRY_TRANSITION_ROUTES.items():
+    for carrier, (sector, kind, detail) in routes.items():
         route = links[links.carrier == carrier]
         if route.empty:
             continue
-        if kind == "output":
+        if kind == "emissions":
+            a = pd.Series(1.0, index=route.index)
+        elif kind == "output":
             a = _port_efficiency(n, route, detail)
             if detail == "DRI reduction agent":
                 ratio = _steel_per_reduction_agent(n)
@@ -788,7 +814,7 @@ def industry_transition_terms(
         share = shares[1] if period == INDUSTRY_TRANSITION_FIRST_YEAR else shares[0]
         sectors = {}
         for carrier, a in factor.items():
-            sector = INDUSTRY_TRANSITION_ROUTES[carrier][0]
+            sector = routes[carrier][0]
             new = links.loc[a.index]
             new = new[new.p_nom_extendable & (new.build_year == period)]
             if not new.empty:
@@ -798,6 +824,8 @@ def industry_transition_terms(
                 size = _period_load(n, "H2 for industry", period) + h2_per_nh3 * (
                     _period_load(n, "NH3", period)
                 )
+            elif sector.endswith("process emissions"):
+                size = -_period_load(n, sector, period)  # negative loads
             else:
                 size = _period_load(n, sector, period)
             if size <= 0:

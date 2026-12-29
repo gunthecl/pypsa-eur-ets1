@@ -954,6 +954,7 @@ def iterate_window(
 ENV_OPTION_TAGS = {
     "INDUSTRY_EARLY_RETIREMENT": "_er",
     "INDUSTRY_TRANSITION_LIMIT": "_itl",
+    "INDUSTRY_TRANSITION_PROCESS_CC": "_itp",
     "ESR_NO_REMOVALS": "_esrnr",
     "ETS_NO_MSR": "_nomsr",
 }
@@ -1049,6 +1050,12 @@ class RollingRun:
         for var, tag in ENV_OPTION_TAGS.items():
             if os.environ.get(var) and tag not in args.tag:
                 raise SystemExit(f"{var} is set: add {tag} to --tag")
+        if os.environ.get("INDUSTRY_TRANSITION_PROCESS_CC") and not os.environ.get(
+            "INDUSTRY_TRANSITION_LIMIT"
+        ):
+            raise SystemExit(
+                "INDUSTRY_TRANSITION_PROCESS_CC needs INDUSTRY_TRANSITION_LIMIT"
+            )
         self.non_ets_policy = bool(getattr(args, "non_ets_policy", False))
         self.ets_transport = bool(getattr(args, "ets_transport", False))
         self.seed_run = (
