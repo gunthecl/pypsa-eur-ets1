@@ -6860,6 +6860,7 @@ def add_shipping(
     options: dict,
     spatial: SimpleNamespace,
     current_horizon: int,
+    period_years: float,
 ) -> None:
     """
     Add shipping demand supplied by hydrogen, methanol, oil and LNG.
@@ -6868,6 +6869,9 @@ def add_shipping(
     `shipping_endogenous` instead compete for the demand that the shares of
     the other fuels leave uncovered. This demand is in oil-equivalent energy
     and each competing fuel supplies a constant output over the year.
+
+    With `shipping_fleet`, oil can be burnt in any ship at no capacity cost,
+    while the other competing fuels need their own ships (add_shipping_fleet).
     """
     logger.info("Add shipping")
 
@@ -6977,8 +6981,26 @@ def add_shipping(
             p_set=(1 - total_share) * p_set.rename(lambda x: x + " shipping"),
         )
 
+    fleet = options["shipping_fleet"]["enable"] and bool(endogenous)
+    if fleet and "oil" not in endogenous:
+        raise ValueError("sector.shipping_fleet needs oil in shipping_endogenous")
+    if fleet:
+        add_shipping_fleet(
+            n,
+            costs,
+            supply,
+            fuel_demand,
+            (1 - total_share) * p_set,
+            [fuel for fuel in endogenous if fuel != "oil"],
+            options["shipping_fleet"],
+            period_years,
+        )
+
     for fuel, link in supply.items():
         carrier = link["carrier"]
+
+        if fleet and fuel != "oil" and fuel in endogenous:
+            continue
 
         if fuel in endogenous:
             n.add(
@@ -7027,6 +7049,157 @@ def add_shipping(
                 **capacity,
                 **link,
             )
+
+
+def add_shipping_fleet(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    supply: dict,
+    fuel_demand: dict,
+    demand: pd.Series,
+    fuels: list[str],
+    cf: dict,
+    period_years: float,
+) -> None:
+    """
+    Ships for the competing fuels other than oil (sector.shipping_fleet).
+
+    They pay the extra investment over the reference diesel ship per MW of
+    fuel and feed a "<node> shipping alternative" bus, whose fleet link limits
+    the new ships of a horizon to the fleet renewal of the period. The fleet
+    link runs at constant output, so ships once built stay in use; the ships
+    themselves have no minimum load, so that a fixed or rounded capacity on
+    one side of the bus cannot make the balance infeasible. The base year:
+    add_existing_shipping_fleet.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        Technology cost assumptions
+    supply : dict
+        Link attributes per fuel from add_shipping
+    fuel_demand : dict
+        Fuel input per oil-equivalent shipping demand, per fuel
+    demand : pd.Series
+        Shipping demand open to the competing fuels (MW) per node
+    fuels : list[str]
+        Competing fuels that need their own ships
+    cf : dict
+        The `shipping_fleet` options
+    period_years : float
+        Years since the previous horizon
+    """
+    if not fuels:
+        return
+    if "hydrogen" in fuels:
+        raise ValueError("sector.shipping_fleet has no hydrogen ship")
+    nodes = demand.index
+    lifetime = cf["lifetime"]
+    alternative = nodes + " shipping alternative"
+    reference = costs.loc[cf["reference_ship"]]
+    # average fuel use of one reference ship, MW (efficiency in MWh/km)
+    reference_mw = reference["efficiency"] * cf["annual_distance_km"] / 8760
+
+    renewal = cf["newbuild_share_per_year"] * period_years * demand
+    n.add(
+        "Bus",
+        alternative,
+        location=nodes,
+        carrier="shipping alternative",
+        unit="MWh_LHV",
+    )
+    n.add(
+        "Link",
+        alternative + " fleet",
+        bus0=alternative,
+        bus1=nodes + " shipping",
+        carrier="shipping alternative fleet",
+        p_nom_extendable=True,
+        p_nom_max=renewal.values,
+        p_min_pu=1,
+        lifetime=lifetime,
+    )
+    for fuel in fuels:
+        link = supply[fuel].copy()
+        ship = cf["ships"][fuel]
+        if isinstance(ship, str):
+            premium = costs.at[ship, "capital_cost"] - reference["capital_cost"]
+        else:
+            premium = ship * reference["capital_cost"]
+        efficiency = 1 / fuel_demand[fuel]
+        # EUR/yr per MW of fuel input (the link's p_nom is on bus0)
+        link["capital_cost"] = (
+            link.get("capital_cost", 0.0)
+            + max(premium, 0.0) / reference_mw * efficiency
+        )
+        n.add(
+            "Link",
+            nodes + " " + link["carrier"],
+            bus1=alternative,
+            p_nom_extendable=True,
+            # at most the fleet renewal per fuel too: a ship without extra
+            # cost over the diesel ship would have an arbitrary capacity
+            p_nom_max=(renewal / efficiency).values,
+            efficiency=efficiency,
+            lifetime=lifetime,
+            **link,
+        )
+
+
+def add_existing_shipping_fleet(n: pypsa.Network, cf: dict) -> None:
+    """
+    Base year (sector.shipping_fleet): no new non-oil ships, as the base year
+    is history, but the ships in service (`existing_shares` of the shipping
+    demand per fuel, built in `existing_build_year`), which supply the demand
+    bus directly.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    cf : dict
+        The `shipping_fleet` options
+    """
+    new = n.links.index[
+        (n.links.bus1.map(n.buses.carrier) == "shipping alternative")
+        & n.links.p_nom_extendable
+    ]
+    if new.empty:
+        return
+    fleet = n.links.index[n.links.carrier == "shipping alternative fleet"]
+    n.links.loc[new.union(fleet), "p_nom_max"] = 0.0
+    demand = n.loads.loc[n.loads.carrier == "shipping", "p_set"]
+    build_year = cf["existing_build_year"]
+    for fuel, share in cf["existing_shares"].items():
+        carrier = "shipping LNG" if fuel == "lng" else f"shipping {fuel}"
+        template = n.links.loc[new[n.links.loc[new, "carrier"] == carrier]]
+        if template.empty or not share:
+            continue
+        nodes = template.bus1.str.removesuffix(" shipping alternative").values
+        ports = [c for c in template.columns if c.startswith(("bus", "efficiency"))]
+        attrs = template[ports + ["carrier", "lifetime"]].copy()
+        attrs["bus1"] = nodes + " shipping"
+        attrs["p_min_pu"] = 1.0
+        attrs["p_nom"] = (
+            share
+            * demand.reindex(nodes + " shipping").values
+            / template.efficiency.values
+        )
+        attrs["build_year"] = build_year
+        attrs.index = nodes + f" {carrier}-{build_year}"
+        n.add("Link", attrs.index, **attrs.to_dict("series"))
+    logger.info(f"Shipping fleet in service in the base year: {cf['existing_shares']}")
+
+
+def years_since_previous_horizon(horizons: list[int], horizon: int) -> float:
+    """Length of the period ending in `horizon` (the spacing for the first)."""
+    horizons = sorted(int(h) for h in horizons)
+    i = horizons.index(int(horizon))
+    if i > 0:
+        return horizon - horizons[i - 1]
+    return horizons[1] - horizons[0] if len(horizons) > 1 else 5.0
 
 
 def add_waste_heat(
@@ -8212,6 +8385,7 @@ def main(
             options=options,
             spatial=spatial,
             current_horizon=current_horizon,
+            period_years=years_since_previous_horizon(params.horizons, current_horizon),
         )
 
     if options["aviation"]:

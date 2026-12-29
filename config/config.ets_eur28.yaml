@@ -153,8 +153,12 @@ sector:
     {2020: 0, 2025: 0.05, 2030: 0.2, 2035: 0.45, 2040: 0.7, 2045: 0.85, 2050: 1, 2055: 1, 2060: 1}
   land_transport_ice_share:
     {2020: 1, 2025: 0.95, 2030: 0.8, 2035: 0.55, 2040: 0.3, 2045: 0.15, 2050: 0, 2055: 0, 2060: 0}
-  # oil, methanol and LNG ships compete for the shipping demand (PyPSA-Eur)
+  # oil, methanol and LNG ships compete for the shipping demand (PyPSA-Eur);
+  # oil in any ship, methanol and LNG ships with extra investment, fleet
+  # renewal and today's LNG ships (shipping_fleet)
   shipping_endogenous: [oil, methanol, lng]
+  shipping_fleet:
+    enable: true
   district_heating:
     ptes:
       enable: false

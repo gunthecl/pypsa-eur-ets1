@@ -559,6 +559,42 @@ class _IndustryHeatConfig(BaseModel):
     )
 
 
+class _ShippingFleetConfig(BaseModel):
+    """Configuration for `sector.shipping_fleet` settings."""
+
+    enable: bool = Field(
+        False,
+        description="Ships for the fuels in `shipping_endogenous` other than oil: extra investment over the diesel ship, a limit on new ships per horizon (fleet renewal) and the ships in service in the base year. Oil (fossil, biogenic or synthetic) can be burnt in any ship at no capacity cost. Needs `shipping_endogenous` with oil.",
+    )
+    reference_ship: str = Field(
+        "Container, diesel",
+        description="Technology-data ship that burns oil; the extra investment of the other ships is counted against it.",
+    )
+    ships: dict[Literal["methanol", "lng"], str | float] = Field(
+        default_factory=lambda: {"methanol": "Container, methanol", "lng": 0.25},
+        description="Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet).",
+    )
+    annual_distance_km: float = Field(
+        180000.0,
+        gt=0,
+        description="Distance sailed per ship and year, km; turns the investment per ship into one per MW of fuel.",
+    )
+    lifetime: float = Field(25.0, gt=0, description="Lifetime of the ships, years.")
+    newbuild_share_per_year: float = Field(
+        0.04,
+        ge=0,
+        le=1,
+        description="New non-oil ships per year at most, as share of the shipping demand.",
+    )
+    existing_shares: dict[Literal["methanol", "lng"], float] = Field(
+        default_factory=lambda: {"lng": 0.08},
+        description="Share of the shipping demand covered by ships in service in the base year, per fuel.",
+    )
+    existing_build_year: int = Field(
+        2020, description="Build year of the ships in service in the base year."
+    )
+
+
 class _PerennialsConfig(BaseModel):
     """Configuration for `sector.perennials` settings."""
 
@@ -756,6 +792,10 @@ class SectorConfig(BaseModel):
     shipping_endogenous: list[Literal["hydrogen", "methanol", "oil", "lng"]] = Field(
         default_factory=list,
         description="Fuels with an optimised instead of an exogenous share. They compete for the shipping demand that the `shipping_*_share` settings of the other fuels leave uncovered, and each supplies a constant output over the year. Ship costs do not differ by fuel, so the cheapest fuel tends to supply all of this demand.",
+    )
+    shipping_fleet: _ShippingFleetConfig = Field(
+        default_factory=_ShippingFleetConfig,
+        description="Ship costs, fleet renewal and today's fleet for `shipping_endogenous`.",
     )
     shipping_hydrogen_share: dict[int, float] = Field(
         default_factory=lambda: {

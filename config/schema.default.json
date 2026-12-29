@@ -5672,6 +5672,78 @@
           },
           "type": "array"
         },
+        "shipping_fleet": {
+          "description": "Configuration for `sector.shipping_fleet` settings.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Ships for the fuels in `shipping_endogenous` other than oil: extra investment over the diesel ship, a limit on new ships per horizon (fleet renewal) and the ships in service in the base year. Oil (fossil, biogenic or synthetic) can be burnt in any ship at no capacity cost. Needs `shipping_endogenous` with oil.",
+              "type": "boolean"
+            },
+            "reference_ship": {
+              "default": "Container, diesel",
+              "description": "Technology-data ship that burns oil; the extra investment of the other ships is counted against it.",
+              "type": "string"
+            },
+            "ships": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "description": "Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet).",
+              "propertyNames": {
+                "enum": [
+                  "methanol",
+                  "lng"
+                ]
+              },
+              "type": "object"
+            },
+            "annual_distance_km": {
+              "default": 180000.0,
+              "description": "Distance sailed per ship and year, km; turns the investment per ship into one per MW of fuel.",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "lifetime": {
+              "default": 25.0,
+              "description": "Lifetime of the ships, years.",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "newbuild_share_per_year": {
+              "default": 0.04,
+              "description": "New non-oil ships per year at most, as share of the shipping demand.",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "existing_shares": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Share of the shipping demand covered by ships in service in the base year, per fuel.",
+              "propertyNames": {
+                "enum": [
+                  "methanol",
+                  "lng"
+                ]
+              },
+              "type": "object"
+            },
+            "existing_build_year": {
+              "default": 2020,
+              "description": "Build year of the ships in service in the base year.",
+              "type": "integer"
+            }
+          }
+        },
         "shipping_hydrogen_share": {
           "additionalProperties": {
             "type": "number"
@@ -10314,6 +10386,78 @@
         }
       }
     },
+    "_ShippingFleetConfig": {
+      "description": "Configuration for `sector.shipping_fleet` settings.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Ships for the fuels in `shipping_endogenous` other than oil: extra investment over the diesel ship, a limit on new ships per horizon (fleet renewal) and the ships in service in the base year. Oil (fossil, biogenic or synthetic) can be burnt in any ship at no capacity cost. Needs `shipping_endogenous` with oil.",
+          "type": "boolean"
+        },
+        "reference_ship": {
+          "default": "Container, diesel",
+          "description": "Technology-data ship that burns oil; the extra investment of the other ships is counted against it.",
+          "type": "string"
+        },
+        "ships": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "description": "Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet).",
+          "propertyNames": {
+            "enum": [
+              "methanol",
+              "lng"
+            ]
+          },
+          "type": "object"
+        },
+        "annual_distance_km": {
+          "default": 180000.0,
+          "description": "Distance sailed per ship and year, km; turns the investment per ship into one per MW of fuel.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "lifetime": {
+          "default": 25.0,
+          "description": "Lifetime of the ships, years.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "newbuild_share_per_year": {
+          "default": 0.04,
+          "description": "New non-oil ships per year at most, as share of the shipping demand.",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "existing_shares": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Share of the shipping demand covered by ships in service in the base year, per fuel.",
+          "propertyNames": {
+            "enum": [
+              "methanol",
+              "lng"
+            ]
+          },
+          "type": "object"
+        },
+        "existing_build_year": {
+          "default": 2020,
+          "description": "Build year of the ships in service in the base year.",
+          "type": "integer"
+        }
+      }
+    },
     "_SimplifyNetworkConfig": {
       "description": "Configuration for `clustering.simplify_network` settings.",
       "properties": {
@@ -14097,6 +14241,78 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "shipping_fleet": {
+          "description": "Configuration for `sector.shipping_fleet` settings.",
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Ships for the fuels in `shipping_endogenous` other than oil: extra investment over the diesel ship, a limit on new ships per horizon (fleet renewal) and the ships in service in the base year. Oil (fossil, biogenic or synthetic) can be burnt in any ship at no capacity cost. Needs `shipping_endogenous` with oil.",
+              "type": "boolean"
+            },
+            "reference_ship": {
+              "default": "Container, diesel",
+              "description": "Technology-data ship that burns oil; the extra investment of the other ships is counted against it.",
+              "type": "string"
+            },
+            "ships": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "description": "Ship per fuel: a technology-data ship, or a number for an investment premium as share of the reference ship's investment (LNG has no data sheet).",
+              "propertyNames": {
+                "enum": [
+                  "methanol",
+                  "lng"
+                ]
+              },
+              "type": "object"
+            },
+            "annual_distance_km": {
+              "default": 180000.0,
+              "description": "Distance sailed per ship and year, km; turns the investment per ship into one per MW of fuel.",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "lifetime": {
+              "default": 25.0,
+              "description": "Lifetime of the ships, years.",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "newbuild_share_per_year": {
+              "default": 0.04,
+              "description": "New non-oil ships per year at most, as share of the shipping demand.",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "existing_shares": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Share of the shipping demand covered by ships in service in the base year, per fuel.",
+              "propertyNames": {
+                "enum": [
+                  "methanol",
+                  "lng"
+                ]
+              },
+              "type": "object"
+            },
+            "existing_build_year": {
+              "default": 2020,
+              "description": "Build year of the ships in service in the base year.",
+              "type": "integer"
+            }
+          }
         },
         "shipping_hydrogen_share": {
           "additionalProperties": {

@@ -882,6 +882,18 @@ sector:
   agriculture_machinery_fuel_efficiency: 0.7
   agriculture_machinery_electric_efficiency: 0.3
   shipping_endogenous: []
+  shipping_fleet:
+    enable: false
+    reference_ship: Container, diesel
+    ships:
+      methanol: Container, methanol
+      lng: 0.25
+    annual_distance_km: 180000.0
+    lifetime: 25.0
+    newbuild_share_per_year: 0.04
+    existing_shares:
+      lng: 0.08
+    existing_build_year: 2020
   shipping_hydrogen_share:
     2020: 0
     2025: 0

@@ -58,7 +58,10 @@ from scripts.prepare_network import (
 from scripts.prepare_network import main as prepare_network_for_solving
 from scripts.prepare_perfect_foresight import apply_phase_outs
 from scripts.prepare_perfect_foresight import main as prepare_perfect_foresight
-from scripts.prepare_sector_network import cluster_heat_buses
+from scripts.prepare_sector_network import (
+    add_existing_shipping_fleet,
+    cluster_heat_buses,
+)
 from scripts.prepare_sector_network import main as add_sector_components
 
 logger = logging.getLogger(__name__)
@@ -141,6 +144,8 @@ if __name__ == "__main__":
     )
     if existing_added:
         add_existing_capacities(n, inputs, params, costs)
+        if sector_mode and params.sector["shipping_fleet"]["enable"]:
+            add_existing_shipping_fleet(n, params.sector["shipping_fleet"])
         if foresight == "myopic":
             adjust_renewable_capacity_limits(
                 n, str(current_horizon), renewable_carriers
