@@ -218,8 +218,13 @@ REVIEW_TNAC_ADJUSTMENT_MT = -173.0
 # 2028-2030 from what is left of the free-allocation buffer (Art. 10a(5b)) and
 # then the New Entrants Reserve (Art. 10a(7)). Neither the published TNAC nor
 # the cap here holds these reserves, so it is extra supply, spread evenly
+# (budget and allowance rules; the handout rule replaces the spread by
+# BOOSTER_HANDOUT_MT)
 INVESTMENT_BOOSTER = False
 INVESTMENT_BOOSTER_MT = (400.0, range(2028, 2031))
+# handout rule (industrial_bank.py): the allowances paid to the plants per
+# year (Mt) instead of the even spread; set by the driver after every solve
+BOOSTER_HANDOUT_MT: dict[int, float] | None = None
 
 
 # --- Scenario rules: ETS_RULES = JSON {rule: {year: value}}, e.g.
@@ -303,8 +308,11 @@ def _eu_ets_annual_reduction_mt(year: int, review: bool | None = None) -> float:
 def extra_supply_mt(year: int) -> float:
     """
     Allowances brought to market in `year` outside the cap: the Investment
-    Booster with INVESTMENT_BOOSTER (also under current law).
+    Booster with INVESTMENT_BOOSTER (also under current law), its handouts
+    with BOOSTER_HANDOUT_MT.
     """
+    if INVESTMENT_BOOSTER and BOOSTER_HANDOUT_MT is not None:
+        return BOOSTER_HANDOUT_MT.get(year, 0.0)
     total, years = INVESTMENT_BOOSTER_MT
     return total / len(years) if INVESTMENT_BOOSTER and year in years else 0.0
 

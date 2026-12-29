@@ -8,21 +8,33 @@ auctioned to pay a premium per tonne of emissions avoided by new industrial
 plants.
 
 - Phase 1, Investment Booster (--investment-booster, run suffix _ib): 400 Mt
-  in 2028-2030 (Art. 10cc(1)), extra supply from the reserves (see
-  msr_simulation.INVESTMENT_BOOSTER_MT); in reality a fixed premium, first
-  come first served.
+  from the reserves (Art. 10cc(1)), extra supply (msr_simulation); in reality
+  a fixed premium per use case, first come first served (Art. 10cd).
 - Phase 2 (--industrial-bank-ccfds, run suffix _ccfd): 400 Mt earmarked
   within the cap in 2031-2040 (Art. 10cc(2)), no extra supply; carbon
   contracts for difference and premium auctions.
 
 Without uncertainty a contract for difference pays strike - ETS price per
 tonne avoided, a premium; a competitive auction makes it the lowest uniform
-premium that spends the budget. Both phases are modelled alike: the budget of
+premium that spends the budget. Rule "budget" (the default except for
+--investment-booster alone) models both phases alike: the budget of
 a vintage (plants built in a period, the auction years mapped to the model
 periods) is its allowances times the ETS price of that period from the last
 solve; the premium is found by iteration so that premium x avoided emissions
 over the contract (CONTRACT_YEARS) equals the budget. A premium that a
 budget cannot be spent at (no project at MAX_PREMIUM) stays there.
+
+Rule "handout" (the default with --investment-booster alone, run suffix
+_ho): the premium is paid in allowances (Art. 10cd(6)), each year premium x
+tonnes avoided / ETS price of its period, in HANDOUT_YEARS (the plants built
+in the 2030 period, paid over 10 years); the premium is found so that these
+allowances sum to the 400 Mt. They are the booster's extra supply in the
+years they are paid (msr_simulation.BOOSTER_HANDOUT_MT, updated after every
+solve, at most the 400 Mt in total; the budget and allowance rules spread
+the 400 Mt over 2028-2030, msr_simulation.INVESTMENT_BOOSTER_MT). A
+period not solved yet continues the last solved period's tonnes and price
+(rolling look-ahead); the window of a later period pays its years again
+with the tonnes and price solved there.
 
 Rule "allowance" (--industrial-bank-rule allowance, run suffix _al) instead
 pays one allowance per tonne avoided: the premium is the ETS price of the
@@ -31,7 +43,7 @@ may not exceed the vintage's allowances; where they would, the premium is
 lowered until they equal them (MIN_PREMIUM if plants built without support
 already exceed them).
 
-Additionality (--industrial-bank-baseline, run suffix _add, either rule): only
+Additionality (--industrial-bank-baseline, run suffix _add, any rule): only
 the tonnes above a baseline are paid, the avoided emissions per vintage,
 route (link carrier) and period of the same scenario without the bank
 (write_baseline). The premium still applies to every tonne of a plant under
@@ -68,7 +80,9 @@ MIN_PREMIUM = (
     0.5  # EUR/t: allowance rule, tonnes avoided without support exceed the allowances
 )
 BUDGET_TOL = 0.05  # payment (allowance rule: tonnes) within 5 % of the budget
-RULES = ("budget", "allowance")
+RULES = ("budget", "allowance", "handout")
+HANDOUT_YEARS = range(2028, 2038)  # handout rule: the years allowances are paid
+MIN_HANDOUT_PRICE = 1.0  # EUR/t: allowances per tonne at an ETS price near 0
 MAX_STEP = 4.0  # largest factor of one premium step without a bracket
 BRACKET_TOL = 1.02  # premiums within 2 %: payment jumps there, accepted
 STALE_BRACKET_TOL = 1.1  # width at which a side from another ETS price is dropped
@@ -186,9 +200,14 @@ class Bank:
         rule: str = "budget",
         baseline: dict | None = None,
         wacc_cut: float = 0.0,
+        period_years=None,
+        handouts: dict | None = None,
     ):
         assert rule in RULES, rule
+        if rule == "handout" and period_years is None:
+            raise ValueError("the handout rule needs period_years")
         self.rule = rule
+        self.period_years = period_years
         self.wacc_cut = wacc_cut
         # avoided emissions without the bank (Mt/yr): {vintage: {route: {period: Mt}}}
         self.baseline = None if baseline is None else _int_keys(baseline)
@@ -205,6 +224,22 @@ class Bank:
         self.searches: dict[int, PremiumSearch] = {}
         self.required: list[int] = []
         self.last: dict[int, dict] = {}
+        # handout rule: allowances paid per vintage and year (Mt), first guess
+        # the volume spread evenly over HANDOUT_YEARS
+        self.handouts: dict[int, dict[int, float]] = {}
+        if rule == "handout":
+            self.handouts = {
+                v: {y: total / len(HANDOUT_YEARS) for y in HANDOUT_YEARS}
+                for v, total in volumes.items()
+            }
+            self.handouts.update(
+                {
+                    int(v): {int(y): x for y, x in by.items()}
+                    for v, by in (handouts or {}).items()
+                    if int(v) in volumes
+                }
+            )
+            self._publish()
 
     def start(self, update: list[int], required: list[int]) -> None:
         """New searches for the vintages in `update`; `required` must meet
@@ -223,6 +258,20 @@ class Bank:
     def saved(self) -> dict[str, float]:
         return {str(v): p for v, p in self.premiums.items()}
 
+    def saved_handouts(self) -> dict[str, dict[str, float]]:
+        return {
+            str(v): {str(y): x for y, x in by.items()}
+            for v, by in self.handouts.items()
+        }
+
+    def _publish(self) -> None:
+        """Handouts of all vintages as the booster's supply in the MSR."""
+        total: dict[int, float] = {}
+        for by in self.handouts.values():
+            for y, x in by.items():
+                total[y] = total.get(y, 0.0) + x
+        msr.BOOSTER_HANDOUT_MT = total
+
     def env(self, periods) -> dict[str, str]:
         """INDUSTRIAL_BANK for a solve over `periods`: the vintages whose
         contract covers one of them."""
@@ -233,23 +282,80 @@ class Bank:
         }
         return bank_env(premium, self.wacc_cut) if premium else {}
 
-    def contract_tonnes(self, v: int, routes: dict[str, dict[int, float]]) -> float:
-        """Tonnes paid over the contract of vintage v (Mt): per route the
-        solved periods' levels, the last one continued after them (rolling
-        look-ahead); with a baseline only the tonnes above it (the shared
-        steps' charge is not baselined)."""
+    def paid_levels(
+        self, v: int, routes: dict[str, dict[int, float]]
+    ) -> dict[int, float]:
+        """Tonnes paid per year (Mt/yr) in each contract period of vintage v:
+        per route the solved periods' levels, the last one continued after
+        them (rolling look-ahead); with a baseline only the tonnes above it
+        (the shared steps' charge is not baselined)."""
         base = None if self.baseline is None else self.baseline[v]
-        total = 0.0
+        periods = contract_periods(v, self.horizons)
+        out = dict.fromkeys(periods, 0.0)
         for r, levels in routes.items():
             last = b_last = 0.0
-            for t in contract_periods(v, self.horizons):
+            for t in periods:
                 last = levels.get(t, last)
                 if base is None or r == "shared":
-                    total += PERIOD_LENGTH * last
+                    out[t] += last
                 else:
                     b_last = base.get(r, {}).get(t, b_last)
-                    total += PERIOD_LENGTH * max(last - b_last, 0.0)
-        return total
+                    out[t] += max(last - b_last, 0.0)
+        return out
+
+    def contract_tonnes(self, v: int, routes: dict[str, dict[int, float]]) -> float:
+        """Tonnes paid over the contract of vintage v (Mt)."""
+        return PERIOD_LENGTH * sum(self.paid_levels(v, routes).values())
+
+    def _handouts(
+        self, v: int, premium: float, routes, prices: dict
+    ) -> dict[int, float]:
+        """Allowances paid per year (Mt) from the first solved contract
+        period on: premium x tonnes / ETS price, the last solved price
+        continued (rolling look-ahead)."""
+        levels = self.paid_levels(v, routes)
+        if all(prices.get(t) is None for t in levels):
+            raise ValueError(
+                f"Industrial Bank: no ETS price for vintage {v} in the solve "
+                f"(prices: {prices})"
+            )
+        out, price = {}, None
+        for t, level in levels.items():
+            price = prices.get(t) if prices.get(t) is not None else price
+            if price is None:  # before the solved periods: paid as before
+                continue
+            per_year = premium * level / max(price, MIN_HANDOUT_PRICE)
+            out.update(
+                {y: per_year for y in self.period_years(t) if y in HANDOUT_YEARS}
+            )
+        return out
+
+    def issue(self, res: dict, log=print) -> None:
+        """Handout rule: the allowances paid to the vintages under contract in
+        the solve, at the premiums it was solved with, as the booster supply
+        of the MSR (before the MSR simulation of the solve). Years before the
+        solved periods keep their handouts; the total is capped at the
+        vintage's allowances, the latest years cut first."""
+        if self.rule != "handout":
+            return
+        avoided = _int_keys(res.get("industrial_bank_avoided_mt", {}))
+        prices = res["price_eur_per_t"]
+        for v, routes in avoided.items():
+            if v not in self.handouts:
+                continue
+            new = self._handouts(v, self.premiums[v], routes, prices)
+            by = {y: x for y, x in self.handouts[v].items() if y not in new} | new
+            left = self.volumes[v]
+            for y in sorted(by):
+                by[y] = min(max(by[y], 0.0), left)
+                left -= by[y]
+            self.handouts[v] = by
+            log(
+                f"[industrial-bank] vintage {v}: handouts (Mt) "
+                f"{ {y: round(x, 1) for y, x in sorted(by.items())} }, "
+                f"total {sum(by.values()):.0f} of {self.volumes[v]:.0f} Mt"
+            )
+        self._publish()
 
     def observe(self, res: dict, log=print) -> bool:
         """Payment vs budget of the searched vintages after a solve; next
@@ -277,6 +383,9 @@ class Bank:
                 accepted = search.observe(
                     total, self.volumes[v], price, max(price, MIN_PREMIUM)
                 )
+            elif self.rule == "handout":  # allowances paid vs allowances
+                handed = sum(self._handouts(v, premium, routes, prices).values())
+                accepted = search.observe(handed, self.volumes[v], price)
             else:
                 accepted = search.observe(payment, budget, price)
             self.premiums[v] = search.premium
@@ -287,13 +396,27 @@ class Bank:
                 "payment_meur": payment,
                 "budget_meur": budget,
                 "accepted": accepted,
+                **(
+                    {
+                        "handout_mt": handed,
+                        "handout_by_year_mt": {
+                            str(y): x for y, x in self.handouts[v].items()
+                        },
+                    }
+                    if self.rule == "handout"
+                    else {}
+                ),
             }
             log(
                 f"[industrial-bank] vintage {v}: premium {premium:.1f} EUR/t, avoided "
                 f"{ {t: round(a, 1) for t, a in by_period.items()} } Mt/yr "
                 f"({total:.0f} Mt {'additional ' if self.baseline is not None else ''}paid over the contract vs {self.volumes[v]:.0f} Mt allowances), "
-                f"payment {payment / 1e3:.1f} bn vs budget {budget / 1e3:.1f} bn EUR "
-                f"(ETS price {price:.0f} EUR/t)"
+                + (
+                    f"allowances paid {handed:.0f} vs {self.volumes[v]:.0f} Mt "
+                    if self.rule == "handout"
+                    else f"payment {payment / 1e3:.1f} bn vs budget {budget / 1e3:.1f} bn EUR "
+                )
+                + f"(ETS price {price:.0f} EUR/t)"
                 + (
                     " - accepted"
                     if accepted

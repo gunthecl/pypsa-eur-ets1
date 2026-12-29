@@ -352,7 +352,10 @@ def run(args) -> None:
                 Path(args.initial_guess.removeprefix("pf:")).read_text()
             )
             state["industrial_bank_premium"] = source.get("industrial_bank_premium", {})
-    bank = rolling.industrial_bank(rr, state.get("industrial_bank_premium"))
+            state["booster_handout_mt"] = source.get("booster_handout_mt")
+    bank = rolling.industrial_bank(
+        rr, state.get("industrial_bank_premium"), state.get("booster_handout_mt")
+    )
     if bank:
         vintages = [v for v in bank.volumes if v in horizons]
         bank.start(update=vintages, required=vintages)
@@ -377,6 +380,8 @@ def run(args) -> None:
             networks / f"iteration_{k:02d}.nc",
             bank.env(horizons) if bank else None,
         )
+        if bank:  # handout rule: the booster supply of this solve
+            bank.issue(res)
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, msr_supply, _, msr_raw = msr_response(
             net_real, res["linked_model_mt"], horizons, args.interpolation
@@ -419,6 +424,7 @@ def run(args) -> None:
             budget_met = bank.observe(res)
             state["history"][-1]["industrial_bank"] = bank.report()
             state["industrial_bank_premium"] = bank.saved()
+            state["booster_handout_mt"] = bank.saved_handouts()
         state["iteration"] = k
         if budget_met and (worst <= args.gap_tol or fixed_point):
             state["converged"] = True
@@ -457,6 +463,9 @@ def run(args) -> None:
             networks / "final.nc",
             bank.env(horizons) if bank else None,
         )
+        if bank:
+            bank.issue(res)
+            state["booster_handout_mt"] = bank.saved_handouts()
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, _, steps, _ = msr_response(
             net_real, res["linked_model_mt"], horizons, args.interpolation

@@ -914,8 +914,9 @@ def add_cement_biogenic_capture_limit(n: pypsa.Network) -> None:
 # steps without a vintage (fossil syngas for DRI) are shared by all plants of
 # the route: their direct emissions are charged at the mean premium of the
 # vintages under contract in the period. Products without an emitting route
-# (NH3 from H2, HBI) avoid nothing themselves; hydrogen from electrolysis is
-# not an industrial plant here.
+# (NH3 from H2, HBI) avoid nothing themselves; electrolysis avoids the SMR's
+# emissions per MWh of hydrogen (IDB discussion paper of 20 Oct 2026, Annex A
+# row 7).
 INDUSTRIAL_BANK_ROUTES = {
     "steel": "BOF",
     "cement": "cement kiln",
@@ -926,7 +927,18 @@ INDUSTRIAL_BANK_ROUTES = {
     # process heat: per temperature band the gas plant
     **{f"{band} industry": f"{band} industry gas" for band in INDUSTRY_HEAT_BANDS},
 }
-INDUSTRIAL_BANK_CARRIERS = INDUSTRY_RETIREMENT_CARRIERS + ["gas for industry CC"]
+INDUSTRIAL_BANK_CARRIERS = INDUSTRY_RETIREMENT_CARRIERS + [
+    "gas for industry CC",
+    "H2 Electrolysis",
+]
+# projects "within the Union" (COM(2026) 616 Art. 10cd(1)) and Norway, which
+# applies the ETS Directive through the EEA Agreement (=
+# custom_extra_functionality.ETS_COUNTRIES without CH)
+INDUSTRIAL_BANK_COUNTRIES = {
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU",
+    "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK",
+    "NO",
+}  # fmt: skip
 
 
 def _emission_bus(carrier: str) -> bool:
@@ -981,6 +993,15 @@ def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
     # plants: no charge above the benchmark; shared steps: charge only
     avoided = avoided.clip(lower=0).where(
         np.isfinite(links.lifetime), avoided.clip(upper=0)
+    )
+    # country of the first located bus (EU-level links: none, kept)
+    country = pd.Series(np.nan, index=links.index, dtype=object)
+    if {"location", "country"} <= set(n.buses.columns):
+        node_country = n.buses.location.map(n.buses.country.replace("", np.nan))
+        for k in ["0"] + ports:
+            country = country.fillna(links[f"bus{k}"].map(node_country))
+    avoided = avoided.where(
+        country.isna() | country.isin(INDUSTRIAL_BANK_COUNTRIES), 0.0
     )
     return avoided[avoided.abs() > 1e-6]
 
@@ -1056,6 +1077,7 @@ INDUSTRIAL_BANK_FOM = {
     "cement emission CC": 0.07,
     "gas for industry CC": 0.03,
     "electric steam cracker": 0.0,  # as the naphtha cracker (no fixed costs)
+    "H2 Electrolysis": 0.04,
 }
 INDUSTRIAL_BANK_HEAT_FOM = {  # "heat<band> industry <plant>"
     "heat pump": 0.001,

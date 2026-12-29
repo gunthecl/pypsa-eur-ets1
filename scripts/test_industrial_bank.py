@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import industrial_bank as ib  # noqa: E402
+import msr_simulation as msr  # noqa: E402
 import run_rolling_msr as r  # noqa: E402
 
 HORIZONS = [2025, 2030, 2035, 2040, 2045, 2050]
@@ -345,7 +346,8 @@ def test_avoided_emissions_coefficients():
     a = industrial_bank_coefficients(network())
     steel = 1.14 / 0.65
     assert "BOF-2030" not in a.index and "SMR-2030" not in a.index  # conventional: 0
-    assert "DRI-2030" not in a.index and "H2 Electrolysis-2030" not in a.index
+    assert "DRI-2030" not in a.index
+    assert a["H2 Electrolysis-2030"] == pytest.approx(0.676 * 0.198 / 0.76)
     assert a["EAF-2030"] == pytest.approx(steel * 1.56)
     assert a["gas DRI reduction"] == pytest.approx(-0.198)  # shared step: charge
     assert a["SMR CC-2030"] == pytest.approx(0.198 / 0.76 * 0.69 - 0.0198)
@@ -453,3 +455,61 @@ def test_wacc_cut_lowers_the_annuity_of_supported_plants(monkeypatch):
 def test_volumes_outside_the_model_years_are_reported():
     with pytest.raises(ValueError, match="outside the model years"):
         ib.volumes_by_vintage(True, False, [2025], r.period_years)
+
+
+def test_only_plants_in_the_eu_and_norway_are_paid():
+    from scripts.solve_network import industrial_bank_coefficients
+
+    n = network()
+    n.buses["location"] = ""
+    n.buses["country"] = ""
+    for node, country in [("GB0 0", "GB"), ("NO0 0", "NO")]:
+        n.add("Bus", node, carrier="AC", location=node, country=country)
+    n.links.loc["EAF-2030", "bus0"] = "GB0 0"
+    n.links.loc["H2 Electrolysis-2030", "bus0"] = "NO0 0"
+    a = industrial_bank_coefficients(n)
+    assert "EAF-2030" not in a.index
+    assert "H2 Electrolysis-2030" in a.index
+    assert "SMR CC-2030" in a.index  # no country: kept
+
+
+def handout_result(prices, levels):
+    return {
+        "price_eur_per_t": prices,
+        "industrial_bank_avoided_mt": {"2030": {"EAF": levels}},
+    }
+
+
+def test_handout_rule(monkeypatch):
+    monkeypatch.setattr(msr, "BOOSTER_HANDOUT_MT", None)
+    monkeypatch.setattr(msr, "INVESTMENT_BOOSTER", True)
+    bank = ib.Bank({2030: 400.0}, HORIZONS, rule="handout", period_years=r.period_years)
+    # first guess: 400 Mt spread over 2028-2037
+    assert msr.BOOSTER_HANDOUT_MT == pytest.approx(
+        dict.fromkeys(ib.HANDOUT_YEARS, 40.0)
+    )
+    assert msr.extra_supply_mt(2030) == pytest.approx(40.0)
+    bank.start(update=[2030], required=[2030])
+    # window 2025-2030: 40 Mt/yr avoided in 2030, continued in 2035 at the 2030 price
+    res = handout_result({2025: 50.0, 2030: 100.0}, {"2030": 40.0})
+    bank.issue(res, log=lambda m: None)  # premium 50: 20 allowances per year
+    assert msr.extra_supply_mt(2033) == pytest.approx(20.0)
+    assert bank.observe(res, log=lambda m: None) is False  # 200 of 400 Mt
+    assert bank.last[2030]["handout_mt"] == pytest.approx(200.0)
+    assert bank.premiums[2030] == pytest.approx(100.0)
+    bank.issue(res, log=lambda m: None)
+    assert bank.observe(res, log=lambda m: None) is True
+    assert sum(msr.BOOSTER_HANDOUT_MT.values()) == pytest.approx(400.0)
+    bank.commit(2030)
+    # window 2035-2040: the 2035 price halved -> twice the allowances per tonne;
+    # 2028-2032 kept, the rest capped at the 400 Mt, the latest years cut first
+    bank.start(update=[2035, 2040], required=[2035])
+    bank.issue(
+        handout_result({2035: 50.0, 2040: 60.0}, {"2035": 40.0}), log=lambda m: None
+    )
+    by_year = msr.BOOSTER_HANDOUT_MT
+    assert [by_year[y] for y in range(2028, 2033)] == pytest.approx([40.0] * 5)
+    assert [by_year[y] for y in range(2033, 2038)] == pytest.approx(
+        [80.0, 80.0, 40.0, 0.0, 0.0]
+    )
+    assert bank.saved_handouts()["2030"]["2033"] == pytest.approx(80.0)

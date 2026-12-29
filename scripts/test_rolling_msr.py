@@ -418,6 +418,9 @@ class SlowBank:
     def __init__(self, solves):
         self.left = solves
 
+    def issue(self, res, log):
+        pass
+
     def observe(self, res, log):
         self.left -= 1
         return self.left <= 0

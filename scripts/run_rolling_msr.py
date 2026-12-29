@@ -274,7 +274,7 @@ def pool_cap_mt(year: int) -> float:
     without the UK part (msr_outside_countries); with GB linked the UK reserve
     mirrors it (msr.step). With --ets-transport (aviation in the
     model's ETS scope) the EU aviation allowances count too (run suffix _av),
-    with --investment-booster its 400 Mt in 2028-2030.
+    with --investment-booster its 400 Mt (msr.extra_supply_mt).
     """
     aviation = msr.eu_aviation_cap_mt(year) if LINKED_TRANSPORT else 0.0
     return (
@@ -804,6 +804,8 @@ def iterate_window(
             f"supply={ {p: round(s, 1) for p, s in supply_real.items()} } (real Mt/yr)"
         )
         res = solve(bank_real, supply_real)
+        if bank:  # handout rule: the booster supply of this solve
+            bank.issue(res, log)
         net_real = {p: res["net_model_mt"][p] for p in (y1, y2)}
         annual = window_annual(net_real, years, committed_net)
         net_by_year = {**committed_net, **annual}
@@ -990,7 +992,14 @@ class RollingRun:
         self.ets_review = bool(getattr(args, "ets_review", False))
         self.investment_booster = args.investment_booster
         self.ccfds = args.industrial_bank_ccfds
-        self.bank_rule = args.industrial_bank_rule
+        # default: the handout rule for the booster alone, else budget
+        self.bank_rule = args.industrial_bank_rule or (
+            "handout" if self.investment_booster and not self.ccfds else "budget"
+        )
+        if self.bank_rule == "handout" and (self.ccfds or not self.investment_booster):
+            raise SystemExit(
+                "--industrial-bank-rule handout is for --investment-booster alone"
+            )
         self.bank_baseline = args.industrial_bank_baseline
         self.bank_wacc_cut = args.industrial_bank_wacc_cut
         ef += "_ukl" if self.uk_linked else ""
@@ -1024,12 +1033,12 @@ class RollingRun:
         # for removals as a removal credit cap (run only)
         conv += "_rve" if self.ets_review else ""
         # Industrial Decarbonisation Bank (scripts/industrial_bank.py; run only):
-        # _ib phase 1, _ccfd phase 2, _al allowance rule, _add baseline,
-        # _wc<x> WACC cut in percentage points
+        # _ib phase 1, _ccfd phase 2, _al allowance rule, _ho handout rule,
+        # _add baseline, _wc<x> WACC cut in percentage points
         conv += "_ib" if self.investment_booster else ""
         conv += "_ccfd" if self.ccfds else ""
         if self.investment_booster or self.ccfds:
-            conv += "_al" if self.bank_rule == "allowance" else ""
+            conv += {"allowance": "_al", "handout": "_ho"}.get(self.bank_rule, "")
             conv += "_add" if self.bank_baseline else ""
             conv += f"_wc{self.bank_wacc_cut:g}" if self.bank_wacc_cut else ""
         # _cs<x>: removal credit cap scaled (ETS_CREDIT_CAP_SCALE); _nocr: no
@@ -1485,6 +1494,8 @@ class RollingRun:
                 "rows": [r for r in progress["rows"] if r["window"] in keep],
                 "summary": summary,
                 "industrial_bank_premium": progress.get("industrial_bank_premium", {}),
+                # later windows pay their years again
+                "booster_handout_mt": progress.get("booster_handout_mt"),
                 "resumed_from": source_run,
             },
         )
@@ -1649,8 +1660,8 @@ def add_bank_arguments(parser) -> None:
         "--investment-booster",
         action="store_true",
         help="Industrial Decarbonisation Bank phase 1 (run suffix _ib): 400 Mt from "
-        "the reserves auctioned in 2028-2030 as extra supply, their revenue paid as a "
-        "premium per tonne avoided by new industrial plants, see scripts/industrial_bank.py",
+        "the reserves paid as a premium per tonne avoided by new industrial plants in "
+        "the EU and Norway, as extra supply, see scripts/industrial_bank.py",
     )
     parser.add_argument(
         "--industrial-bank-ccfds",
@@ -1662,10 +1673,13 @@ def add_bank_arguments(parser) -> None:
     parser.add_argument(
         "--industrial-bank-rule",
         choices=ib.RULES,
-        default="budget",
-        help="budget: premium spends allowances x ETS price; allowance (run suffix _al): "
-        "premium = ETS price (one allowance per tonne avoided), tonnes paid capped at the "
-        "allowances, see scripts/industrial_bank.py",
+        default=None,
+        help="handout (default with --investment-booster alone, run suffix _ho): premium "
+        "paid in allowances (premium x tonnes / ETS price) in 2028-2037, summing to the "
+        "400 Mt, which are the extra supply; budget (default otherwise): premium spends "
+        "allowances x ETS price; allowance (run suffix _al): premium = ETS price (one "
+        "allowance per tonne avoided), tonnes paid capped at the allowances, see "
+        "scripts/industrial_bank.py",
     )
     parser.add_argument(
         "--industrial-bank-baseline",
@@ -1683,7 +1697,7 @@ def add_bank_arguments(parser) -> None:
     )
 
 
-def industrial_bank(rr: RollingRun, premiums=None) -> ib.Bank | None:
+def industrial_bank(rr: RollingRun, premiums=None, handouts=None) -> ib.Bank | None:
     """The run's Bank, or None without --investment-booster and
     --industrial-bank-ccfds."""
     volumes = ib.volumes_by_vintage(
@@ -1710,6 +1724,8 @@ def industrial_bank(rr: RollingRun, premiums=None) -> ib.Bank | None:
         rule=rr.bank_rule,
         baseline=baseline,
         wacc_cut=rr.bank_wacc_cut / 100,
+        period_years=period_years,
+        handouts=handouts,
     )
 
 
@@ -1807,6 +1823,7 @@ def main() -> None:
     committed_net = {}  # calendar year -> committed net ETS emissions (real Mt/yr)
     committed_linked = {}  # its UK part (msr_outside_countries)
     rows, summary, committed_windows, committed_premiums = [], {}, [], {}
+    handouts = None
     if progress_path.exists() and not args.fresh:
         progress = json.loads(progress_path.read_text())
         if "committed_linked_by_year" not in progress:
@@ -1828,8 +1845,9 @@ def main() -> None:
         )
         committed_premiums = progress.get("industrial_bank_premium", {})
         saved_premiums.update(committed_premiums)
+        handouts = progress.get("booster_handout_mt")
         print(f"[rolling-msr] resuming after windows {committed_windows}", flush=True)
-    bank = industrial_bank(rr, saved_premiums)
+    bank = industrial_bank(rr, saved_premiums, handouts)
     if bank:
         built = {int(k.split("-")[0]) for k in committed_windows} & set(bank.volumes)
         if missing := sorted(v for v in built if str(v) not in committed_premiums):
@@ -1991,7 +2009,14 @@ def main() -> None:
                 },
                 "rows": rows,
                 "summary": summary,
-                **({"industrial_bank_premium": bank.saved()} if bank else {}),
+                **(
+                    {
+                        "industrial_bank_premium": bank.saved(),
+                        "booster_handout_mt": bank.saved_handouts(),
+                    }
+                    if bank
+                    else {}
+                ),
             },
         )
         print(
