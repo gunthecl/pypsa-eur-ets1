@@ -2,18 +2,19 @@
 #
 # SPDX-License-Identifier: MIT
 """
-Perfect foresight over all planning horizons (2025-2060) with allowance
+Perfect foresight over all planning horizons (2025-2060, from 2030 with
+--start-2030) with allowance
 banking (TNAC) and the EU ETS Market Stability Reserve (see
 scripts/msr_simulation.py), for a cluster node.
 
 Per iteration:
 1. One solve over all periods with a cumulative allowance bank
    (ETS_TNAC_WINDOW -> TnacBalance): it starts at the published end-2025 TNAC
-   (scaled to the model) and must stay >= 0 at the end of every period; supply
+   (173 Mt less with --ets-review, rolling.seed_state) and must stay >= 0 at the end of every period; supply
    per period comes from the current guess. Emissions are net of carbon
    removals credited from the first year the real cap is 0 (2040).
-2. The MSR simulation (scripts/msr_simulation.py, current EU law) steps year by
-   year through 2026-2062 with the solve's net emissions and the real cap.
+2. The MSR simulation (scripts/msr_simulation.py; current EU law, or the
+   review proposal with --ets-review) steps year by year through 2026-2062 with the solve's net emissions and the real cap.
 3. New supply guess per period = the MSR's mean annual supply over the period
    undamped unless the gap stops shrinking (then halved). Converged when the
    solve's and the MSR's TNAC, both without the floor at zero, agree within
@@ -120,21 +121,24 @@ class PerfectRun:
             options["BarOrder"] = self.bar_order
         options.update({k: gurobi_value(v) for k, v in self.gurobi.items()})
         extra = w.merge(
-            rr.extra,
-            {
-                "ets_window": {
-                    "fixed_first_horizon": w.repo_path(seed),
-                    "fixed_first_horizon_margin": rolling.SEED_MARGIN,
-                },
-                "solving": {"solver_options": {rr.solver_options: options}},
-            },
+            rr.extra, {"solving": {"solver_options": {rr.solver_options: options}}}
         )
+        if not rr.start_2030:  # else the first period builds on the seed's fleet
+            extra = w.merge(
+                extra,
+                {
+                    "ets_window": {
+                        "fixed_first_horizon": w.repo_path(seed),
+                        "fixed_first_horizon_margin": rolling.SEED_MARGIN,
+                    }
+                },
+            )
         return w.window_config(
             rr.results / "config" / f"perfect_tol{bar_conv_tol:g}.yaml",
             rr.run,
             rr.base,
             self.horizons,
-            None,
+            seed if rr.start_2030 else None,
             extra,
             rr.extra_exclude,
         )
@@ -211,10 +215,12 @@ def msr_response(
     linked_real: dict[int, float],
     horizons: list[int],
     method: str,
+    before: tuple[dict, dict] = ({}, {}),
 ) -> tuple[dict, dict, list, dict]:
     """
     Step the MSR through the periods' years (2026-2062) with the pool's net
-    emissions and the UK part of them (`linked_real`); return TNAC
+    emissions and the UK part of them (`linked_real`), after the years in
+    `before` (both per year; --start-2030: the reported 2026-2027); return TNAC
     at the end of each period, mean annual supply per period, the yearly steps
     and the TNAC at the end of each period without the floor at zero (real
     units).
@@ -222,13 +228,28 @@ def msr_response(
     state = rolling.seed_state()  # with the UK bank when GB is linked
     # annual emissions interpolated within each period (period means kept)
     years = {p: period_years(p) for p in horizons}
-    annual = msr.interpolate_period_emissions(net_real, years, method=method)
-    linked = msr.interpolate_period_emissions(linked_real, years, method=method)
+    annual, linked = (
+        known
+        | msr.interpolate_period_emissions(
+            means,
+            years,
+            start_value=known[max(known)] if known else None,
+            method=method,
+            anchor=(
+                (sum(known) / len(known), sum(known.values()) / len(known))
+                if known
+                else None
+            ),
+        )
+        for means, known in zip((net_real, linked_real), before)
+    )
     tnac, supply, steps, unfloored = {}, {}, [], {}
     running = state.tnac_mt
-    all_years = [y for p in horizons for y in years[p]]
-    yearly = rolling.simulate_msr(state, all_years, annual, linked)
-    offset = 0
+    yearly = rolling.simulate_msr(state, sorted(annual), annual, linked)
+    offset = len(before[0])
+    for result in yearly[:offset]:
+        running += result.auctioned_mt + result.free_allocated_mt - annual[result.year]
+        steps.append(result)
     for p in horizons:
         period_steps = yearly[offset : offset + len(years[p])]
         offset += len(years[p])
@@ -317,6 +338,8 @@ def run(args) -> None:
     config = w.load_config([Path(f).resolve() for f in args.configfile])
     all_horizons = [int(y) for y in config["planning_horizons"]]
     horizons = [y for y in all_horizons if args.end_year is None or y <= args.end_year]
+    if args.start_2030:
+        horizons = horizons[1:]
     label = initial_label(args.initial_guess)
     pr = PerfectRun(args, horizons, label)
     rr = pr.rr
@@ -332,7 +355,11 @@ def run(args) -> None:
     networks.mkdir(parents=True, exist_ok=True)
     state_file = rr.results / "pfmsr_state.json"
 
-    bank_real = rolling.seed_state().tnac_mt
+    bank_real, before = rolling.seed_state().tnac_mt, ({}, {})
+    if args.start_2030:
+        *before, bank_real, _ = rolling.reported_start(
+            rolling.seed_state(), all_horizons[0]
+        )
     if state_file.exists():
         state = json.loads(state_file.read_text())
         print(f"[pfmsr] resuming after iteration {state['iteration']}", flush=True)
@@ -354,9 +381,14 @@ def run(args) -> None:
             state["industrial_bank_premium"] = source.get("industrial_bank_premium", {})
             state["booster_handout_mt"] = source.get("booster_handout_mt")
     bank = rolling.industrial_bank(
-        rr, state.get("industrial_bank_premium"), state.get("booster_handout_mt")
+        rr,
+        state.get("industrial_bank_premium"),
+        state.get("booster_handout_mt"),
+        state.get("industrial_bank_limit_mt"),
+        state.get("industrial_bank_hold"),
     )
-    if bank:
+    # a resumed search starts again, a converged run keeps its premiums
+    if bank and not state["converged"]:
         vintages = [v for v in bank.volumes if v in horizons]
         bank.start(update=vintages, required=vintages)
     loose = pr.overlay(seed, 1.0e-4)
@@ -366,7 +398,10 @@ def run(args) -> None:
         flush=True,
     )
 
-    while not state["converged"] and state["iteration"] < args.max_iterations:
+    max_iterations = args.max_iterations
+    if bank and bank.extra_solves:  # a resumed search needs all its solves again
+        max_iterations += state["iteration"] + bank.extra_solves
+    while not state["converged"] and state["iteration"] < max_iterations:
         k = state["iteration"] + 1
         supply_real = {p: state["supply_real"][str(p)] for p in horizons}
         print(
@@ -384,7 +419,7 @@ def run(args) -> None:
             bank.issue(res)
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, msr_supply, _, msr_raw = msr_response(
-            net_real, res["linked_model_mt"], horizons, args.interpolation
+            net_real, res["linked_model_mt"], horizons, args.interpolation, before
         )
         cum, model_tnac, gap = bank_real, {}, {}
         for p in horizons:
@@ -425,6 +460,8 @@ def run(args) -> None:
             state["history"][-1]["industrial_bank"] = bank.report()
             state["industrial_bank_premium"] = bank.saved()
             state["booster_handout_mt"] = bank.saved_handouts()
+            state["industrial_bank_limit_mt"] = bank.saved_limits()
+            state["industrial_bank_hold"] = bank.saved_holds()
         state["iteration"] = k
         if budget_met and (worst <= args.gap_tol or fixed_point):
             state["converged"] = True
@@ -444,7 +481,7 @@ def run(args) -> None:
 
     if not state["converged"]:
         print(
-            f"[pfmsr] WARNING: not converged after {args.max_iterations} iterations",
+            f"[pfmsr] WARNING: not converged after {state['iteration']} iterations",
             flush=True,
         )
     if not state["final_done"] and args.skip_final:
@@ -468,7 +505,7 @@ def run(args) -> None:
             state["booster_handout_mt"] = bank.saved_handouts()
         net_real = {p: res["net_model_mt"][p] for p in horizons}
         msr_tnac, _, steps, _ = msr_response(
-            net_real, res["linked_model_mt"], horizons, args.interpolation
+            net_real, res["linked_model_mt"], horizons, args.interpolation, before
         )
         state["final"] = {
             "price_eur_per_t": {str(p): v for p, v in res["price_eur_per_t"].items()},
@@ -598,7 +635,7 @@ def main() -> None:
     parser.add_argument(
         "--ets-review",
         action="store_true",
-        help="cap and MSR of the Commission's ETS review proposal (run suffix _rve), "
+        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvf), "
         "see run_rolling_msr --ets-review",
     )
     parser.add_argument(
@@ -606,6 +643,12 @@ def main() -> None:
         action="store_true",
         help="ReFuelEU Aviation and FuelEU Maritime mandates (run suffix _fm), "
         "see run_rolling_msr.fuel_mandates",
+    )
+    parser.add_argument(
+        "--start-2030",
+        action="store_true",
+        help="no 2025 period: 2026-2027 at the reported emissions, 2030 builds on the "
+        "fleet of the seed (run suffix _st30), see run_rolling_msr --start-2030",
     )
     rolling.add_bank_arguments(parser)
     parser.add_argument("--efuel-zero-rating", action="store_true")

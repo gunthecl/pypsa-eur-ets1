@@ -136,12 +136,30 @@ def test_release_spread_over_12_months_from_september():
     assert state.msr_stock_mt == pytest.approx(0.0)
 
 
+def test_cancellation_reproduces_2025():
+    # COM(2026) 596, Section 3.5: 400 Mt on 1 January 2025 and 2026, 270 Mt
+    # invalidated in 2025
+    seed = msr.seed_state_from_published_tnac(2024)
+    cap_mt = msr.eu_ets_cap_mt(2025) + msr.eu_aviation_cap_mt(2025)
+    res = msr.step(prev_state=seed, cap_mt=cap_mt, emissions_mt=1163.0)
+    assert res.cancellation_mt == pytest.approx(270.0, abs=0.5)
+    assert res.state.msr_stock_mt == pytest.approx(400.0)
+
+
+def test_invalidation_rule_applies_on_1_january(monkeypatch):
+    """A threshold from 2027 on applies on 1 January 2027, counted in 2026."""
+    monkeypatch.setenv("ETS_RULES", '{"msr-invalidation-threshold": {"2027": 1000}}')
+    assert msr.invalidation_threshold_mt(2025) == 400.0
+    assert msr.invalidation_threshold_mt(2026) == 1000.0
+
+
 def test_cancellation_above_400():
     state = msr.MsrState(
         year=2027, tnac_mt=500.0, msr_stock_mt=550.0, prelim_auction_mt=0.0
     )
     res = msr.step(prev_state=state, cap_mt=msr.eu_ets_cap_mt(2028), emissions_mt=900.0)
-    assert res.cancellation_mt == pytest.approx(150.0)
+    assert res.cancellation_mt == pytest.approx(150.0 + res.intake_mt - res.outtake_mt)
+    assert res.state.msr_stock_mt == pytest.approx(400.0)
 
 
 def test_interpolation_linear_example():
@@ -265,7 +283,7 @@ def test_review_msr_thresholds_decline_from_2029(monkeypatch):
     assert msr.intake_decision_mt(2028, 900.0) == pytest.approx(67.0)
 
 
-def test_review_aviation_correction_reaches_the_msr_in_2028(monkeypatch):
+def test_review_decisions_use_the_published_tnac_until_2027(monkeypatch):
     def decision(year, tnac):
         prev = msr.MsrState(
             year=year - 1, tnac_mt=tnac, msr_stock_mt=400.0, prelim_auction_mt=0.0
@@ -273,12 +291,12 @@ def test_review_aviation_correction_reaches_the_msr_in_2028(monkeypatch):
         return msr.step(prev, cap_mt=1100.0, emissions_mt=1100.0).state.decision_mt
 
     monkeypatch.setattr(msr, "REVIEW_2026", True)
-    bank = msr.PUBLISHED_TNAC_MT[2025]
+    bank = msr.PUBLISHED_TNAC_MT[2025] - 173.0
     assert decision(2026, bank) == pytest.approx(
         msr.PUBLISHED_INTAKE_DECISION_MT[2026], abs=ABS
     )
-    assert decision(2027, 973.0) == pytest.approx(140.0)  # 973 - 833
-    assert decision(2028, 1073.0) == pytest.approx(67.0)  # 1073 - 173 - 833
+    assert decision(2027, 800.0) == pytest.approx(140.0)  # 800 + 173 - 833
+    assert decision(2028, 900.0) == pytest.approx(67.0)  # 900 - 833
     monkeypatch.setattr(msr, "REVIEW_2026", False)
     assert decision(2028, 900.0) == pytest.approx(67.0)
 
@@ -286,30 +304,28 @@ def test_review_aviation_correction_reaches_the_msr_in_2028(monkeypatch):
 def test_review_release_fills_the_gap_above_the_buffer(monkeypatch):
     monkeypatch.setattr(msr, "REVIEW_2026", True)
     prev = msr.MsrState(
-        year=2027, tnac_mt=523.0, msr_stock_mt=500.0, prelim_auction_mt=0.0
-    )  # MSR: 350
+        year=2027, tnac_mt=350.0, msr_stock_mt=500.0, prelim_auction_mt=0.0
+    )
     assert msr.step(
         prev, cap_mt=1000.0, emissions_mt=900.0
     ).state.release_decision_mt == pytest.approx(50.0)
     prev = msr.MsrState(
-        year=2027, tnac_mt=423.0, msr_stock_mt=500.0, prelim_auction_mt=0.0
-    )  # MSR: 250
+        year=2027, tnac_mt=250.0, msr_stock_mt=500.0, prelim_auction_mt=0.0
+    )
     assert msr.step(
         prev, cap_mt=1000.0, emissions_mt=900.0
     ).state.release_decision_mt == pytest.approx(100.0)
 
 
-def test_review_invalidation_above_700_from_2027(monkeypatch):
+def test_review_invalidation_above_700_from_the_end_of_2026(monkeypatch):
     prev = msr.MsrState(
-        year=2026, tnac_mt=900.0, msr_stock_mt=900.0, prelim_auction_mt=0.0
+        year=2025, tnac_mt=500.0, msr_stock_mt=900.0, prelim_auction_mt=0.0
     )
-    assert msr.step(
-        prev, cap_mt=1000.0, emissions_mt=900.0
-    ).cancellation_mt == pytest.approx(500.0)
-    monkeypatch.setattr(msr, "REVIEW_2026", True)
-    assert msr.step(
-        prev, cap_mt=1000.0, emissions_mt=900.0
-    ).cancellation_mt == pytest.approx(200.0)
+    for review, left in ((False, 400.0), (True, 700.0)):
+        monkeypatch.setattr(msr, "REVIEW_2026", review)
+        res = msr.step(prev, cap_mt=1000.0, emissions_mt=900.0)
+        assert res.cancellation_mt == pytest.approx(900.0 + res.intake_mt - left)
+        assert res.state.msr_stock_mt == pytest.approx(left)
 
 
 def test_no_invalidation(monkeypatch):
@@ -402,9 +418,8 @@ def test_rules_msr(monkeypatch, review):
     prev = msr.MsrState(
         year=2026, tnac_mt=900.0, msr_stock_mt=900.0, prelim_auction_mt=0.0
     )
-    assert msr.step(
-        prev, cap_mt=1000.0, emissions_mt=900.0
-    ).cancellation_mt == pytest.approx(300.0)
+    res = msr.step(prev, cap_mt=1000.0, emissions_mt=900.0)
+    assert res.state.msr_stock_mt == pytest.approx(600.0)
 
 
 @pytest.mark.parametrize(

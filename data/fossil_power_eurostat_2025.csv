@@ -1,0 +1,29 @@
+# Net electricity generation 2025, TWh. Eurostat nrg_cb_pem (monthly, net; coal and manufactured gases C0000, natural gas G3000),
+# coal split into hard coal and lignite (without manufactured gases) by nrg_bal_peh (gross electricity production GEP).
+# Retrieved 2026-12-30 by scripts/retrieve_eurostat_fossil_power.py. No data: CH, GB, NO
+country,coal,lignite,gas
+AT,0.008,0.0,8.983
+BE,0.017,0.0,13.805
+BG,0.485,7.598,1.863
+CZ,1.022,22.745,3.724
+DE,28.182,60.417,74.997
+DK,0.792,0.0,0.775
+EE,0.0,0.0,0.0
+ES,1.001,0.0,55.808
+FI,0.379,0.0,0.774
+FR,0.831,0.0,20.614
+GR,0.0,2.723,22.889
+HR,0.664,0.0,2.589
+HU,0.05,1.043,7.627
+IE,0.453,0.0,13.918
+IT,2.309,0.0,124.219
+LT,0.0,0.0,1.364
+LU,0.0,0.0,0.062
+LV,0.0,0.0,1.568
+NL,9.608,0.0,47.958
+PL,50.588,30.134,23.796
+PT,0.0,0.0,7.874
+RO,0.0,5.625,8.075
+SE,0.0,0.0,0.112
+SI,0.141,1.576,0.882
+SK,0.098,0.03,3.141

@@ -341,3 +341,108 @@ def test_cement_biogenic_capture_needs_fossil_capture():
 
     con = n.model.constraints["CementBiogenicCapture-DE0"]
     assert float(con.rhs) == pytest.approx(10.0 * (0.333 / 0.9) / 0.5)
+
+
+def test_no_kiln_vintage_is_forced_to_capture():
+    """The kiln with the lowest process CO2 sets the biogenic CO2 vented."""
+    from scripts.solve_network import _kiln_biogenic_ratio
+
+    n = pypsa.Network()
+    n.add("Bus", "heat", carrier="cement heat", location="DE0")
+    n.add("Bus", "biomass", carrier="solid biomass", location="DE0")
+    n.add(
+        "Link",
+        "heat",
+        bus0="biomass",
+        bus1="heat",
+        carrier="cement heat biomass",
+        efficiency=0.75,
+        efficiency2=0.3,
+    )
+    for year, process in [(2025, 0.6), (2030, 0.4)]:
+        n.add(
+            "Link",
+            f"kiln-{year}",
+            bus0="heat",
+            carrier="cement kiln",
+            efficiency3=process,
+        )
+    assert _kiln_biogenic_ratio(n)["DE0"] == pytest.approx(0.4 / 0.4)
+
+
+@pytest.mark.parametrize("multi_period", [False, True])
+def test_captured_kilns_capture_their_biogenic_co2(multi_period):
+    """Same flue gas: with a price on fossil CO2 only, a kiln with biomass
+    heat stores the biogenic CO2 in the same share as the fossil CO2; the
+    biogenic CO2 of a kiln without capture can be vented."""
+    from scripts.solve_network import add_cement_capture_share
+
+    n = pypsa.Network()
+    if multi_period:
+        n.set_snapshots(pd.MultiIndex.from_product([[2040, 2045], range(2)]))
+        n.investment_periods = [2040, 2045]
+    for bus, carrier in [
+        ("biomass", "solid biomass"),
+        ("DE0 cement", "cement"),
+        ("DE0 cement heat", "cement heat"),
+        ("DE0 cement emission", "cement emission"),
+        ("DE0 cement biogenic emission", "cement biogenic emission"),
+        ("co2 atmosphere", "co2"),
+        ("co2 stored", "co2 stored"),
+    ]:
+        n.add("Bus", bus, carrier=carrier, location="DE0")
+    n.add("Generator", "biomass", bus="biomass", p_nom=1e3)
+    n.add("Load", "cement", bus="DE0 cement", p_set=10.0)
+    n.add("Store", "co2 atmosphere", bus="co2 atmosphere", e_nom=1e3, e_min_pu=-1)
+    n.add("Store", "co2 stored", bus="co2 stored", e_nom=1e3)
+    link = dict(p_nom=1e3)
+    n.add(
+        "Link",
+        "DE0 cement heat biomass",
+        bus0="biomass",
+        bus1="DE0 cement heat",
+        bus2="DE0 cement biogenic emission",
+        carrier="cement heat biomass",
+        efficiency2=0.3,
+        **link,
+    )
+    n.add(
+        "Link",
+        "DE0 cement kiln",
+        bus0="DE0 cement heat",
+        bus1="DE0 cement",
+        bus3="DE0 cement emission",
+        carrier="cement kiln",
+        efficiency3=0.5,
+        **link,
+    )
+    for bus, price in [("cement emission", 100.0), ("cement biogenic emission", 0.0)]:
+        n.add(
+            "Link",
+            f"DE0 {bus}",
+            bus0=f"DE0 {bus}",
+            bus1="co2 atmosphere",
+            carrier=bus,
+            marginal_cost=price,
+            **link,
+        )
+        n.add(
+            "Link",
+            f"DE0 {bus} CC",
+            bus0=f"DE0 {bus}",
+            bus1="co2 stored",
+            carrier=f"{bus} CC",
+            marginal_cost=10.0,
+            # room for 60 % of the fossil CO2
+            p_nom=3.0 if price else 1e3,
+        )
+    n.optimize(
+        solver_name="highs",
+        multi_investment_periods=multi_period,
+        extra_functionality=lambda n, sns: add_cement_capture_share(n),
+    )
+    p = n.links_t.p0
+    assert p["DE0 cement emission CC"].to_numpy() == pytest.approx(3.0)
+    assert p["DE0 cement emission"].to_numpy() == pytest.approx(2.0)
+    assert p["DE0 cement biogenic emission CC"].to_numpy() == pytest.approx(1.8)
+    assert p["DE0 cement biogenic emission"].to_numpy() == pytest.approx(1.2)

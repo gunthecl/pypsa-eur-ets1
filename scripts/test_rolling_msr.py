@@ -10,8 +10,10 @@ the window's bank and supply.
     pixi run python -m pytest scripts/test_rolling_msr.py -q
 """
 
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +85,7 @@ def run_window(
     gap_tol=50.0,
     interpolation="line",
     bank=None,
+    tnac_guess=None,
 ):
     # the iteration tests were set up with the "line" interpolation (their
     # fixed points depend on the annual path); "midpoint" is tested separately
@@ -113,7 +116,161 @@ def run_window(
         supply,
         log=lambda m: None,
         bank=bank,
+        tnac_guess=tnac_guess,
     )
+
+
+def test_fixed_price_year_hands_the_msr_tnac_to_the_bank(monkeypatch):
+    starts = []
+
+    def solve(bank, supply):
+        starts.append(bank)
+        net = {Y1: 900.0, Y2: 400.0}
+        bank2 = bank + len(YEARS[Y2]) * (supply[Y2] - net[Y2])
+        return {
+            "net_model_mt": net,
+            "linked_model_mt": {Y1: 0.0, Y2: 0.0},
+            "price_eur_per_t": {Y1: 73.43, Y2: 80.0},
+            "bank_model_mt": {Y1: None, Y2: bank2},
+        }
+
+    out = run_window(solve, monkeypatch, gap_tol=1.0, tnac_guess=100.0)
+    assert out.converged
+    assert starts[0] == 100.0
+    assert out.net_real[Y1] == 900.0
+    assert out.model_tnac[Y1] == starts[-1] == pytest.approx(out.msr_tnac[Y1], abs=1.0)
+    assert out.model_tnac[Y2] == pytest.approx(out.msr_tnac[Y2], abs=1.0)
+
+
+def test_window_with_a_third_period(monkeypatch):
+    y3 = Y2 + 5
+    years = {**YEARS, y3: r.period_years(y3)}
+    monkeypatch.setattr(r, "INTERPOLATION", "line")
+    monkeypatch.setattr(r, "GAP_TOL_MT", 1.0)
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", [])
+    seed = msr.seed_state_from_published_tnac(r.LAST_HISTORIC_YEAR)
+    no_linked = dict.fromkeys(COMMITTED, 0.0)
+    steps = r.simulate_msr(seed, sorted(COMMITTED), COMMITTED, no_linked)
+    start = seed.tnac_mt + sum(
+        s.auctioned_mt + s.free_allocated_mt - COMMITTED[s.year] for s in steps
+    )
+    supply = {p: float(msr.eu_ets_cap_mt(p)) for p in years}
+    seen = []
+
+    def solve(bank, supply):
+        seen.append(set(supply))
+        net = {Y1: 900.0, Y2: 700.0, y3: 500.0}
+        banks, total = {}, bank
+        for p in years:
+            total += len(years[p]) * (supply[p] - net[p])
+            banks[p] = total
+        return {
+            "net_model_mt": net,
+            "linked_model_mt": dict.fromkeys(years, 0.0),
+            "price_eur_per_t": dict.fromkeys(years, 80.0),
+            "bank_model_mt": banks,
+        }
+
+    out = r.iterate_window(
+        solve,
+        Y1,
+        Y2,
+        years,
+        start,
+        COMMITTED,
+        no_linked,
+        seed,
+        supply,
+        log=lambda m: None,
+    )
+    assert out.converged
+    assert all(s == set(years) for s in seen)
+    assert len(out.steps) == sum(map(len, years.values()))
+    assert set(out.msr_tnac) == set(years)
+
+
+def test_only_the_first_window_looks_further_ahead():
+    rr = SimpleNamespace(horizons=[2025, 2030, 2035, 2040], first_window_periods=3)
+    periods = r.RollingRun.window_periods
+    assert periods(rr, 2025, 2030) == (2025, 2030, 2035)
+    assert periods(rr, 2030, 2035) == (2030, 2035)
+
+
+def test_start_2030_takes_the_reported_emissions(monkeypatch):
+    monkeypatch.setattr(r, "LINKED_ETS_COUNTRIES", ["CH", "GB"])
+    monkeypatch.setattr(r, "LINKED_TRANSPORT", True)
+    seed = r.seed_state()
+    net, linked, bank, rows = r.reported_start(seed, 2025)
+    assert linked[2026] == pytest.approx(79.717 * 0.98 + 1.0)
+    assert net[2026] == pytest.approx(1163 * 0.98 + 3.75 + linked[2026])
+    assert net[2027] < net[2026]
+    # the bank is the published one plus the supply minus the emissions
+    supply = sum(row["auctioned_real_mt"] for row in rows)
+    steps = r.simulate_msr(seed, [2026, 2027], net, linked)
+    free = sum(s.free_allocated_mt for s in steps)
+    assert bank == pytest.approx(seed.tnac_mt + supply + free - sum(net.values()))
+    assert [row["year"] for row in rows] == [2026, 2027]
+    assert sum(row["supply_guess_real_mt"] for row in rows) == pytest.approx(
+        supply + free
+    )
+    assert rows[-1]["model_bank_real_mt"] == bank
+    assert {row["period"] for row in rows} == {2025}
+
+
+def test_resume_from_a_start_2030_run(monkeypatch, tmp_path):
+    """Keeps the reported years 2026-2027; refuses another starting bank."""
+    monkeypatch.setattr(r, "REPO_ROOT", tmp_path)
+    src = tmp_path / "results" / "source"
+    years = {str(y): 1.0 for y in range(2026, 2038)}
+    windows = ["2030-2035", "2035-2040"]
+    progress = {
+        "committed_windows": windows,
+        "committed_net_by_year": years,
+        "committed_linked_by_year": years,
+        "rows": [{"window": k} for k in ("reported", *windows)],
+        "summary": {k: {"bank_model_mt": {k[:4]: 5.0}} for k in windows},
+        "seed_tnac_mt": r.seed_state().tnac_mt,
+        "industrial_bank_limit_mt": {"2030": {"steel": {"2030": 5.0}}},
+        "industrial_bank_hold": {"2030": {"cement": 40.0}},
+    }
+    rr = SimpleNamespace(
+        results=tmp_path / "results" / "new",
+        window_file=lambda y1, y2: rr.results / f"windows/window_{y1}_{y2}.nc",
+        committed_file=lambda y1: rr.results / f"committed/committed_{y1}.nc",
+    )
+    for f in (rr.window_file(2030, 2035), rr.committed_file(2030)):
+        f = src / f.relative_to(rr.results)
+        f.parent.mkdir(parents=True)
+        f.touch()
+    r.w.dump_json(src / "rolling_msr_progress.json", progress)
+    r.RollingRun.resume_from(rr, "source", 1)
+    out = json.loads((rr.results / "rolling_msr_progress.json").read_text())
+    assert list(out["committed_net_by_year"]) == [str(y) for y in range(2026, 2033)]
+    assert out["rows"] == [{"window": "reported"}, {"window": "2030-2035"}]
+    for key in ("industrial_bank_limit_mt", "industrial_bank_hold"):
+        assert out[key] == progress[key]
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    with pytest.raises(SystemExit, match="bank started"):
+        r.RollingRun.resume_from(rr, "source", 1)
+
+
+def test_start_2030_builds_on_the_seed_fleet(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r.w, "window_config", lambda *args: calls.append(args))
+    rr = SimpleNamespace(
+        horizons=[2025, 2030, 2035, 2040],
+        start_2030=True,
+        extra={},
+        extra_exclude=[],
+        results=Path("results"),
+        run="run",
+        base="base",
+        committed_file=lambda y: Path(f"committed_{y}.nc"),
+    )
+    r.RollingRun.window_overlay(rr, (2030, 2035), Path("seed.nc"))
+    r.RollingRun.window_overlay(rr, (2035, 2040), Path("seed.nc"))
+    assert [c[4] for c in calls] == [Path("seed.nc"), Path("committed_2030.nc")]
+    assert calls[0][5] == {}  # no fixed first horizon
 
 
 def feed(update, tnacs):
@@ -207,7 +364,10 @@ def test_uk_bank_in_the_seed_only_when_gb_is_linked(monkeypatch):
     assert seed.tnac_mt == pytest.approx(eu + 67.4)
     assert seed.decision_mt == msr.PUBLISHED_INTAKE_DECISION_MT[r.LAST_HISTORIC_YEAR]
     monkeypatch.setattr(msr, "REVIEW_2026", True)
-    assert r.seed_state() == seed  # same bank under the review rules
+    review = r.seed_state()  # net of the aviation demand 2012-2023
+    assert review.tnac_mt == pytest.approx(seed.tnac_mt - 173.0)
+    assert review.linked_tnac_mt == seed.linked_tnac_mt
+    assert review.decision_mt == seed.decision_mt
 
 
 def test_linked_uk_cap_takes_the_agreement_ceiling_then_the_msr_share(monkeypatch):
@@ -407,6 +567,8 @@ def test_review_credit_cap(monkeypatch):
 class SlowBank:
     """Industrial bank whose premium needs `solves` solves."""
 
+    extra_solves = 0
+
     def __init__(self, solves):
         self.left = solves
 
@@ -434,3 +596,32 @@ def test_rules_credit_start_and_gb_factor(monkeypatch):
     monkeypatch.setenv("ETS_RULES", '{"removal-credit-from": 2035}')
     assert r.credit_from_year() == 2035
     assert r.credit_env(horizons)["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2035"
+
+
+def test_perfect_foresight_msr_after_the_reported_years(monkeypatch):
+    """--start-2030 in the PF driver: the MSR steps through 2026-2027 at the
+    reported emissions first, as in the rolling run."""
+    monkeypatch.syspath_prepend(str(r.REPO_ROOT / "cluster"))
+    import run_perfect_msr_2060 as pf
+
+    seed = r.seed_state()
+    net, linked, bank, rows = r.reported_start(seed, 2025)
+    means = {2030: 900.0, 2035: 600.0}
+    uk = {2030: 70.0, 2035: 50.0}
+    tnac, supply, steps, unfloored = pf.msr_response(
+        means, uk, [2030, 2035], "midpoint", (net, linked)
+    )
+    assert [s.year for s in steps] == list(range(2026, 2038))
+    assert steps[1].state.tnac_mt == pytest.approx(bank)
+    monkeypatch.setattr(r, "INTERPOLATION", "midpoint")
+    years = {p: r.period_years(p) for p in means}
+    annual = net | r.window_annual(means, years, net)
+    expected = r.simulate_msr(
+        seed, sorted(annual), annual, linked | r.window_annual(uk, years, linked)
+    )
+    assert tnac[2035] == pytest.approx(expected[-1].state.tnac_mt)
+    assert supply[2030] == pytest.approx(
+        sum(s.auctioned_mt + s.free_allocated_mt for s in expected[2:7]) / 5
+    )
+    # bank of the model at the end of 2032: start + supply - emissions
+    assert unfloored[2030] == pytest.approx(bank + 5 * (supply[2030] - 900.0), abs=1e-6)

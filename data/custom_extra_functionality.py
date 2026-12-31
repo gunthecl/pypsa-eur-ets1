@@ -19,6 +19,8 @@ Each block is switched on by an environment variable set by the drivers
                         (multi-period solves)
     ETS_TNAC_WINDOW     TnacBalance-<period>: allowance bank (TNAC) over the
                         periods, supply per period given, bank >= 0
+    ETS_FIXED_PRICE     fixed allowance price (EUR/t) of periods outside the
+                        bank balance
     NON_ETS_CAP_MT      NonEtsCap-<period>: cap on all non-ETS emissions
     OUTSIDE_ETS_CAP_MT  OutsideEtsCap-<period> (or -<country>-<period>): cap on
                         the emissions of the ETS-covered carriers outside the
@@ -50,6 +52,11 @@ Each block is switched on by an environment variable set by the drivers
                         in the year FIRST_HORIZON_OIL_HEAT_YEAR (the 2025 seed
                         and the 2025 period of multi-period solves; without
                         it, every single-period solve)
+    OBSERVED_FOSSIL_POWER
+                        FossilPowerMin/Max-<country>-<fuel>: coal, lignite and
+                        gas power of one period of a multi-period solve within
+                        a range of the observed output (JSON: file, period,
+                        range)
 
 Always on wherever the ETS deductions are added (ETS, non-ETS and Effort
 Sharing caps): EtsFossilCcuCharge-<period> (fossil CO2 captured but not
@@ -1576,6 +1583,79 @@ def _add_first_horizon_oil_heat(n, horizon):
         )
 
 
+FOSSIL_POWER_MIN_RANGE_TWH = 0.5
+# cost of leaving the range (EUR/MWh), so that a fleet that cannot reach the
+# observed output does not make the solve infeasible; far above the cost
+# difference between the fuels
+FOSSIL_POWER_SLACK_COST = 300.0
+
+
+def _add_observed_fossil_power(n):
+    """
+    FossilPowerMin/Max-<country>-<fuel>: in the period of OBSERVED_FOSSIL_POWER
+    (JSON: file, period, range), the electricity from coal, lignite and gas
+    (CHP included) of each country in the CSV (TWh/yr) stays within +-range of the
+    observed output, at least +-FOSSIL_POWER_MIN_RANGE_TWH. Only in
+    multi-period solves; the allowance price stays a result.
+    """
+    option = json.loads(os.environ.get("OBSERVED_FOSSIL_POWER", "null"))
+    if option is None or option["period"] not in n.investment_periods:
+        return
+    period = option["period"]
+    observed = pd.read_csv(option["file"], comment="#", index_col="country")
+    weighting = n.snapshot_weightings.generators
+    weighting = weighting[weighting.index.get_level_values("period") == period]
+    links = n.links[n.get_active_assets("Link", period)[n.links.index]]
+    fuel = links.bus0.map(n.buses.carrier)
+    plants = links[
+        fuel.isin(observed.columns)
+        & links.bus1.map(n.buses.carrier).isin(["AC", "low voltage"])
+    ]
+    country = plants.bus1.map(n.buses.country)
+    groups = plants.groupby([country, fuel[plants.index]]).groups
+    groups = {k: list(v) for k, v in groups.items() if k[0] in observed.index}
+    names = pd.Index([f"{ct}-{f}" for ct, f in groups], name="fossil_power")
+    slack = n.model.add_variables(lower=0, coords=[names], name="FossilPowerSlack")
+    # GWh/yr
+    per_year = weighting / weighting.sum() * 8.76
+    w = xr.DataArray(
+        per_year.values,
+        dims="snapshot",
+        coords={
+            "snapshot": n.model["Link-p"]
+            .sel(snapshot=weighting.index)
+            .indexes["snapshot"]
+        },
+    )
+    for name, ((ct, f), idx) in zip(names, groups.items()):
+        p = n.model["Link-p"].sel({LINK_DIM: idx, "snapshot": weighting.index})
+        eff = xr.DataArray(
+            plants.efficiency[idx].astype(float).values,
+            dims=LINK_DIM,
+            coords={LINK_DIM: idx},
+        )
+        output = (p * (eff * w)).sum()
+        twh = float(observed.at[ct, f])
+        width = max(option["range"] * twh, FOSSIL_POWER_MIN_RANGE_TWH)
+        out = slack.loc[[name]].sum()
+        if twh > width:
+            n.model.add_constraints(
+                output + out >= (twh - width) * 1e3, name=f"FossilPowerMin-{name}"
+            )
+        n.model.add_constraints(
+            output - out <= (twh + width) * 1e3, name=f"FossilPowerMax-{name}"
+        )
+    weight = float(n.investment_period_weightings.objective[period])
+    n.model.objective = (
+        n.model.objective + FOSSIL_POWER_SLACK_COST * 1e3 * weight * slack.sum()
+    )
+    print(
+        f"FossilPower-{period}: {len(groups)} country and fuel ranges, "
+        f"+-{option['range']:.0%} of {option['file']}",
+        flush=True,
+    )
+
+
 def solve_horizon(snakemake) -> int | None:
     """
     Planning horizon of a single-period solve from the {horizon} wildcard
@@ -1602,6 +1682,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # --- capped additions in the first period (2025 seed) ---
     _add_first_horizon_build_cap(n, horizon)
     _add_first_horizon_oil_heat(n, horizon)
+    _add_observed_fossil_power(n)
 
     # --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---
     # Bounds the ETS-covered emissions (net of credited removals) of the solved
@@ -1744,6 +1825,27 @@ def custom_extra_functionality(n, snapshots, snakemake):
                 f"{period_years:g} years, must stay >= 0",
                 flush=True,
             )
+
+    # ETS_FIXED_PRICE (JSON {"period": EUR/t}): periods outside the bank balance
+    # whose net ETS emissions pay a fixed allowance price instead (a year with a
+    # known price); objective weight as for operating costs
+    for p, price in json.loads(os.environ.get("ETS_FIXED_PRICE", "{}")).items():
+        period = int(p)
+        if period not in n.investment_periods:
+            continue
+        if f"TnacBalance-{period}" in n.model.constraints:
+            raise ValueError(f"{period} has a fixed allowance price and a bank balance")
+        period_snapshots = n.snapshot_weightings.index[
+            n.snapshot_weightings.index.get_level_values("period") == period
+        ]
+        ets_expr = _co2_emissions_expression_by_period(n, ETS_CO2_PORTS, period)
+        ets_expr = ets_expr - _ets_deductions(n, period_snapshots, period)
+        weight = float(n.investment_period_weightings.objective[period])
+        n.model.objective = n.model.objective + float(price) * weight * ets_expr
+        print(
+            f"EtsFixedPrice-{period}: {float(price):.2f} EUR/t on net ETS emissions",
+            flush=True,
+        )
 
     # --- non-ETS cap per period, multi-period solve (NON_ETS_CAP_MT, JSON
     # {"year": Mt/yr}) ---

@@ -5396,8 +5396,8 @@ def add_biogenic_naphtha(n, nodes, spatial, process_emis):
     CO2 of the same amount of oil from the node's ETS-covered "HVC process
     emissions" bus directly to the atmosphere (outside the ETS); the bus
     balance limits it to the naphtha the node's crackers use. Synthetic
-    (Fischer-Tropsch) naphtha is not zero-rated: its CO2 was already deducted
-    from the ETS where it was captured.
+    (Fischer-Tropsch) naphtha is not zero-rated here (simplification:
+    EFUEL_POOLS in custom_extra_functionality.py leaves the crackers out).
     """
     btl = n.links.index[
         n.links.carrier.isin(["biomass to liquid", "biomass to liquid CC"])
@@ -6733,8 +6733,8 @@ def add_transport_emission_buses(n: pypsa.Network, costs: pd.DataFrame) -> None:
     biogenic oil to the oil bus and the CO2 of the same amount of oil from the
     emissions bus directly to the atmosphere (outside the ETS): the ETS
     zero-rating of sustainable biofuels (mass balance), at most the location's
-    own use (bus balance). Synthetic (Fischer-Tropsch) fuel is not zero-rated:
-    its CO2 was deducted where it was captured (as for bio-naphtha).
+    own use (bus balance). Synthetic (Fischer-Tropsch) fuel is zero-rated in
+    the solve (EFUEL_POOLS in custom_extra_functionality.py), not here.
     """
     co2 = costs.at["oil", "CO2 intensity"]
     biogenic = "EU biogenic oil" in n.buses.index

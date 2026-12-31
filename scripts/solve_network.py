@@ -42,6 +42,7 @@ from scripts._helpers import (
     get,
     set_scenario_config,
 )
+from scripts.definitions.industrial_bank import product_group
 from scripts.definitions.industry_heat import (
     INDUSTRY_HEAT_BANDS,
     INDUSTRY_HEAT_CARRIERS,
@@ -881,6 +882,20 @@ def add_industry_transition_limit(n: pypsa.Network) -> None:
         )
 
 
+def _kiln_biogenic_ratio(n: pypsa.Network) -> pd.Series:
+    """Biogenic to process CO2 of a kiln with biomass heat, per node: the highest
+    of the kiln vintages, so that none has to capture."""
+    heat = n.links[n.links.carrier == "cement heat biomass"]
+    kiln = n.links[n.links.carrier == "cement kiln"]
+    bio_per_heat = (
+        (heat.efficiency2 / heat.efficiency)
+        .groupby(heat.bus1.map(n.buses.location))
+        .mean()
+    )
+    process_per_heat = kiln.efficiency3.groupby(kiln.bus0.map(n.buses.location)).min()
+    return (bio_per_heat / process_per_heat).dropna()
+
+
 def add_cement_biogenic_capture_limit(n: pypsa.Network) -> None:
     """
     One capture plant per kiln: per node and period, the biogenic CO2 capture
@@ -893,16 +908,8 @@ def add_cement_biogenic_capture_limit(n: pypsa.Network) -> None:
     if bio.empty:
         return
     fossil = links.index[links.carrier == "cement emission CC"]
-    heat = links[links.carrier == "cement heat biomass"]
-    kiln = links[links.carrier == "cement kiln"]
     location = links.bus0.map(n.buses.location)
-    bio_per_heat = (
-        (heat.efficiency2 / heat.efficiency)
-        .groupby(heat.bus1.map(n.buses.location))
-        .mean()
-    )
-    process_per_heat = kiln.efficiency3.groupby(location[kiln.index]).mean()
-    ratio = (bio_per_heat / process_per_heat).dropna()
+    ratio = _kiln_biogenic_ratio(n)
     p_nom = n.model["Link-p_nom"]
     ext = links.index[links.p_nom_extendable]
     periods = n.investment_periods if n._multi_invest else [None]
@@ -932,6 +939,32 @@ def add_cement_biogenic_capture_limit(n: pypsa.Network) -> None:
             )
 
 
+def add_cement_capture_share(n: pypsa.Network) -> None:
+    """
+    A capture plant takes the biogenic CO2 of a kiln with the fossil CO2 of
+    the same flue gas: per node and snapshot, the biogenic CO2 vented without
+    capture is at most the fossil CO2 vented without capture times the kiln's
+    biogenic to process CO2 ratio with biomass heat. Kilns on waste or gas can
+    vent without biogenic CO2, hence no equality.
+    """
+    links = n.links
+    bio = links.index[links.carrier == "cement biogenic emission"]
+    if bio.empty:
+        return
+    fossil = links.index[links.carrier == "cement emission"]
+    location = links.bus0.map(n.buses.location)
+    p = n.model["Link-p"]
+    for node, r in _kiln_biogenic_ratio(n).items():
+        b = bio[location[bio] == node]
+        if b.empty:
+            continue
+        f = fossil[location[fossil] == node]
+        n.model.add_constraints(
+            p.sel(name=b).sum("name") - r * p.sel(name=f).sum("name") <= 0,
+            name=f"CementCaptureShare-{node}",
+        )
+
+
 # Industrial Decarbonisation Bank (INDUSTRIAL_BANK, scripts/industrial_bank.py):
 # premium per tonne of direct emissions avoided by new industrial plants. A
 # plant's avoided emissions per unit of its input flow (bus0) are its
@@ -945,7 +978,10 @@ def add_cement_biogenic_capture_limit(n: pypsa.Network) -> None:
 # vintages under contract in the period. Products without an emitting route
 # (NH3 from H2, HBI) avoid nothing themselves; electrolysis avoids the SMR's
 # emissions per MWh of hydrogen (IDB discussion paper of 20 Oct 2026, Annex A
-# row 7).
+# row 7). Hydrogen used in a supported route (DRI, process heat, methanol) is
+# charged with the same SMR emissions, whatever its source: clean hydrogen
+# earns them back where it is made, hydrogen from gas does not. Ammonia is not
+# charged, its conventional route uses SMR hydrogen as well.
 INDUSTRIAL_BANK_ROUTES = {
     "steel": "BOF",
     "cement": "cement kiln",
@@ -1015,10 +1051,12 @@ def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
         rate = (emissions(conventional) / made)[made > 0]
         if not rate.empty:
             benchmark[product] = float(rate.median())
+    intake = links.bus0.map(n.buses.carrier)
     credit = sum(
         eff * bus.map(benchmark).fillna(0.0) for bus, eff in outputs(links)
-    ) + links.bus0.map(n.buses.carrier).map(_emission_bus).astype(float)
-    avoided = credit - emissions(links)
+    ) + intake.map(_emission_bus).astype(float)
+    hydrogen = (intake == "H2") * benchmark.get("H2", 0.0)
+    avoided = credit - emissions(links) - hydrogen
     # plants: no charge above the benchmark; shared steps: charge only
     avoided = avoided.clip(lower=0).where(
         np.isfinite(links.lifetime), avoided.clip(upper=0)
@@ -1037,14 +1075,32 @@ def industrial_bank_coefficients(n: pypsa.Network) -> pd.Series:
 
 def _industrial_bank_setting(
     n: pypsa.Network,
-) -> tuple[int, dict[int, float], float] | None:
+) -> tuple[int, dict[int, float | dict[str, float]], float] | None:
     """INDUSTRIAL_BANK of a multi-period solve: contract years, premium (EUR/t)
-    per vintage and WACC cut (as a fraction); None if off."""
+    per vintage (one value or per product group) and WACC cut (as a fraction);
+    None if off."""
     setting = json.loads(os.environ.get("INDUSTRIAL_BANK", "{}"))
     if not setting or n.investment_periods.empty:
         return None
     premiums = {int(v): p for v, p in setting["premium_eur_per_t"].items()}
     return setting["contract_years"], premiums, setting.get("wacc_cut", 0.0)
+
+
+def _link_premium(
+    n: pypsa.Network, links: pd.Index, premium: float | dict[str, float]
+) -> np.ndarray:
+    """Premium (EUR/t) of each link, by product group if it differs."""
+    if not isinstance(premium, dict):
+        return np.full(len(links), premium)
+    groups = _bank_group(n, links)
+    return groups.map(premium).fillna(0.0).to_numpy(dtype=float)
+
+
+def _bank_group(n: pypsa.Network, links: pd.Index) -> pd.Series:
+    """Product group; the shared steps (no lifetime) are the DRI fuels."""
+    carrier = n.links.carrier[links]
+    shared = ~np.isfinite(n.links.lifetime[links])
+    return carrier.where(~shared, "shared").map(product_group)
 
 
 def _under_contract(vintage: int, period: int, contract: int) -> bool:
@@ -1071,11 +1127,13 @@ def _industrial_bank_rates(n: pypsa.Network) -> pd.DataFrame | None:
         for v, premium in active.items():
             cols = a.index[(vintaged & (build == v)) | (standing & (build < v))]
             rates.loc[period == p, cols] = np.maximum(
-                rates.loc[period == p, cols], premium * a[cols].to_numpy()
+                rates.loc[period == p, cols],
+                _link_premium(n, cols, premium) * a[cols].to_numpy(),
             )
         if active:
             rates.loc[period == p, shared] = (
-                np.mean(list(active.values())) * a[shared].to_numpy()
+                np.mean([_link_premium(n, shared, q) for q in active.values()], axis=0)
+                * a[shared].to_numpy()
             )
     return rates.loc[:, (rates != 0).any()]
 
@@ -1095,6 +1153,52 @@ def add_industrial_bank_premium(n: pypsa.Network) -> None:
         f"Industrial Decarbonisation Bank: premium on {rates.shape[1]} links "
         f"({', '.join(sorted(n.links.carrier[rates.columns].unique()))})"
     )
+
+
+def add_industrial_bank_limit(n: pypsa.Network) -> None:
+    """
+    INDUSTRIAL_BANK "limit_mt": the tonnes of a vintage and product group paid
+    per year at most. The premium lowers the marginal cost of every tonne
+    (add_industrial_bank_premium), so the tonnes above the limit cost it again.
+    """
+    setting = _industrial_bank_setting(n)
+    limits = json.loads(os.environ.get("INDUSTRIAL_BANK", "{}")).get("limit_mt", {})
+    if setting is None or not limits:
+        return
+    _, premiums, _ = setting
+    a = industrial_bank_coefficients(n)
+    build = n.links.build_year[a.index]
+    shared = ~np.isfinite(n.links.lifetime[a.index])
+    group = _bank_group(n, a.index)
+    p = n.model["Link-p"]
+    period = n.snapshots.get_level_values(0)
+    for vintage, groups in limits.items():
+        for g, by_period in groups.items():
+            premium = premiums[int(vintage)][g]
+            links = a.index[(group == g) & (shared | (build == int(vintage)))]
+            for t, limit in by_period.items():
+                if int(t) not in n.investment_periods or links.empty:
+                    continue
+                sns = n.snapshots[period == int(t)]
+                weight = n.snapshot_weightings.generators[sns].to_numpy()
+                kt = xr.DataArray(
+                    np.outer(weight, a[links]) / 1e3,
+                    coords={"snapshot": sns, "name": links},
+                    dims=("snapshot", "name"),
+                )
+                name = f"IndustrialBankUnpaid-{g}-{vintage}-{t}"
+                unpaid = n.model.add_variables(lower=0, name=name)
+                n.model.add_constraints(
+                    (p.sel(snapshot=sns, name=links) * kt).sum() - unpaid
+                    <= float(limit) * 1e3,
+                    name=name,
+                )
+                years = float(n.investment_period_weightings.objective[int(t)])
+                n.model.objective = n.model.objective + premium * 1e3 * years * unpaid
+                logger.info(
+                    f"{name}: premium on at most {float(limit):.2f} Mt/yr "
+                    f"({len(links)} links)"
+                )
 
 
 # fixed costs (share of the investment per year, cost data) of the routes the
@@ -1131,6 +1235,11 @@ def lower_industrial_bank_wacc(n: pypsa.Network, config: dict) -> None:
     a = industrial_bank_coefficients(n)
     links = n.links.loc[a.index[a > 0]]
     links = links[np.isfinite(links.lifetime) & links.build_year.isin(list(premiums))]
+    paid = pd.Series(0.0, index=links.index)
+    for vintage, premium in premiums.items():
+        cols = links.index[links.build_year == vintage]
+        paid[cols] = _link_premium(n, cols, premium)
+    links = links[paid > 0]
     fom = links.carrier.map(INDUSTRIAL_BANK_FOM)
     heat_plant = links.carrier.str.extract(r"^heat\S+ industry (.+)$")[0]
     fom = fom.fillna(heat_plant.map(INDUSTRIAL_BANK_HEAT_FOM))
@@ -2033,10 +2142,12 @@ def extra_functionality(
             add_retrofit_gas_boiler_constraint(n, snapshots)
         add_dc_vintage_expansion_limit(n)
         add_industry_transition_limit(n)
+        add_industrial_bank_limit(n)
     else:
         add_co2_atmosphere_constraint(n, snapshots)
 
     add_cement_biogenic_capture_limit(n)
+    add_cement_capture_share(n)
     add_shipping_renewal_limit(n)
 
     egs = config["sector"]["enhanced_geothermal"]

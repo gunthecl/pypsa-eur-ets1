@@ -82,7 +82,7 @@ def get(dataset: str, filters: dict) -> pd.DataFrame:
         rows.append({**idx, "gwh": value})
     df = pd.DataFrame(rows)
     df["country"] = df.geo.replace({v: k for k, v in TO_EUROSTAT.items()})
-    df["year"] = df.time.astype(int)
+    df["year"] = df.time.str[:4].astype(int)  # also monthly data (2025-06)
     return df
 
 

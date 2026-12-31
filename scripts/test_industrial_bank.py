@@ -164,7 +164,7 @@ def test_missing_price_is_an_error(prices):
 
 
 def test_baseline_without_a_vintage_is_an_error():
-    with pytest.raises(ValueError, match="without the vintages"):
+    with pytest.raises(ValueError, match="baseline with the vintages"):
         ib.Bank({2030: 100.0, 2035: 50.0}, HORIZONS, baseline={"2030": {}})
 
 
@@ -205,7 +205,7 @@ def test_allowance_rule_minimum_premium():
 
 
 def test_baseline_pays_additional_tonnes_only():
-    # EAF 10 Mt/yr, 6 of them built without the bank; shared charge -1 not baselined
+    # EAF 10 Mt/yr, 6 of them built without the bank; shared charge -1 new
     baseline = {"2030": {"EAF": {"2030": 6.0, "2035": 6.0}, "SMR CC": {"2030": 3.0}}}
     bank = ib.Bank({2030: 100.0}, HORIZONS, baseline=baseline)
     routes = {
@@ -213,12 +213,69 @@ def test_baseline_pays_additional_tonnes_only():
         "SMR CC": {2030: 2.0},
         "shared": {2030: -1.0},
     }
-    # EAF (10-6) x 2 periods x 5 years = 40; SMR CC below baseline 0 (2035
-    # continues 2 vs 3); shared -1 x 5 years x 2 periods (continued) = -10
-    assert bank.contract_tonnes(2030, routes) == pytest.approx(40.0 - 10.0)
+    # steel (10-6-1) x 2 periods x 5 years = 30; SMR CC below baseline 0 (2035
+    # continues 2 vs 3)
+    assert bank.contract_tonnes(2030, routes) == pytest.approx(30.0)
     assert ib.Bank({2030: 100.0}, HORIZONS).contract_tonnes(
         2030, routes
     ) == pytest.approx(100.0 + 20.0 - 10.0)
+
+
+def test_baseline_nets_routes_of_a_product():
+    baseline = {
+        "2030": {
+            "EAF": {"2030": 2.0},
+            "steel emission CC": {"2030": 5.0},
+            "shared": {"2030": -1.0},
+            "heat100-200 industry heat pump": {"2030": 3.0},
+        }
+    }
+    bank = ib.Bank({2030: 100.0}, HORIZONS, baseline=baseline)
+    routes = {
+        "EAF": {2030: 7.0},  # 5 more, 4 of them instead of capture
+        "steel emission CC": {2030: 1.0},
+        "shared": {2030: -1.0},  # as without the bank
+        "heat100-200 industry heat pump": {2030: 1.0},
+        "heat200-500 industry electric boiler": {2030: 2.0},  # other band
+    }
+    assert bank.paid_levels(2030, routes) == pytest.approx({2030: 3.0, 2035: 3.0})
+
+
+def test_baseline_of_the_window_that_looks_ahead():
+    baseline = {
+        "2030": {"EAF": {"2030": 6.0, "2035": 5.0}},
+        "lookahead": {"2030": {"EAF": {"2030": 2.0}}},
+    }
+    bank = ib.Bank({2030: 100.0}, HORIZONS, baseline=baseline)
+    # window 2025-2030, then window 2030-2035
+    assert bank.paid_levels(2030, {"EAF": {2030: 7.0}}) == {2030: 5.0, 2035: 5.0}
+    assert bank.paid_levels(2030, {"EAF": {2030: 7.0, 2035: 7.0}}) == {
+        2030: 1.0,
+        2035: 2.0,
+    }
+
+
+def test_settle_low_does_not_overspend_at_a_step():
+    search = ib.PremiumSearch(ib.INITIAL_PREMIUM, settle_low=True)
+    for _ in range(r.MAX_ITERATIONS):
+        payment = search.premium / 100.0 * (0.5 if search.premium < 100.0 else 2.0)
+        if search.observe(payment, 1.0, price=80.0):
+            break
+    else:
+        raise AssertionError("not accepted")
+    assert payment < 1.0
+    assert search.premium == pytest.approx(100.0, rel=0.02)
+
+
+def test_baseline_lowers_the_maximum_premium():
+    bank = ib.Bank({2030: 100.0}, HORIZONS, baseline={"2030": {}})
+    bank.start(update=[2030], required=[2030])
+    res = {"price_eur_per_t": {2030: 80.0}}  # nothing additional at any premium
+    for _ in range(r.MAX_ITERATIONS):
+        if bank.observe(res, log=lambda m: None):
+            break
+    assert bank.last[2030]["accepted"]
+    assert bank.premiums[2030] == ib.MAX_PREMIUM_ADDITIONAL
 
 
 def network():
@@ -354,6 +411,42 @@ def test_avoided_emissions_coefficients():
     assert a["steel emission CC-2030"] == pytest.approx(0.95)
 
 
+def test_hydrogen_use_is_charged_and_clean_hydrogen_earns_it_back():
+    from scripts.solve_network import industrial_bank_coefficients
+
+    n = network()
+    n.add("Bus", "NH3", carrier="NH3")
+    n.add("Bus", "heat500+ industry", carrier="heat500+ industry")
+    n.add(
+        "Link",
+        "H2 DRI reduction",
+        carrier="H2 DRI",
+        bus0="H2",
+        bus1="DRI reduction",
+        efficiency=0.476,
+        lifetime=np.inf,
+    )
+    n.add(
+        "Link",
+        ["Haber-Bosch-2030", "heat hydrogen-2030"],
+        carrier=["Haber-Bosch", "heat500+ industry hydrogen"],
+        bus0=["AC", "H2"],
+        bus1=["NH3", "heat500+ industry"],
+        bus2=["H2", ""],
+        efficiency=1.0,
+        efficiency2=[-4.6, 0.0],
+        build_year=2030,
+        lifetime=30.0,
+    )
+    a = industrial_bank_coefficients(n)
+    smr = 0.198 / 0.76  # t/MWh of hydrogen
+    assert a["H2 DRI reduction"] == pytest.approx(-smr)  # shared step: charge
+    # hydrogen from electrolysis: credit and charge cancel, from gas: charge only
+    assert a["H2 Electrolysis-2030"] / 0.676 + a["H2 DRI reduction"] == pytest.approx(0)
+    assert "Haber-Bosch-2030" not in a.index  # conventional hydrogen use
+    assert "heat hydrogen-2030" not in a.index  # not better than gas: no premium
+
+
 def test_premium_in_marginal_cost_and_avoided(monkeypatch):
     from scripts.solve_network import (
         add_industrial_bank_premium,
@@ -452,6 +545,22 @@ def test_wacc_cut_lowers_the_annuity_of_supported_plants(monkeypatch):
         assert cost[link] == 100.0
 
 
+def test_wacc_cut_only_for_the_paid_groups(monkeypatch):
+    from scripts.solve_network import lower_industrial_bank_wacc
+
+    setting = {
+        "contract_years": 10,
+        "premium_eur_per_t": {"2030": {"hydrogen": 50.0}},
+        "wacc_cut": 0.02,
+    }
+    monkeypatch.setenv("INDUSTRIAL_BANK", json.dumps(setting))
+    n = network()
+    n.links.capital_cost = 100.0
+    lower_industrial_bank_wacc(n, {"costs": {"fill_values": {"discount rate": 0.07}}})
+    assert n.links.capital_cost["SMR CC-2030"] < 100.0
+    assert n.links.capital_cost["EAF-2030"] == 100.0
+
+
 def test_volumes_outside_the_model_years_are_reported():
     with pytest.raises(ValueError, match="outside the model years"):
         ib.volumes_by_vintage(True, False, [2025], r.period_years)
@@ -513,3 +622,390 @@ def test_handout_rule(monkeypatch):
         [80.0, 80.0, 40.0, 0.0, 0.0]
     )
     assert bank.saved_handouts()["2030"]["2033"] == pytest.approx(80.0)
+
+
+def group_bank(monkeypatch, **kwargs):
+    monkeypatch.setattr(msr, "BOOSTER_HANDOUT_MT", None)
+    return ib.Bank(
+        {2030: 400.0},
+        HORIZONS,
+        rule="handout",
+        period_years=r.period_years,
+        by_group=True,
+        **{
+            "baseline": {"2030": {"EAF": {"2030": 5.0, "2035": 5.0}}},
+            **kwargs,
+        },
+    )
+
+
+def test_premium_by_group_pays_each_group_its_gap(monkeypatch):
+    # additional Mt/yr from a gap on: crackers 2 from 40 EUR/t, heat 4 from 90,
+    # steel 5 without the bank and 60 more from 140, cement always as in the baseline
+    steps = {
+        "electric steam cracker": (40.0, 2.0),
+        "heat200-500 industry electric boiler": (90.0, 4.0),
+        "EAF": (140.0, 60.0),
+    }
+    bank = group_bank(monkeypatch)
+    bank.start(update=[2030, 2035], required=[2030])
+    quiet = {"log": lambda m: None}
+    solved = []
+    for solves in range(1, bank.extra_solves + r.MAX_ITERATIONS + 1):
+        setting = json.loads(bank.env((2030, 2035))["INDUSTRIAL_BANK"])
+        premium = setting["premium_eur_per_t"]["2030"]
+        limits = setting.get("limit_mt", {}).get("2030", {})
+        avoided = {"EAF": {"2030": 5.0, "2035": 5.0}}
+        for route, (gap, size) in steps.items():
+            g = ib.product_group(route)
+            paid = premium.get(g, 0.0) if isinstance(premium, dict) else premium
+            base = 5.0 if route == "EAF" else 0.0
+            if paid >= gap:
+                avoided[route] = {
+                    t: min(base + size, limits.get(g, {}).get(t, np.inf))
+                    for t in ("2030", "2035")
+                }
+        res = {
+            "price_eur_per_t": {2030: 70.0, 2035: 90.0},
+            "industrial_bank_avoided_mt": {"2030": avoided},
+        }
+        bank.issue(res, **quiet)
+        solved.append((premium, limits))
+        if bank.observe(res, **quiet):
+            break
+    else:
+        raise AssertionError("not accepted")
+    last = bank.last[2030]
+    # no more than a quarter of a scan step (25 EUR/t) above the gap
+    for route, (gap, _) in steps.items():
+        assert gap <= last["premium_by_group"][ib.product_group(route)] <= gap + 6.25
+    assert last["additional_mt"]["HVC"] == pytest.approx(20.0)
+    assert last["additional_mt"]["heat200-500"] == pytest.approx(40.0)
+    # steel gets what is left of the 400 Mt, less than its 600 Mt of tonnes
+    assert last["handout_mt"] == pytest.approx(400.0, rel=0.01)
+    assert 0 < last["additional_mt"]["steel"] < 300
+    assert solves <= bank.extra_solves + 3
+    # committed: the premiums and limits last solved with, also after a restart
+    bank.commit(2030)
+    assert (
+        bank.premiums[2030],
+        json.loads(bank.env((2030, 2035))["INDUSTRIAL_BANK"])["limit_mt"]["2030"],
+    ) == solved[-1]
+    again = group_bank(
+        monkeypatch,
+        premiums=json.loads(json.dumps(bank.saved())),
+        limits=json.loads(json.dumps(bank.saved_limits())),
+    )
+    assert again.env((2035, 2040)) == bank.env((2035, 2040))
+
+
+@pytest.mark.parametrize("gap", [8.0, 20.0, 40.0])  # above the first scan premium
+def test_holding_premium_keeps_the_baseline(monkeypatch, gap):
+    """Cement is built without the bank (10 Mt/yr), but with it only from a
+    premium `gap` on; steel fills the place it leaves."""
+    baseline = {"2030": {"cement emission CC": {"2030": 10.0, "2035": 10.0}}}
+    bank = group_bank(monkeypatch, baseline=baseline, hold_baseline=True)
+    bank.start(update=[2030], required=[2030])
+    for solves in range(1, bank.extra_solves + r.MAX_ITERATIONS + 1):
+        setting = json.loads(bank.env((2030, 2035))["INDUSTRIAL_BANK"])
+        premium = setting["premium_eur_per_t"]["2030"]
+        limits = setting.get("limit_mt", {}).get("2030", {})
+        paid = (
+            (lambda g, p=premium: p.get(g, 0.0))
+            if isinstance(premium, dict)
+            else (lambda g, p=premium: p)
+        )
+        held = paid("cement emission CC") >= gap
+        steel = 0.0
+        if paid("steel") >= 60.0:
+            steel = 20.0 if held else 30.0
+        avoided = {
+            "cement emission CC": dict.fromkeys(("2030", "2035"), 10.0 * held),
+            "steel emission CC": {
+                t: min(steel, limits.get("steel", {}).get(t, np.inf))
+                for t in ("2030", "2035")
+            },
+        }
+        res = {
+            "price_eur_per_t": {2030: 60.0, 2035: 90.0},
+            "industrial_bank_avoided_mt": {"2030": avoided},
+        }
+        bank.issue(res, log=lambda m: None)
+        if bank.observe(res, log=lambda m: None):
+            break
+    else:
+        raise AssertionError("not accepted")
+    last = bank.last[2030]
+    hold = last["hold_by_group"]["cement emission CC"]
+    assert gap <= hold <= gap + ib.HOLD_STEP
+    assert last["held_mt"]["cement emission CC"] == pytest.approx(100.0)
+    assert last["additional_mt"]["cement emission CC"] == 0.0
+    assert last["additional_mt"]["steel"] == pytest.approx(200.0)
+    # both are paid and count against the allowances
+    steel = last["premium_by_group"]["steel"]
+    assert last["payment_meur"] == pytest.approx(100 * hold + 200 * steel)
+    assert last["avoided_contract_mt"] == pytest.approx(300.0)
+    assert last["handout_mt"] <= 400.0 * (1 + ib.BUDGET_TOL)
+    # committed, and the same payment after a restart
+    bank.commit(2030)
+    again = group_bank(
+        monkeypatch,
+        baseline=baseline,
+        hold_baseline=True,
+        premiums=json.loads(json.dumps(bank.saved())),
+        limits=json.loads(json.dumps(bank.saved_limits())),
+        holds=json.loads(json.dumps(bank.saved_holds())),
+    )
+    routes = ib._int_keys({2030: avoided})[2030]
+    premium = again.premiums[2030]
+    assert again._payments(2030, premium, routes) == pytest.approx(
+        {2030: last["payment_meur"] / 10, 2035: last["payment_meur"] / 10}
+    )
+
+
+def test_holding_premium_counts_the_whole_loss():
+    """A trial that keeps all but 2 of 25 Mt/yr does not make the group look dear."""
+    search = ib.GroupSearch(hold=True)
+    search.scan, search.premium = [], {}
+
+    def levels(x):
+        return {2030: x, 2035: x}
+
+    base = {"cement": levels(25.0)}
+    search.kept_at = {"cement": 50.0}  # from the scan
+    assert search._watch({"cement": levels(25.0)}, base)
+    search.premium = {"cement": 31.25}
+    assert search._watch({"cement": levels(2.0)}, base)
+    assert search.lost["cement"][0] == 31.25
+    assert search.lost["cement"][2] == levels(25.0)
+    search.points = {"steel": {87.5: levels(40.0)}}
+
+    def allowances(p, by):  # at an ETS price of 60 EUR/t
+        return ib.PERIOD_LENGTH * p * sum(by.values()) / 60.0
+
+    search.allocate(allowances, total=400.0)
+    assert set(search.holds) == {"cement"}
+    assert 0 < search.limits["steel"][2030] < 40.0  # what is left
+
+
+def test_holding_premium_only_if_the_allowances_suffice():
+    search = ib.GroupSearch(hold=True)
+    levels = {2030: 10.0, 2035: 10.0}
+    search.scan, search.premium = [], {}
+    search.lost = {"cement": [18.75, 25.0, levels, levels]}  # 25 Mt at 100 EUR/t
+
+    def allowances(p, by):
+        return ib.PERIOD_LENGTH * p * sum(by.values()) / 100.0
+
+    search.allocate(allowances, total=30.0)
+    assert search.holds == search.premium == {"cement": 25.0}
+    search.allocate(allowances, total=20.0)
+    assert search.holds == search.premium == {}
+
+
+def test_uniform_premium_after_a_run_with_premiums_per_group():
+    bank = ib.Bank({2030: 400.0}, [2030, 2035], premiums={"2030": {"steel": 50.0}})
+    bank.start(update=[2030], required=[2030])
+    assert bank.premiums[2030] == bank.searches[2030].premium == ib.INITIAL_PREMIUM
+
+
+def test_group_with_a_holding_and_a_higher_premium():
+    """No additional tonnes below the holding premium; one below the plan's
+    premium needs no further solves."""
+    search = ib.GroupSearch(hold=True)
+    levels = {2030: 10.0, 2035: 10.0}
+    search.scan, search.premium = [], {}
+    search.lost = {"cement": [25.0, 50.0, levels, levels]}
+    search.points = {"cement": {25.0: {2030: 5.0, 2035: 5.0}}}
+
+    def allowances(p, by):
+        return ib.PERIOD_LENGTH * p * sum(by.values()) / 100.0
+
+    search.allocate(allowances, total=1000.0)
+    assert search.plan == {}  # 25 EUR/t loses the baseline
+    assert search.holds == {"cement": 37.5}
+    assert not search._settled()
+    search.points["cement"][50.0] = levels
+    search.allocate(allowances, total=1000.0)
+    assert search.premium == {"cement": 50.0}
+    assert search._settled()
+
+
+def test_groups_with_the_fewest_allowances_per_tonne_first():
+    search = ib.GroupSearch()
+
+    def levels(x):
+        return {2030: x, 2035: x}
+
+    search.points = {
+        "HVC": {50.0: levels(1.0)},
+        "steel": {100.0: levels(10.0), 200.0: levels(12.0)},  # 700 per tonne more
+        "heat200-500": {25.0: levels(0.01), 75.0: levels(4.0)},
+    }
+
+    def allowances(p, by):  # at an ETS price of 100 EUR/t
+        return ib.PERIOD_LENGTH * p * sum(by.values()) / 100.0
+
+    search.allocate(allowances, total=135.0)
+    assert search.premium == {"HVC": 50.0, "steel": 100.0, "heat200-500": 75.0}
+    assert search.limits == {}
+    search.allocate(allowances, total=85.0)
+    assert search.limits == {"steel": pytest.approx(levels(5.0))}
+
+
+def test_a_small_group_at_the_margin_does_not_keep_the_search_open():
+    search = ib.GroupSearch()
+    before = {"cement": (25.0, {2030: 43.0}), "lime": (87.5, {2030: 1.2})}
+    search.plan = {"cement": (25.0, {2030: 43.4}), "lime": (87.5, {2030: 0.8})}
+    assert search._same(before)  # -33 % of lime, 1 % of all tonnes
+    search.plan = {"cement": (25.0, {2030: 43.4})}
+    assert not search._same(before)  # lime was 3 % of all tonnes
+    search.plan = {"cement": (31.25, {2030: 43.0}), "lime": (87.5, {2030: 1.2})}
+    assert not search._same(before)
+    search.plan = {"cement": (25.0, {2030: 40.0}), "lime": (87.5, {2030: 1.2})}
+    assert not search._same(before)
+
+
+def test_premium_and_limit_by_group_in_the_solve(monkeypatch):
+    """Two capture units (one of steel) at 30 EUR/t cost: paid 50 EUR/t for steel
+    on at most 4 kt, nothing for cement."""
+    from scripts.solve_network import (
+        add_industrial_bank_limit,
+        add_industrial_bank_premium,
+        industrial_bank_avoided_mt,
+    )
+
+    n = pypsa.Network()
+    n.set_snapshots(range(2))
+    n.set_investment_periods([2030])
+    n.investment_period_weightings["objective"] = 3.0
+    for col in n.snapshot_weightings.columns:
+        n.snapshot_weightings[col] = 10.0
+    n.add("Bus", "co2", carrier="co2")
+    n.add("Bus", "co2 stored", carrier="co2 stored")
+    for bus in ("co2", "co2 stored"):
+        n.add("Store", bus, bus=bus, e_nom=1e9, e_min_pu=-1)
+    for s in ("steel", "cement"):
+        n.add("Bus", f"{s} emission", carrier=f"{s} emission")
+        n.add("Store", s, bus=f"{s} emission", e_nom=1e9, e_min_pu=-1)
+        n.add(
+            "Link",
+            f"{s} emission CC-2030",
+            carrier=f"{s} emission CC",
+            bus0=f"{s} emission",
+            bus1="co2 stored",
+            efficiency=1.0,
+            p_nom=1000.0,
+            build_year=2030,
+            lifetime=30.0,
+            marginal_cost=30.0,
+        )
+
+    def captured(limit):
+        setting = ib.bank_env({"2030": {"steel": 50.0}}, limits=limit)
+        monkeypatch.setenv("INDUSTRIAL_BANK", setting["INDUSTRIAL_BANK"])
+        m = n.copy()
+        add_industrial_bank_premium(m)
+        m.optimize.create_model(multi_investment_periods=True)
+        add_industrial_bank_limit(m)
+        m.optimize.solve_model(solver_name="highs")
+        avoided = industrial_bank_avoided_mt(m)["2030"]
+        return avoided["steel emission CC"]["2030"], avoided["cement emission CC"][
+            "2030"
+        ]
+
+    assert captured(None) == pytest.approx((0.02, 0.0))
+    assert captured({"2030": {"steel": {"2030": 0.004}}}) == pytest.approx((0.004, 0.0))
+
+
+@pytest.mark.parametrize("first", [2025, 2030])
+def test_baseline_without_a_window_before(tmp_path, monkeypatch, first):
+    """--start-2030 has no 2025-2030 window: a baseline without look-ahead."""
+    import scripts.solve_network as sn
+
+    (tmp_path / "windows").mkdir()
+    for y in range(first, 2035, 5):
+        (tmp_path / "windows" / f"window_{y}_{y + 5}.nc").touch()
+    monkeypatch.setattr(pypsa, "Network", lambda file: file.name)
+    monkeypatch.setattr(
+        sn,
+        "industrial_bank_avoided_mt",
+        lambda name: {"2030": {"EAF": {"2030": float(name[7:11])}}},
+    )
+    monkeypatch.setattr(ib.os, "environ", {})
+    ib.write_baseline(str(tmp_path), str(tmp_path / "b.json"), "myopic", [2030])
+    base = json.loads((tmp_path / "b.json").read_text())
+    assert base["2030"] == {"EAF": {"2030": 2030.0}}
+    ahead = {"2030": {"EAF": {"2030": 2025.0}}} if first == 2025 else {}
+    assert base["lookahead"] == ahead
+
+
+def test_perfect_foresight_driver_with_a_premium_by_group(monkeypatch, tmp_path):
+    """The whole PF loop with a stand-in model: the group search finishes, its
+    premiums and limits are stored and a restart keeps them."""
+    monkeypatch.syspath_prepend(str(r.REPO_ROOT / "cluster"))
+    import run_perfect_msr_2060 as pf
+
+    for name in ("REVIEW_2026", "INVESTMENT_BOOSTER", "BOOSTER_HANDOUT_MT"):
+        monkeypatch.setattr(msr, name, getattr(msr, name))
+    for name in ("LINKED_ETS_COUNTRIES", "LINKED_TRANSPORT"):
+        monkeypatch.setattr(r, name, getattr(r, name))
+    monkeypatch.setattr(pf.os, "environ", dict(pf.os.environ))
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text('{"2030": {"EAF": {"2030": 5.0, "2035": 5.0}}}')
+    solved = []
+
+    def init(self, args, horizons, label):
+        self.rr = r.RollingRun(args, suffix=pf.SUFFIX)
+        self.rr.results = tmp_path
+        self.rr.prepare = lambda: None
+        self.rr.seed = lambda: None
+        self.horizons = horizons
+
+    def solve(self, overlay, supply_real, bank_real, keep_as, extra_env=None):
+        bank = json.loads(extra_env["INDUSTRIAL_BANK"])
+        premium = bank["premium_eur_per_t"]["2030"]
+        solved.append(bank)
+        if isinstance(premium, dict):
+            premium = premium.get("steel", 0.0)
+        limit = bank.get("limit_mt", {}).get("2030", {}).get("steel", {})
+        # 65 Mt/yr of steel from 140 EUR/t on, more than 400 Mt of allowances pay
+        steel = min(65.0, limit.get("2030", 65.0)) if premium >= 140 else 5.0
+        net = {p: max(900.0 - 30.0 * (p - 2030), 0.0) for p in self.horizons}
+        return {
+            "net_model_mt": net | {2030: 905.0 - steel},
+            "linked_model_mt": dict.fromkeys(self.horizons, 0.0),
+            "price_eur_per_t": {p: 70.0 + 5 * (p - 2030) for p in self.horizons},
+            "bank_model_mt": dict.fromkeys(self.horizons),
+            "industrial_bank_avoided_mt": {
+                "2030": {"EAF": dict.fromkeys(("2030", "2035"), steel)}
+            },
+        }
+
+    monkeypatch.setattr(pf.PerfectRun, "__init__", init)
+    monkeypatch.setattr(pf.PerfectRun, "solve", solve)
+    monkeypatch.setattr(pf.PerfectRun, "overlay", lambda self, seed, tol: None)
+    config = [f"config/config.{c}.yaml" for c in ("ets_eur28", "fuelsupply")]
+    argv = [
+        "pf",
+        "--no-tunnel",
+        "--configfile",
+        *(str(r.REPO_ROOT / c) for c in config),
+    ]
+    argv += ["--ets-transport", "--uk-linked", "--ets-review", "--start-2030"]
+    argv += ["--investment-booster", "--industrial-bank-baseline", str(baseline)]
+    argv += ["--industrial-bank-premium-by-group"]
+    monkeypatch.setattr("sys.argv", [*argv, "--skip-final"])
+    pf.main()
+    state = json.loads((tmp_path / "pfmsr_state.json").read_text())
+    assert state["converged"]
+    assert len(solved) > len(ib.SCAN_PREMIUMS) + ib.REFINE_SOLVES
+    premium = state["industrial_bank_premium"]["2030"]["steel"]
+    assert 140 <= premium <= 150
+    assert 0 < state["industrial_bank_limit_mt"]["2030"]["steel"]["2030"] < 60
+    assert sum(state["booster_handout_mt"]["2030"].values()) <= 400.0 + 1e-6
+    # the final solve of a resumed run: at the stored premiums and limits
+    monkeypatch.setattr("sys.argv", argv)
+    pf.main()
+    assert solved[-1] == solved[-2]
+    assert json.loads((tmp_path / "pfmsr_state.json").read_text())["final_done"]

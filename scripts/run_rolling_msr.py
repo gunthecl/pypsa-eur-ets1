@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 """
-Rolling-window optimisation (two periods per window) with allowance banking
+Rolling-window optimisation (two periods per window, three in the first one
+with --first-window-periods 3) with allowance banking
 (TNAC) and the Market Stability Reserve (see msr_simulation.py).
 
 Window (P1, P2) is a two-period perfect-foresight run of the workflow
@@ -17,7 +18,8 @@ window moves on by one period. Within a window:
    (ETS_TNAC_WINDOW -> TnacBalance in data/custom_extra_functionality.py): it
    starts at the committed bank of the previous window and must stay >= 0 at
    the end of both periods. Emissions are net of credited carbon removals.
-3. The MSR simulation (msr_simulation.py, current EU law) runs again from
+3. The MSR simulation (msr_simulation.py; current EU law, or the review
+   proposal with --ets-review) runs again from
    history (end-2025) through the window's last year, with the committed net
    emissions of earlier windows and this window's net emissions, and returns
    the allowances actually auctioned/allocated and the TNAC.
@@ -49,8 +51,9 @@ t-2..t+2 (2030 -> 2028-2032), so the period's mean real cap is the cap of t.
 Years up to the last published TNAC (end-2025) are history: the 2025 period
 only covers 2026-2027 in the ETS balance, its discount weight and the price
 conversion (PF_PERIOD_YEARS, see solve_network.apply_period_years), and the
-bank starts at the published end-2025 TNAC with the published 2025 MSR intake
-decision (2/3 of it is withheld in 2026).
+bank starts at the published end-2025 TNAC (seed_state; 173 Mt less with
+--ets-review) with the published 2025 MSR intake decision (2/3 of it is
+withheld in 2026).
 
 Run from the repo root inside the pixi environment:
 
@@ -229,9 +232,12 @@ UK_BANK_END_2025_MT = 547.8 - 480.4
 def seed_state() -> msr.MsrState:
     """
     MSR state at the end of LAST_HISTORIC_YEAR: the published EU TNAC and
-    intake decision, plus the UK bank when GB is in the pool.
+    intake decision, plus the UK bank when GB is in the pool. Review rules:
+    less the net aviation demand 2012-2023 (msr.REVIEW_TNAC_ADJUSTMENT_MT).
     """
     seed = msr.seed_state_from_published_tnac(LAST_HISTORIC_YEAR)
+    if msr.REVIEW_2026:
+        seed = replace(seed, tnac_mt=seed.tnac_mt + msr.REVIEW_TNAC_ADJUSTMENT_MT)
     if "GB" in LINKED_ETS_COUNTRIES:
         seed = replace(
             seed,
@@ -239,6 +245,33 @@ def seed_state() -> msr.MsrState:
             linked_tnac_mt=UK_BANK_END_2025_MT,
         )
     return seed
+
+
+# --start-2030: ETS emissions of 2026-2027 as an input. Reported emissions of 2025
+# (Mt): EU ETS 1163 (stationary installations, aviation, maritime transport in
+# full; COM(2026) 596, Section 3.1.1), UK ETS 71.125 installations + 8.592
+# aviation (DESNZ, "Report on the functioning of the UK carbon market for 2025",
+# Section 7.2). From 2026 on both change by REPORTED_TREND a year, the fall of
+# the EU ETS emissions from 2024 to 2025 (2 %, same section); its continuation,
+# also for the UK, is an assumption.
+REPORTED_EMISSIONS_2025_MT = {"EU": 1163.0, "GB": 71.125 + 8.592}
+REPORTED_TREND = -0.02
+
+
+def reported_emissions(year: int) -> tuple[float, float]:
+    """
+    ETS emissions of the pool and their UK part (msr_outside_countries) in a
+    year before the first window of --start-2030 (real Mt). UK maritime (from
+    July 2026) and the Swiss installations count at their cap (assumption;
+    Swiss aviation is in the EU figure).
+    """
+    factor = (1 + REPORTED_TREND) ** (year - 2025)
+    linked = 0.0
+    if "GB" in LINKED_ETS_COUNTRIES:
+        linked = REPORTED_EMISSIONS_2025_MT["GB"] * factor
+        linked += UK_MARITIME_CAP_ADDITION_MT.get(year, 0.0)
+    swiss = OUTSIDE_ETS_CAP_REAL_MT["CH"][year]
+    return REPORTED_EMISSIONS_2025_MT["EU"] * factor + swiss + linked, linked
 
 
 def link_gb() -> None:
@@ -657,7 +690,11 @@ class SupplyUpdate:
         """Largest change of the MSR TNAC since the last iteration."""
         if self.previous_tnac is None:
             return math.inf
-        return max(abs(msr_tnac[p] - self.previous_tnac[p]) for p in msr_tnac)
+        return max(
+            abs(msr_tnac[p] - self.previous_tnac[p])
+            for p in msr_tnac
+            if p in self.previous_tnac  # a warm start can have fewer periods
+        )
 
     def next(self, msr_tnac: dict[int, float], y1: int) -> float | None:
         """
@@ -755,6 +792,7 @@ def iterate_window(
     log: Callable[[str], None] = lambda m: print(m, flush=True),
     guess_msr_tnac: dict[int, float] | None = None,
     bank: ib.Bank | None = None,
+    tnac_guess: float | None = None,
 ) -> WindowResult:
     """
     MSR fixed-point loop of one window. `solve(start, supply_real)` solves the
@@ -765,8 +803,14 @@ def iterate_window(
     Industrial Decarbonisation Bank, updated after every solve; the window
     converges only when its committed vintage meets its budget too.
     `committed_linked`: the UK part of `committed_net` (msr_outside_countries).
+    `tnac_guess`: y1 has a fixed allowance price and no bank balance; the bank
+    of the solve starts after it from this guess of the TNAC at its end, which
+    follows the MSR simulation. `years`: the calendar years of the window's
+    periods, y1, y2 and any further look-ahead period (--first-window-periods).
     """
-    window_years = years[y1] + years[y2]
+    priced = tnac_guess is not None
+    periods = tuple(years)
+    window_years = [y for ys in years.values() for y in ys]
     linked_by_year = dict(committed_linked)
 
     def msr_at(net_real: dict[int, float]):
@@ -776,7 +820,7 @@ def iterate_window(
         all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year, linked_by_year)
         steps = all_steps[-len(window_years) :]
         tnac, supply, offset = {}, {}, 0
-        for p in (y1, y2):
+        for p in periods:
             period_steps = steps[offset : offset + len(years[p])]
             offset += len(years[p])
             tnac[p] = period_steps[-1].state.tnac_mt
@@ -794,19 +838,21 @@ def iterate_window(
     repeats = 0
     secant_prev = None  # (supply guess, residual) per period of the last iteration
     gap_history: list[tuple[dict[int, float], dict[int, float]]] = []
-    for iteration in range(1, MAX_ITERATIONS + 1):
+    max_iterations = MAX_ITERATIONS + (bank.extra_solves if bank else 0)
+    for iteration in range(1, max_iterations + 1):
+        start = tnac_guess if priced else bank_real
         log(
-            f"[rolling-msr] window {y1}-{y2} iter {iteration}: bank={bank_real:.1f} "
+            f"[rolling-msr] window {y1}-{y2} iter {iteration}: bank={start:.1f} "
             f"supply={ {p: round(s, 1) for p, s in supply_real.items()} } (real Mt/yr)"
         )
-        res = solve(bank_real, supply_real)
+        res = solve(start, supply_real)
         if bank:  # handout rule: the booster supply of this solve
             bank.issue(res, log)
-        net_real = {p: res["net_model_mt"][p] for p in (y1, y2)}
+        net_real = {p: res["net_model_mt"][p] for p in periods}
         annual = window_annual(net_real, years, committed_net)
         net_by_year = {**committed_net, **annual}
         linked_annual = window_annual(
-            {p: res["linked_model_mt"][p] for p in (y1, y2)}, years, committed_linked
+            {p: res["linked_model_mt"][p] for p in periods}, years, committed_linked
         )
         linked_by_year.update(linked_annual)
         all_steps = simulate_msr(seed, sorted(net_by_year), net_by_year, linked_by_year)
@@ -825,9 +871,12 @@ def iterate_window(
         )
         model_tnac, msr_tnac, msr_supply, model_raw, msr_raw = {}, {}, {}, {}, {}
         cum, offset = bank_real, 0
-        for p in (y1, y2):
-            cum += len(years[p]) * (supply_real[p] - net_real[p])
-            check_bank(p, cum, res["bank_model_mt"][p])
+        for p in periods:
+            if priced and p == y1:
+                cum = start
+            else:
+                cum += len(years[p]) * (supply_real[p] - net_real[p])
+                check_bank(p, cum, res["bank_model_mt"][p])
             model_tnac[p] = max(cum, 0.0)
             model_raw[p], msr_raw[p] = cum, unfloored[years[p][-1]]
             period_steps = steps[offset : offset + len(years[p])]
@@ -841,16 +890,21 @@ def iterate_window(
             f"[rolling-msr] window {y1}-{y2} iter {iteration}: net={ {p: round(v, 1) for p, v in net_real.items()} } "
             f"price={res['price_eur_per_t']} model_tnac={ {p: round(v, 1) for p, v in model_tnac.items()} } "
             f"msr_tnac={ {p: round(v, 1) for p, v in msr_tnac.items()} } "
-            f"model-msr={ {p: round(model_tnac[p] - msr_tnac[p], 1) for p in (y1, y2)} } "
-            f"unfloored model-msr={ {p: round(model_raw[p] - msr_raw[p], 1) for p in (y1, y2)} } "
+            f"model-msr={ {p: round(model_tnac[p] - msr_tnac[p], 1) for p in periods} } "
+            f"unfloored model-msr={ {p: round(model_raw[p] - msr_raw[p], 1) for p in periods} } "
             f"inherited={inherited:.1f} msr_tnac_change={change:.1f} Mt"
         )
         fixed_point = all(
-            abs(msr_supply[p] - supply_real[p]) <= FIXED_POINT_TOL_MT for p in (y1, y2)
+            abs(msr_supply[p] - supply_real[p]) <= FIXED_POINT_TOL_MT for p in periods
         )
-        gap = {p: model_raw[p] - msr_raw[p] - inherited for p in (y1, y2)}
+        gap = {p: model_raw[p] - msr_raw[p] - inherited for p in periods}
+        if priced:  # the supply of y1 is not in the solve, its TNAC guess is
+            fixed_point = abs(gap[y1]) <= FIXED_POINT_TOL_MT and all(
+                abs(msr_supply[p] - supply_real[p]) <= FIXED_POINT_TOL_MT
+                for p in periods[1:]
+            )
         budget_met = bank is None or bank.observe(res, log)
-        # both periods: the P2 supply sets the P1 price through banking
+        # all periods: the P2 supply sets the P1 price through banking
         if budget_met and (
             fixed_point or all(abs(g) <= GAP_TOL_MT for g in gap.values())
         ):
@@ -863,8 +917,10 @@ def iterate_window(
             converged = True
             break
         gap_history.append((gap, dict(supply_real)))
-        if budget_met and lookahead_swing(
-            gap_history, y1, y2, GAP_TOL_MT, len(years[y2])
+        if (
+            budget_met
+            and lookahead_swing(gap_history, y1, y2, GAP_TOL_MT, len(years[y2]))
+            and all(abs(gap[p]) <= GAP_TOL_MT for p in periods[2:])
         ):
             recent = [s[y2] for _, s in gap_history[-SWING_P1_ITERATIONS:]]
             log(
@@ -877,7 +933,7 @@ def iterate_window(
             )
             converged = True
             break
-        if iteration == MAX_ITERATIONS:
+        if iteration == max_iterations:
             break
         tnac_history.append(dict(msr_raw))  # unfloored: an empty P2 bank is no cycle
         # while the premium search runs, a steady TNAC is no cycle
@@ -886,7 +942,7 @@ def iterate_window(
             and len(tnac_history) >= 3
             and all(
                 abs(tnac_history[-1][p] - tnac_history[-3][p]) <= CYCLE_TOL_MT
-                for p in (y1, y2)
+                for p in periods
             )
         ):
             repeats += 1
@@ -911,29 +967,33 @@ def iterate_window(
             )
             supply_real = jump_supply
             secant_prev = None  # a jump is no step along the residual
+            if priced:
+                tnac_guess = jump_tnac[y1]
         else:
-            residual = {p: msr_supply[p] - supply_real[p] for p in (y1, y2)}
+            residual = {p: msr_supply[p] - supply_real[p] for p in periods}
             factors = {
                 p: secant_factor(
                     supply_real[p],
                     residual[p],
                     *(secant_prev[p] if secant_prev else (None, None)),
                 )
-                for p in (y1, y2)
+                for p in periods
             }
-            secant_prev = {p: (supply_real[p], residual[p]) for p in (y1, y2)}
+            secant_prev = {p: (supply_real[p], residual[p]) for p in periods}
             log(
                 f"[rolling-msr] window {y1}-{y2}: secant step, residual "
                 f"{ {p: round(v, 1) for p, v in residual.items()} } Mt/yr, factor "
                 f"{ {p: round(f, 2) for p, f in factors.items()} }"
             )
             supply_real = {
-                p: supply_real[p] + factors[p] * residual[p] for p in (y1, y2)
+                p: supply_real[p] + factors[p] * residual[p] for p in periods
             }
+            if priced:
+                tnac_guess = msr_tnac[y1]
         previous_net = net_real
     if not converged:
         log(
-            f"[rolling-msr] WARNING: window {y1}-{y2} not converged after {MAX_ITERATIONS} iterations"
+            f"[rolling-msr] WARNING: window {y1}-{y2} not converged after {max_iterations} iterations"
         )
     return WindowResult(
         iteration,
@@ -948,6 +1008,10 @@ def iterate_window(
         model_tnac,
     )
 
+
+# net generation from coal, lignite and gas per country in 2025 (Eurostat,
+# scripts/retrieve_eurostat_fossil_power.py), --observed-power-2025
+OBSERVED_FOSSIL_POWER = REPO_ROOT / "data" / "fossil_power_eurostat_2025.csv"
 
 # run tags of the options that are set in the job environment
 ENV_OPTION_TAGS = {
@@ -971,6 +1035,10 @@ class RollingRun:
         self.base = config["run"]["name"]
         self.horizons = [int(y) for y in config["planning_horizons"]]
         self.windows = list(zip(self.horizons[:-1], self.horizons[1:]))
+        self.first_window_periods = getattr(args, "first_window_periods", 2)
+        self.start_2030 = bool(getattr(args, "start_2030", False))
+        if self.start_2030:
+            self.windows = self.windows[1:]
         self.efuel_zero_rating = bool(getattr(args, "efuel_zero_rating", False))
         # _ef: e-fuels zero-rated in the ETS; _bm: with biomethane zero-rated as
         # well (default, ETS_BIOMETHANE_ZERO_RATING); _fc: the fossil CCU
@@ -997,6 +1065,19 @@ class RollingRun:
             )
         self.bank_baseline = args.industrial_bank_baseline
         self.bank_wacc_cut = args.industrial_bank_wacc_cut
+        self.bank_by_group = args.industrial_bank_premium_by_group
+        if self.bank_by_group and not (
+            self.bank_rule == "handout" and self.bank_baseline
+        ):
+            raise SystemExit(
+                "--industrial-bank-premium-by-group needs --investment-booster with "
+                "the handout rule and --industrial-bank-baseline"
+            )
+        self.bank_hold = args.industrial_bank_hold_baseline
+        if self.bank_hold and not self.bank_by_group:
+            raise SystemExit(
+                "--industrial-bank-hold-baseline needs --industrial-bank-premium-by-group"
+            )
         ef += "_ukl" if self.uk_linked else ""
         # _fs: refining and oil and gas production emissions in the model
         # (industry.oil_refining_emissions and gas_upstream_emissions), so the
@@ -1024,18 +1105,45 @@ class RollingRun:
         # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
         # single-period seed has no mandate)
         conv += "_fm" if self.fuel_mandates else ""
-        # _rve: cap and MSR of the Commission's ETS review proposal, its 250 Mt
+        # _rvf: cap and MSR of the Commission's ETS review proposal, its 250 Mt
         # for removals as a removal credit cap (run only)
-        conv += "_rve" if self.ets_review else ""
+        conv += "_rvf" if self.ets_review else ""
         # Industrial Decarbonisation Bank (scripts/industrial_bank.py; run only):
         # _ib phase 1, _ccfd phase 2, _al allowance rule, _ho handout rule,
-        # _add baseline, _wc<x> WACC cut in percentage points
+        # _add baseline, _pg premium per product group, _hb holding premium,
+        # _wc<x> WACC cut in percentage points
         conv += "_ib" if self.investment_booster else ""
         conv += "_ccfd" if self.ccfds else ""
         if self.investment_booster or self.ccfds:
             conv += {"allowance": "_al", "handout": "_ho"}.get(self.bank_rule, "")
             conv += "_add" if self.bank_baseline else ""
+            conv += "_pg" if self.bank_by_group else ""
+            conv += "_hb" if self.bank_hold else ""
             conv += f"_wc{self.bank_wacc_cut:g}" if self.bank_wacc_cut else ""
+        # _p25: 2025 at a fixed allowance price (--fixed-price-2025) (run only)
+        price = getattr(args, "fixed_price_2025", None)
+        self.fixed_price = {} if price is None else {self.horizons[0]: price}
+        conv += f"_p25x{price:g}" if self.fixed_price else ""
+        # _fw<n>: periods of the first window (--first-window-periods) (run only)
+        n = self.first_window_periods
+        if not 2 <= n <= len(self.horizons):
+            raise SystemExit(f"--first-window-periods: 2 to {len(self.horizons)}")
+        conv += f"_fw{n}" if n != 2 else ""
+        # _pw<x>: coal, lignite and gas power of the first model year within x %
+        # of the observed output (--observed-power-2025) (run only)
+        self.power_range = getattr(args, "observed_power_2025", None)
+        conv += "" if self.power_range is None else f"_pw{self.power_range:g}"
+        # _st30: first window 2030-2035 (--start-2030) (run only)
+        if self.start_2030:
+            if self.fixed_price or n != 2 or self.power_range is not None:
+                raise SystemExit(
+                    "--start-2030 solves no 2025 period to set options for"
+                )
+            if not getattr(args, "ets_transport", False):
+                raise SystemExit(
+                    "--start-2030 needs --ets-transport (scope of the reported emissions)"
+                )
+        conv += "_st30" if self.start_2030 else ""
         # _cs<x>: removal credit cap scaled (ETS_CREDIT_CAP_SCALE); _nocr: no
         # removal credit (--no-credit) (run only)
         scale = float(os.environ.get("ETS_CREDIT_CAP_SCALE", "1"))
@@ -1303,8 +1411,15 @@ class RollingRun:
     def committed_file(self, period: int) -> Path:
         return self.results / "committed" / f"committed_{period}.nc"
 
-    def window_overlay(self, years: tuple[int, int], seed: Path) -> Path:
-        y1, y2 = years
+    def window_periods(self, y1: int, y2: int) -> tuple[int, ...]:
+        """Periods solved in the window y1-y2; the first window can look
+        further ahead (--first-window-periods)."""
+        if y1 == self.horizons[0]:
+            return tuple(self.horizons[: self.first_window_periods])
+        return (y1, y2)
+
+    def window_overlay(self, years: tuple[int, ...], seed: Path) -> Path:
+        y1, y2 = years[:2]
         extra = self.extra
         brownfield = None
         if y1 == self.horizons[0]:
@@ -1318,7 +1433,10 @@ class RollingRun:
                 },
             )
         else:
-            brownfield = self.committed_file(self.horizons[self.horizons.index(y1) - 1])
+            before = self.horizons[self.horizons.index(y1) - 1]
+            # --start-2030: the first window builds on the fleet of the seed
+            from_seed = self.start_2030 and before == self.horizons[0]
+            brownfield = seed if from_seed else self.committed_file(before)
         return w.window_config(
             self.results / "config" / f"window_{y1}_{y2}.yaml",
             self.run,
@@ -1339,7 +1457,7 @@ class RollingRun:
     def solve_window(
         self,
         overlay: Path,
-        years: tuple[int, int],
+        years: tuple[int, ...],
         bank_real: float,
         supply_real: dict[int, float],
         extra_env: dict[str, str] | None = None,
@@ -1351,11 +1469,24 @@ class RollingRun:
         env["ETS_TNAC_WINDOW"] = json.dumps(
             {
                 "initial_tnac_mt": bank_real,
-                "supply_by_year": {str(y): supply_real[y] for y in years},
+                "supply_by_year": {
+                    str(y): supply_real[y] for y in years if y not in self.fixed_price
+                },
             }
         )
+        env["ETS_FIXED_PRICE"] = json.dumps(
+            {str(y): p for y, p in self.fixed_price.items() if y in years}
+        )
         env["PF_PERIOD_YEARS"] = json.dumps({str(p): period_years(p) for p in years})
-        target = self.results / "networks" / f"solved_{years[1]}.nc"
+        if self.power_range is not None:
+            env["OBSERVED_FOSSIL_POWER"] = json.dumps(
+                {
+                    "file": str(OBSERVED_FOSSIL_POWER),
+                    "period": self.horizons[0],
+                    "range": self.power_range / 100,
+                }
+            )
+        target = self.results / "networks" / f"solved_{years[-1]}.nc"
         self.snakemake(overlay, target, env)
         n = pypsa.Network(str(target))
         # solve_network stores the ETS results (prices, credit, bank) only for
@@ -1420,7 +1551,9 @@ class RollingRun:
                 for y in years
             },
             "price_eur_per_t": {
-                y: n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(y))
+                y: self.fixed_price.get(
+                    y, n.meta.get("ets_tnac_price_eur_per_t_by_year", {}).get(str(y))
+                )
                 for y in years
             },
             "bank_model_mt": {
@@ -1444,15 +1577,24 @@ class RollingRun:
                 f"{source_run}: progress file without the linked systems' emissions "
                 "(made before the EU-only MSR TNAC), cannot resume from it"
             )
+        # runs without the entry were made before the lower bank of the review
+        seed_mt = seed_state().tnac_mt
+        correction = msr.REVIEW_TNAC_ADJUSTMENT_MT if msr.REVIEW_2026 else 0.0
+        source_mt = progress.get("seed_tnac_mt", seed_mt - correction)
+        if abs(source_mt - seed_mt) > 0.1:
+            raise SystemExit(
+                f"{source_run}: its bank started at {source_mt:.1f} Mt, this run's at "
+                f"{seed_mt:.1f} Mt, cannot resume from it"
+            )
         keep = progress["committed_windows"][:n_windows]
         windows = [tuple(int(y) for y in k.split("-")) for k in keep]
         for y1, y2 in windows:
             for f in (self.window_file(y1, y2), self.committed_file(y1)):
                 f.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / f.relative_to(self.results), f)
-        years = {y for y1, _ in windows for y in period_years(y1)}
         summary = {k: v for k, v in progress["summary"].items() if k in keep}
         last_y1 = windows[-1][0]
+        last_year = max(period_years(last_y1))
         bank_real = summary[keep[-1]]["bank_model_mt"][str(last_y1)]
         w.dump_json(
             self.results / "rolling_msr_progress.json",
@@ -1460,14 +1602,24 @@ class RollingRun:
                 "committed_windows": keep,
                 "bank_real": bank_real,
                 **{
-                    key: {y: v for y, v in progress[key].items() if int(y) in years}
+                    key: {y: v for y, v in progress[key].items() if int(y) <= last_year}
                     for key in ("committed_net_by_year", "committed_linked_by_year")
                 },
-                "rows": [r for r in progress["rows"] if r["window"] in keep],
+                "rows": [
+                    r for r in progress["rows"] if r["window"] in (*keep, "reported")
+                ],
+                "seed_tnac_mt": seed_mt,
                 "summary": summary,
                 "industrial_bank_premium": progress.get("industrial_bank_premium", {}),
                 # later windows pay their years again
-                "booster_handout_mt": progress.get("booster_handout_mt"),
+                **{
+                    key: progress.get(key)
+                    for key in (
+                        "booster_handout_mt",
+                        "industrial_bank_limit_mt",
+                        "industrial_bank_hold",
+                    )
+                },
                 "resumed_from": source_run,
             },
         )
@@ -1476,6 +1628,69 @@ class RollingRun:
             f"bank {bank_real:.1f} Mt (real)",
             flush=True,
         )
+
+
+def msr_row(
+    msr_step,
+    year: int,
+    period: int,
+    net: float,
+    linked: float,
+    window: str,
+    iterations: int = 0,
+    supply_guess_real_mt: float | None = None,
+    price_eur_per_t: float | None = None,
+    model_bank_real_mt: float | None = None,
+) -> dict:
+    """One year of msr_state.csv: the MSR step with the year's net emissions
+    (`linked`: their UK part) and the values of its window."""
+    return {
+        "year": year,
+        "period": period,
+        "window": window,
+        "iterations": iterations,
+        "real_cap_mt": pool_cap_mt(year),
+        "supply_guess_real_mt": supply_guess_real_mt,
+        "net_emissions_real_mt": net,
+        "linked_emissions_real_mt": linked,
+        "price_eur_per_t": price_eur_per_t,
+        "auctioned_real_mt": msr_step.auctioned_mt,
+        "intake_real_mt": msr_step.intake_mt,
+        "outtake_real_mt": msr_step.outtake_mt,
+        "cancellation_real_mt": msr_step.cancellation_mt,
+        "intake_decision_real_mt": msr_step.state.decision_mt,
+        "tnac_real_mt": msr_step.state.tnac_mt,
+        "msr_stock_real_mt": msr_step.state.msr_stock_mt,
+        "linked_tnac_real_mt": msr_step.state.linked_tnac_mt,
+        "uk_msr_stock_real_mt": msr_step.state.uk_msr_stock_mt,
+        "model_bank_real_mt": model_bank_real_mt,
+    }
+
+
+def reported_start(seed, period: int):
+    """
+    Start of --start-2030: net emissions per year of `period` and their UK part
+    (reported_emissions), the bank at its end (MSR TNAC) and the years' rows of
+    msr_state.csv (window "reported").
+    """
+    pairs = {y: reported_emissions(y) for y in period_years(period)}
+    net = {y: v[0] for y, v in pairs.items()}
+    linked = {y: v[1] for y, v in pairs.items()}
+    steps = simulate_msr(seed, sorted(net), net, linked)
+    rows = [
+        msr_row(
+            s,
+            s.year,
+            period,
+            net[s.year],
+            linked[s.year],
+            window="reported",
+            supply_guess_real_mt=s.auctioned_mt + s.free_allocated_mt,
+            model_bank_real_mt=s.state.tnac_mt if s is steps[-1] else None,
+        )
+        for s in steps
+    ]
+    return net, linked, steps[-1].state.tnac_mt, rows
 
 
 def parse_args():
@@ -1600,9 +1815,40 @@ def parse_args():
         "--ets-review",
         action="store_true",
         help="cap and MSR of the European Commission's ETS review proposal of "
-        "17 July 2026 (run suffix _rve), see msr.REVIEW_2026",
+        "17 July 2026 (run suffix _rvf), see msr.REVIEW_2026",
     )
     add_bank_arguments(parser)
+    parser.add_argument(
+        "--fixed-price-2025",
+        type=float,
+        default=None,
+        help="fixed allowance price (EUR/t) of the first model year instead of the bank "
+        "balance (run suffix _p25x<price>); the bank starts after it from the MSR's "
+        "TNAC. 73.43 = average auction price of 2025, COM(2026) 596",
+    )
+    parser.add_argument(
+        "--first-window-periods",
+        type=int,
+        default=2,
+        help="periods solved together in the first window (run suffix _fw<n>); only the "
+        "first is committed, the later windows keep two periods",
+    )
+    parser.add_argument(
+        "--start-2030",
+        action="store_true",
+        help="no 2025 period: the first window is 2030-2035, on the fleet of the 2025 "
+        "seed; the ETS emissions of 2026-2027 are an input (reported 2025 emissions and "
+        "trend) and set the bank at the end of 2027 through the MSR (run suffix _st30)",
+    )
+    parser.add_argument(
+        "--observed-power-2025",
+        type=float,
+        default=None,
+        metavar="PERCENT",
+        help="coal, lignite and gas power per country in the first model year within this "
+        "range of the net generation observed in 2025 (Eurostat; run suffix _pw<x>), the "
+        "allowance price stays free",
+    )
     parser.add_argument(
         "--interpolation",
         choices=msr.INTERPOLATION_METHODS,
@@ -1655,6 +1901,22 @@ def add_bank_arguments(parser) -> None:
         "suffix _add)",
     )
     parser.add_argument(
+        "--industrial-bank-premium-by-group",
+        action="store_true",
+        help="each product group gets the lowest premium at which its additional plants "
+        "are built, the 400 Mt go to the steps with the fewest allowances per "
+        "additional tonne first (run suffix _pg; needs --industrial-bank-baseline), see "
+        "scripts/industrial_bank.py",
+    )
+    parser.add_argument(
+        "--industrial-bank-hold-baseline",
+        action="store_true",
+        help="a product group that would lose plants of the baseline, because the "
+        "booster lowers the ETS price, gets the lowest premium that keeps them, paid on "
+        "its baseline tonnes (run suffix _hb; needs --industrial-bank-premium-by-group), "
+        "see scripts/industrial_bank.py",
+    )
+    parser.add_argument(
         "--industrial-bank-wacc-cut",
         type=float,
         default=0.0,
@@ -1663,7 +1925,9 @@ def add_bank_arguments(parser) -> None:
     )
 
 
-def industrial_bank(rr: RollingRun, premiums=None, handouts=None) -> ib.Bank | None:
+def industrial_bank(
+    rr: RollingRun, premiums=None, handouts=None, limits=None, holds=None
+) -> ib.Bank | None:
     """The run's Bank, or None without --investment-booster and
     --industrial-bank-ccfds."""
     volumes = ib.volumes_by_vintage(
@@ -1692,6 +1956,10 @@ def industrial_bank(rr: RollingRun, premiums=None, handouts=None) -> ib.Bank | N
         wacc_cut=rr.bank_wacc_cut / 100,
         period_years=period_years,
         handouts=handouts,
+        by_group=rr.bank_by_group,
+        limits=limits,
+        hold_baseline=rr.bank_hold,
+        holds=holds,
     )
 
 
@@ -1787,7 +2055,7 @@ def main() -> None:
     committed_net = {}  # calendar year -> committed net ETS emissions (real Mt/yr)
     committed_linked = {}  # its UK part (msr_outside_countries)
     rows, summary, committed_windows, committed_premiums = [], {}, [], {}
-    handouts = None
+    handouts = limits = holds = None
     if progress_path.exists() and not args.fresh:
         progress = json.loads(progress_path.read_text())
         if "committed_linked_by_year" not in progress:
@@ -1810,8 +2078,21 @@ def main() -> None:
         committed_premiums = progress.get("industrial_bank_premium", {})
         saved_premiums.update(committed_premiums)
         handouts = progress.get("booster_handout_mt")
+        limits = progress.get("industrial_bank_limit_mt")
+        holds = progress.get("industrial_bank_hold")
         print(f"[rolling-msr] resuming after windows {committed_windows}", flush=True)
-    bank = industrial_bank(rr, saved_premiums, handouts)
+    elif rr.start_2030:
+        committed_net, committed_linked, bank_real, rows = reported_start(
+            seed, rr.horizons[0]
+        )
+        print(
+            "[rolling-msr] start at 2030: reported ETS emissions "
+            f"{ {y: round(v, 1) for y, v in committed_net.items()} } Mt (UK part "
+            f"{ {y: round(v, 1) for y, v in committed_linked.items()} }), bank at the end "
+            f"of {max(committed_net)} {bank_real:.1f} Mt",
+            flush=True,
+        )
+    bank = industrial_bank(rr, saved_premiums, handouts, limits, holds)
     if bank:
         built = {int(k.split("-")[0]) for k in committed_windows} & set(bank.volumes)
         if missing := sorted(v for v in built if str(v) not in committed_premiums):
@@ -1822,11 +2103,12 @@ def main() -> None:
     for y1, y2 in rr.windows[: args.max_windows]:
         if f"{y1}-{y2}" in committed_windows:
             continue
-        overlay = rr.window_overlay((y1, y2), seed_network)
-        rr.clear_composed((y1, y2))
+        periods = rr.window_periods(y1, y2)
+        overlay = rr.window_overlay(periods, seed_network)
+        rr.clear_composed(periods)
 
-        years = {y1: period_years(y1), y2: period_years(y2)}
-        window_years = years[y1] + years[y2]
+        years = {p: period_years(p) for p in periods}
+        window_years = [y for ys in years.values() for y in ys]
         supply_real = {
             p: sum(pool_cap_mt(y) for y in ys) / len(ys) for p, ys in years.items()
         }
@@ -1844,17 +2126,19 @@ def main() -> None:
             linked = summary[previous]["linked_model_mt"][str(y1)]
             guess_net = {
                 **committed_net,
-                **window_annual({y1: estimate, y2: estimate}, years, committed_net),
+                **window_annual(dict.fromkeys(periods, estimate), years, committed_net),
             }
             guess_linked = {
                 **committed_linked,
-                **window_annual({y1: linked, y2: linked}, years, committed_linked),
+                **window_annual(
+                    dict.fromkeys(periods, linked), years, committed_linked
+                ),
             }
             guess_steps = simulate_msr(
                 seed, sorted(guess_net), guess_net, guess_linked
             )[-len(window_years) :]
             offset = 0
-            for p in (y1, y2):
+            for p in periods:
                 period_steps = guess_steps[offset : offset + len(years[p])]
                 offset += len(years[p])
                 supply_real[p] = sum(
@@ -1868,20 +2152,37 @@ def main() -> None:
         guess_msr_tnac = None
         if f"{y1}-{y2}" in warm:
             base = warm[f"{y1}-{y2}"]
-            supply_real = {p: base["supply_real_mt"][str(p)] for p in (y1, y2)}
-            guess_msr_tnac = {p: base["msr_tnac_real_mt"][str(p)] for p in (y1, y2)}
+            supply_real |= {
+                int(p): v
+                for p, v in base["supply_real_mt"].items()
+                if int(p) in periods
+            }
+            guess_msr_tnac = {int(p): v for p, v in base["msr_tnac_real_mt"].items()}
             print(
                 f"[rolling-msr] window {y1}-{y2}: first supply guess from the warm start "
                 f"{ {p: round(v, 1) for p, v in supply_real.items()} }",
                 flush=True,
             )
 
+        tnac_guess = None
+        if y1 in rr.fixed_price:  # the bank starts after y1; first guess: the cap
+            net = {**committed_net, **{y: supply_real[y1] for y in years[y1]}}
+            uk = {y: linked_cap_mt(y, msr_outside_countries()) for y in years[y1]}
+            linked = {**committed_linked, **uk}
+            tnac_guess = simulate_msr(seed, sorted(net), net, linked)[-1].state.tnac_mt
+            print(
+                f"[rolling-msr] window {y1}-{y2}: {y1} at a fixed price of "
+                f"{rr.fixed_price[y1]:g} EUR/t, bank from the end of {years[y1][-1]} "
+                f"(first guess {tnac_guess:.1f} Mt)",
+                flush=True,
+            )
+
         if bank:  # the committed vintage must meet its budget, P2 is a look-ahead
-            bank.start(update=[y1, y2], required=[y1])
+            bank.start(update=list(periods), required=[y1])
 
         def solve(start: float, supply: dict[int, float]) -> dict:
             return rr.solve_window(
-                overlay, (y1, y2), start, supply, bank.env((y1, y2)) if bank else None
+                overlay, periods, start, supply, bank.env(periods) if bank else None
             )
 
         out = iterate_window(
@@ -1896,6 +2197,7 @@ def main() -> None:
             supply_real,
             guess_msr_tnac=guess_msr_tnac,
             bank=bank,
+            tnac_guess=tnac_guess,
         )
         iteration, res, supply_real = out.iterations, out.res, out.supply_real
         annual, steps, msr_tnac, model_tnac = (
@@ -1904,10 +2206,12 @@ def main() -> None:
             out.msr_tnac,
             out.model_tnac,
         )
+        if y1 in rr.fixed_price:  # no bank in the solve: hand on the MSR's TNAC
+            res["bank_model_mt"][y1] = msr_tnac[y1]
 
         window_nc = rr.window_file(y1, y2)
         window_nc.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(rr.results / "networks" / f"solved_{y2}.nc", window_nc)
+        shutil.move(rr.results / "networks" / f"solved_{periods[-1]}.nc", window_nc)
         summary[f"{y1}-{y2}"] = {
             "iterations": iteration,
             **{k: {str(p): v for p, v in res[k].items()} for k in res},
@@ -1922,36 +2226,27 @@ def main() -> None:
 
         # commit P1 (and, in the last window, P2 as well): its net emissions enter
         # every later MSR simulation, its model bank is the next window's start
-        committed = (y1, y2) if (y1, y2) == rr.windows[-1] else (y1,)
+        committed = periods if (y1, y2) == rr.windows[-1] else (y1,)
         n_commit = sum(len(years[p]) for p in committed)
         for msr_step, year in zip(steps[:n_commit], window_years[:n_commit]):
             period = y1 if year in years[y1] else y2
             committed_net[year] = annual[year]
             committed_linked[year] = out.linked_annual[year]
             rows.append(
-                {
-                    "year": year,
-                    "period": period,
-                    "window": f"{y1}-{y2}",
-                    "iterations": iteration,
-                    "real_cap_mt": pool_cap_mt(year),
-                    "supply_guess_real_mt": supply_real[period],
-                    "net_emissions_real_mt": annual[year],
-                    "linked_emissions_real_mt": out.linked_annual[year],
-                    "price_eur_per_t": res["price_eur_per_t"][period],
-                    "auctioned_real_mt": msr_step.auctioned_mt,
-                    "intake_real_mt": msr_step.intake_mt,
-                    "outtake_real_mt": msr_step.outtake_mt,
-                    "cancellation_real_mt": msr_step.cancellation_mt,
-                    "intake_decision_real_mt": msr_step.state.decision_mt,
-                    "tnac_real_mt": msr_step.state.tnac_mt,
-                    "msr_stock_real_mt": msr_step.state.msr_stock_mt,
-                    "linked_tnac_real_mt": msr_step.state.linked_tnac_mt,
-                    "uk_msr_stock_real_mt": msr_step.state.uk_msr_stock_mt,
-                    "model_bank_real_mt": model_tnac[period]
+                msr_row(
+                    msr_step,
+                    year,
+                    period,
+                    annual[year],
+                    out.linked_annual[year],
+                    window=f"{y1}-{y2}",
+                    iterations=iteration,
+                    supply_guess_real_mt=supply_real[period],
+                    price_eur_per_t=res["price_eur_per_t"][period],
+                    model_bank_real_mt=model_tnac[period]
                     if year == years[period][-1]
                     else None,
-                }
+                )
             )
         bank_model = res["bank_model_mt"].get(y1)
         bank_real = bank_model if bank_model is not None else model_tnac[y1]
@@ -1977,10 +2272,13 @@ def main() -> None:
                     {
                         "industrial_bank_premium": bank.saved(),
                         "booster_handout_mt": bank.saved_handouts(),
+                        "industrial_bank_limit_mt": bank.saved_limits(),
+                        "industrial_bank_hold": bank.saved_holds(),
                     }
                     if bank
                     else {}
                 ),
+                "seed_tnac_mt": seed.tnac_mt,
             },
         )
         print(

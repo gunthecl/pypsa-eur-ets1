@@ -80,3 +80,19 @@ def test_get_temporal_resolution(temporal, expected):
 def test_temporal_config_rejects_invalid_settings(temporal):
     with pytest.raises(ValidationError):
         _TemporalConfig(**temporal)
+
+
+def test_boolean_column_of_a_solved_network_can_be_stored(tmp_path):
+    """A solved network has under_construction as 0/1 floats with NA; its links
+    added to a new network (False) gave a column netCDF cannot store."""
+    from scripts._helpers import sanitize_custom_columns
+
+    n = pypsa.Network()
+    n.add("Bus", ["a", "b"])
+    n.add("Link", ["new", "old", "none"], bus0="a", bus1="b")
+    n.links["under_construction"] = pd.Series(
+        [False, 0.0, None], index=n.links.index, dtype=object
+    )
+    sanitize_custom_columns(n)
+    assert n.links.under_construction.dtype == bool
+    n.export_to_netcdf(tmp_path / "n.nc")

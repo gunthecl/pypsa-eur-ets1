@@ -15,9 +15,10 @@ ETS law:
     the rate drops to 12% only after 2030
   - Outtake rate: 100 MtCO2, released like the intake over 12 months from
     1 September (Art. 1(6) and (8)): R_y/3 + 2 R_{y-1}/3 in calendar year y
-  - Invalidation (cancellation): starts in 2023. In 2023, allowances held in the
-    MSR above the volume AUCTIONED in 2022 are invalidated. From 2024 onward,
-    the threshold is FIXED at 400 MtCO2 (not tied to any auction volume).
+  - Invalidation (cancellation): holdings above 400 MtCO2 at the end of a year,
+    after its intake and release, are cancelled and counted in that year, as
+    in COM(2026) 596, Section 3.5 (270 Mt "in 2025", 400 Mt left on
+    1 January 2026)
 
 INTAKE TIMING: the Commission decides an intake volume V_x
 in May of year x from the TNAC at the end of x-1 (intake_decision_mt) and
@@ -37,7 +38,7 @@ the UK_MSR constants below).
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
 
-REVIEW_2026 (drivers: --ets-review, run suffix _rve) switches the cap and the
+REVIEW_2026 (drivers: --ets-review, run suffix _rvf) switches the cap and the
 MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
 2030 (see the constants below the cap functions).
 
@@ -46,7 +47,7 @@ given year on, see rule() below.
 
 Data:
   - MSR stock at the end of 2025: 400 Mt, the holdings on 1 January 2026 after
-    that day's invalidation (C/2026/2957).
+    the invalidation counted in 2025 (C/2026/2957).
   - The EU ETS cap is a fixed, exogenous trajectory: the published caps of
     2024-2027 (COM(2026) 596 Table 1), then the Linear Reduction Factor of
     4.4 % of the reference quantity a year (90.0 Mt). See eu_ets_cap_mt()
@@ -106,15 +107,8 @@ REVIEW_CBAM_FACTOR = {
 # allocated in 2026-2030 due to the CBAM factor (COM(2026) 596, Section 3.3)
 CBAM_SHARE_OF_FREE = 0.51
 
-# Invalidation (cancellation) parameters - see module docstring. Distinct start
-# year from SPECIAL_REGIME_START_YEAR above; the two rules changed independently.
-INVALIDATION_START_YEAR = 2023
-INVALIDATION_THRESHOLD_FROM_2024_MT = 400.0
-# Real volume of allowances AUCTIONED in 2022 (not "preliminary auction") - the
-# 2023-specific invalidation threshold. NOT YET SOURCED from a published figure;
-# supply it before simulating 2023 itself. The simulated years (2026 on) only
-# use the fixed 400 Mt threshold.
-AUCTIONED_MT_2022 = None
+# MSR holdings above this at the end of a year are cancelled (from 2024)
+INVALIDATION_THRESHOLD_MT = 400.0
 
 # Real published TNAC figures (European Commission, Climate Action), MtCO2,
 # keyed by the year at whose end the TNAC is measured (published in May of the
@@ -135,7 +129,7 @@ PUBLISHED_INTAKE_DECISION_MT = {
     2026: 190.494202,
 }
 
-# MSR holdings on 1 January 2026, after that day's invalidation (Commission
+# MSR holdings on 1 January 2026, after the invalidation counted in 2025 (Commission
 # Communication C/2026/2957, OJ C 1.6.2026, point 3: "On 1 January 2026, there
 # were 400 000 000 allowances in the MSR.")
 DEFAULT_INITIAL_MSR_STOCK_MT = 400.0
@@ -194,12 +188,14 @@ EU_ETS_LRF = 0.044
 # 12 % rate and lower buffer from 2028 (detailed explanation of the proposal).
 # Art. 2(1) (Decision Art. 1(4a)): the TNAC includes the net aviation demand of
 # 2012-2023, which lowers the TNAC of 2027 by 173 Mt and applies from 2028
-# (detailed explanation). Only the TNAC the MSR decides on changes, from the
-# 2028 decision on (decision_tnac_mt); the bank starts as under current law.
-# Invalidation is not in COM(2026) 616: holdings above 700 Mt from 2027
-# (COM(2026) 153 as adopted, PE-CONS 67/26: from its entry into force, assumed
-# before the 2027 invalidation; its recital 4 asks for an annual decrease, not
-# specified, not modelled).
+# (detailed explanation). Own assumption, not in the proposal: airlines
+# surrendered these allowances, so the companies' bank is 173 Mt lower from the
+# seed on (run_rolling_msr.seed_state); the decisions before 2028 still use the
+# published TNAC (decision_tnac_mt).
+# Invalidation is not in COM(2026) 616: holdings above 700 Mt from the end of
+# 2026 (COM(2026) 153 as adopted, PE-CONS 67/26: from its entry into force,
+# assumed before the invalidation of 1 January 2027, counted in 2026; its
+# recital 4 asks for an annual decrease, not specified, not modelled).
 # Art. 9c(1): 250 Mt auctioned 2031-2040 to buy removals, cancelled by the
 # Commission. Not extra supply here: the drivers credit removals against the
 # cap instead, up to the same volume in 2031-2040 (run_rolling_msr.
@@ -210,11 +206,11 @@ REVIEW_MSR_FROM_YEAR = 2028  # 12 % intake rate, lower buffer
 REVIEW_DECLINE_FROM_YEAR = 2029  # thresholds, buffer and release -4 %/yr
 REVIEW_DECLINE_RATE = 0.04
 REVIEW_LOWER_BUFFER_MT = 300.0
-REVIEW_INVALIDATION_FROM_YEAR = 2027
+REVIEW_INVALIDATION_FROM_YEAR = 2026
 REVIEW_INVALIDATION_THRESHOLD_MT = 700.0
 REVIEW_TNAC_ADJUSTMENT_MT = -173.0
 # Investment Booster, phase 1 of the Industrial Decarbonisation Bank
-# (COM(2026) 616 Art. 10cc(1), --investment-booster): 400 Mt auctioned in
+# (COM(2026) 616 Art. 10cc(1), --investment-booster): 400 Mt in
 # 2028-2030 from what is left of the free-allocation buffer (Art. 10a(5b)) and
 # then the New Entrants Reserve (Art. 10a(7)). Neither the published TNAC nor
 # the cap here holds these reserves, so it is extra supply, spread evenly
@@ -426,23 +422,27 @@ def intake_rate_for_year(year: int) -> float:
 
 
 def invalidation_threshold_mt(year: int) -> float:
-    """MSR holdings above this volume are invalidated in `year` (from 2024)."""
-    value = rule("msr-invalidation-threshold", year)
+    """
+    MSR holdings above this volume at the end of `year` are invalidated. By law
+    on 1 January of the next year, whose ETS_RULES value applies.
+    """
+    value = rule("msr-invalidation-threshold", year + 1)
     if value is not None:
         return value
     if REVIEW_2026 and year >= REVIEW_INVALIDATION_FROM_YEAR:
         return REVIEW_INVALIDATION_THRESHOLD_MT
-    return INVALIDATION_THRESHOLD_FROM_2024_MT
+    return INVALIDATION_THRESHOLD_MT
 
 
 def decision_tnac_mt(year: int, tnac_prev_mt: float) -> float:
     """
     TNAC the MSR decisions of `year` use (`tnac_prev_mt`: allowances in
-    circulation at the end of year - 1). Review rules: net of the aviation
-    demand 2012-2023 from the 2028 decision (TNAC of 2027) on.
+    circulation at the end of year - 1). Review rules: the bank is net of the
+    aviation demand 2012-2023 from the seed on, the published TNAC only from
+    the 2028 decision (TNAC of 2027) on.
     """
-    if _review_msr(year):
-        return max(tnac_prev_mt + REVIEW_TNAC_ADJUSTMENT_MT, 0.0)
+    if REVIEW_2026 and not _review_msr(year):
+        return tnac_prev_mt - REVIEW_TNAC_ADJUSTMENT_MT
     return tnac_prev_mt
 
 
@@ -622,24 +622,10 @@ def step(
         release_decision_mt = 0.0
     outtake_mt = min(release_decision_mt / 3 + pending_mt, prev_state.msr_stock_mt)
 
-    # --- Invalidation / cancellation (see module docstring: starts 2023,
-    # threshold fixed at 400Mt from 2024 on) ---
-    if year == INVALIDATION_START_YEAR:
-        if AUCTIONED_MT_2022 is None:
-            raise ValueError(
-                "Simulating 2023 requires AUCTIONED_MT_2022 (real 2022 auctioned "
-                "volume) to be set - it has not been sourced yet. Not needed for "
-                "years >= 2024, which use the fixed 400Mt threshold instead."
-            )
-        cancellation_mt = max(prev_state.msr_stock_mt - AUCTIONED_MT_2022, 0.0)
-    elif year > INVALIDATION_START_YEAR:
-        cancellation_mt = max(
-            prev_state.msr_stock_mt - invalidation_threshold_mt(year), 0.0
-        )
-    else:
-        cancellation_mt = 0.0
-
-    # --- Sensitivity (ETS_NO_INVALIDATION=1): no cancellation ---
+    # --- Invalidation: holdings above the threshold at the end of the year;
+    # none with ETS_NO_INVALIDATION=1 (sensitivity) ---
+    held_mt = prev_state.msr_stock_mt + intake_mt - outtake_mt
+    cancellation_mt = max(held_mt - invalidation_threshold_mt(year), 0.0)
     if os.environ.get("ETS_NO_INVALIDATION") == "1":
         cancellation_mt = 0.0
 
