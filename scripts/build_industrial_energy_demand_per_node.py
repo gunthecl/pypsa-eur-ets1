@@ -4,7 +4,7 @@
 """
 Build the industrial energy demand per model region for a planning horizon in TWh/a.
 
-The specific energy consumption per subsector and country for the horizon from [build_industry_sector_ratios_intermediate][] (MWh/t) is multiplied by the regional production from [build_industrial_production_per_node][] and summed over subsectors. This gives, per region, the demand for electricity, coal, coke, solid biomass, methane, hydrogen, low-temperature heat, naphtha, methanol and ammonia (non-zero only if `industry: ammonia` is enabled), as well as process emissions and process emissions from feedstock in MtCO2/a. If `sector: industry_heat: enable` is set, the ratios from [build_industry_sector_ratios_endogenous][] replace the fuels of the covered subsectors by heat demand in three temperature bands above 100 °C. Subsectors listed in `sector: endogenous_sectors` get no energy demand here, because [prepare_sector_network][] adds their production processes. Today's regional electricity demand from [build_industrial_energy_demand_per_node_today][] is appended as `current electricity` so that [prepare_sector_network][] can separate the new industrial electricity load from the existing one.
+The specific energy consumption per subsector and country for the horizon from [build_industry_sector_ratios_intermediate][] (MWh/t) is multiplied by the regional production from [build_industrial_production_per_node][] and summed over subsectors. This gives, per region, the demand for electricity, coal, coke, solid biomass, methane, hydrogen, low-temperature heat, naphtha, methanol and ammonia (non-zero only if `industry: ammonia` is enabled), as well as process emissions and process emissions from feedstock in MtCO2/a. If `sector: industry_heat: enable` is set, the ratios from [build_industry_sector_ratios_endogenous][] replace the fuels of the covered subsectors by heat demand in three temperature bands above 100 °C. Subsectors listed in `sector: endogenous_sectors` get no energy demand here, because [prepare_sector_network][] adds their production processes. With endogenous steam crackers (`sector: endo_industry: endo_hvc`), the HVC subsector keeps only the energy of the other basic chemicals, which follows the total HVC output including recycling. Today's regional electricity demand from [build_industrial_energy_demand_per_node_today][] is appended as `current electricity` so that [prepare_sector_network][] can separate the new industrial electricity load from the existing one.
 """
 
 import logging
@@ -20,6 +20,45 @@ ENDOGENOUS_SUBSECTORS = {
     "steel": ["Integrated steelworks", "DRI + Electric arc"],
     "cement": ["Cement"],
 }
+HVC_ROUTES = ["HVC", "HVC (mechanical recycling)", "HVC (chemical recycling)"]
+
+
+def separate_crackers(
+    sector_ratios: pd.DataFrame, production: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Leave only the other basic chemicals in the "HVC" subsector.
+
+    With endogenous naphtha steam crackers (sector.endo_industry.endo_hvc) the
+    subsector loses the cracker flows (naphtha, its process emissions, the
+    cracker electricity). Its "process emission" is a negative remainder (IDEES
+    minus the petrochemical and ammonia emissions) that the crackers' own
+    furnace CO2 replaces; left alone it would make the process emissions of a
+    node negative where steel and cement are endogenous. The other energy (soda
+    ash, nitric acid, pigments, ...) does not depend on plastics recycling: it
+    follows the total HVC output, not the primary output of the crackers.
+
+    Parameters
+    ----------
+    sector_ratios : pd.DataFrame
+        Energy per tonne, carriers x (country, subsector).
+    production : pd.DataFrame
+        Production per node (index) and subsector (columns).
+
+    Returns
+    -------
+    tuple[pd.DataFrame, pd.DataFrame]
+        Both tables with the changed "HVC" subsector.
+    """
+    hvc = pd.IndexSlice[:, "HVC"]
+    sector_ratios = sector_ratios.copy()
+    cracker = ["naphtha", "process emission", "process emission from feedstock"]
+    sector_ratios.loc[cracker, hvc] = 0.0
+    sector_ratios.loc["elec", hvc] = (
+        sector_ratios.loc["elec", hvc] - ELEC_PER_HVC
+    ).clip(lower=0.0)
+    return sector_ratios, production.assign(HVC=production[HVC_ROUTES].sum(axis=1))
+
 
 if __name__ == "__main__":
     if "snakemake" not in globals():
@@ -47,25 +86,14 @@ if __name__ == "__main__":
         subsectors = ENDOGENOUS_SUBSECTORS[sector]
         sector_ratios.loc[:, pd.IndexSlice[:, subsectors]] = 0.0
 
-    # endogenous naphtha steam crackers (sector.endo_industry.endo_hvc): the
-    # "HVC" subsector loses the cracker flows (naphtha, its process emissions,
-    # the cracker electricity); its other energy is that of the other basic
-    # chemicals and stays exogenous. Its "process emission" is a negative
-    # remainder (IDEES minus the petrochemical and ammonia emissions) that the
-    # crackers' own furnace CO2 replaces; left alone it would make the process
-    # emissions of a node negative where steel and cement are endogenous
-    if snakemake.params.endo_hvc:
-        hvc = pd.IndexSlice[:, "HVC"]
-        sector_ratios.loc[
-            ["naphtha", "process emission", "process emission from feedstock"], hvc
-        ] = 0.0
-        sector_ratios.loc["elec", hvc] = (
-            sector_ratios.loc["elec", hvc] - ELEC_PER_HVC
-        ).clip(lower=0.0)
-
     # material demand per node and industry (Mton/a)
     fn = snakemake.input.industrial_production_per_node
     nodal_production = pd.read_csv(fn, index_col=0) / 1e3
+
+    if snakemake.params.endo_hvc:
+        sector_ratios, nodal_production = separate_crackers(
+            sector_ratios, nodal_production
+        )
 
     # energy demand today to get current electricity
     fn = snakemake.input.industrial_energy_demand_per_node_today

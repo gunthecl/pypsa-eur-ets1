@@ -1375,6 +1375,7 @@ rule build_industrial_electricity_profiles:
         snapshots=config_provider("snapshots"),
         drop_leap_day=config_provider("enable", "drop_leap_day"),
         endogenous_sectors=config_provider("sector", "endogenous_sectors"),
+        endo_hvc=config_provider("sector", "endo_industry", "endo_hvc"),
     script:
         scripts("build_industrial_electricity_profiles.py")
 
