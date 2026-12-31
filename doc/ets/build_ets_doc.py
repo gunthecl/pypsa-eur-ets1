@@ -261,7 +261,7 @@ RANGES = {('msr', 'prelim_auction_mt = cap_mt - free_allocated_mt'): ('eu_cap_mt
 
 
 add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
-<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 34, 2026-12-31 (changes in section D).</p>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 35, 2026-12-31 (changes in section D).</p>
 <p><b>In short.</b></p>
 <ul>
 <li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.15). The dual of this constraint is the allowance price (A.16).</li>
@@ -824,6 +824,7 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
     ["--initial-guess", "first supply guess: cap, rolling:&lt;summary json&gt; or pf:&lt;state json&gt; (another perfect-foresight run, e.g. coarser; also gives the first industrial bank premiums)", "perfect foresight"],
     ["--skip-final", "no final solve at the tighter barrier tolerance (iterations: Gurobi BarConvTol 1e-4; final solve with the converged supply: 1e-5). All perfect-foresight solves use Gurobi's homogeneous barrier (BarHomogeneous=1), because the default barrier stalls with numerical trouble once the MSR cuts the late-period supply to almost zero", "perfect foresight"],
     ["--gurobi PARAM=VALUE", "further Gurobi parameter, repeatable; BarHomogeneous=0 switches the homogeneous barrier off", "perfect foresight"],
+    ["(no option) load shedding", "unless the configuration enables load shedding itself, every solve (2025 seed, rolling windows, perfect foresight) allows it at 10,000 EUR per MWh or t for HVC, steel, the DRI reduction agent and decentral heat only (assumption); suffix _lsr of the run and its seed", "both"],
     ["--seq-limit", "CO<sub>2</sub> sequestration limit per year (JSON), overriding the configuration", "both"],
     ["--no-credit", "no removal credit (A.6)–(A.8); run suffix _nocr", "both"],
     ["env ESR_ZERO_YEAR=&lt;year&gt;", "year in which the Effort Sharing path reaches zero (A.17), default 2050; runs with 2050 carry the suffix _ez50", "both"],
@@ -839,6 +840,10 @@ add(code([("rrm", 'def reported_emissions(year: int) -> tuple[float, float]:', "
 
 # ---- E changes
 add("<h2>D. Changes in this version</h2>")
+add("""<p>Version 35 (2026-12-31), compared with version 34:</p>
+<ul>
+<li>Table C1: default load shedding of all solves, suffix _lsr of the run and its seed. No equations changed.</li>
+</ul>""")
 add("""<p>Version 34 (2026-12-31), compared with version 33:</p>
 <ul>
 <li>Cancellation (A.26): MSR holdings at the end of the year, after its intake and release, counted in that year (before: holdings at the end of the previous year). ETS_RULES (Table C1): the year of msr-invalidation-threshold is that of the 1 January invalidation.</li>

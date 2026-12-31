@@ -1023,6 +1023,25 @@ ENV_OPTION_TAGS = {
 }
 
 
+# load shedding (EUR per MWh or t) only on the carriers that can fall short: on
+# all carriers it slows perfect foresight down. In the seed and all solves, suffix
+# _lsr; a config that enables load shedding itself keeps its own setting
+LOAD_SHEDDING = {
+    "enable": True,
+    "all_carriers": False,
+    "carriers": dict.fromkeys(
+        (
+            "HVC",
+            "steel",
+            "DRI reduction agent",
+            "rural heat",
+            "urban decentral heat",
+        ),
+        10000,
+    ),
+}
+
+
 class RollingRun:
     """
     Paths, config overlays and environment of one run on the shared resources
@@ -1088,6 +1107,9 @@ class RollingRun:
             and industry.get("gas_upstream_emissions", 0) > 0
         )
         ef += "_fs" if self.fuel_supply else ""
+        # _lsr: load shedding on a few carriers (LOAD_SHEDDING)
+        own_shedding = config["solving"]["options"]["load_shedding"]["enable"]
+        ef += "" if own_shedding else "_lsr"
         # _gt<tol>swr: gap rule with secant step, look-ahead swing and band
         # jump on the raw TNAC drift (rolling);
         # _gt<tol>: the same gap test in the PF driver (run only, the seed is
@@ -1191,10 +1213,12 @@ class RollingRun:
         )
         self.extra = {"ets_window": {"grid_path_file": w.repo_path(self.grid_path)}}
         self.solver_options = config["solving"]["solver"]["options"]
+        solving = {}
+        if not own_shedding:
+            solving["options"] = {"load_shedding": LOAD_SHEDDING}
         if args.threads is not None:
-            self.extra["solving"] = {
-                "solver_options": {self.solver_options: {"threads": args.threads}}
-            }
+            solving["solver_options"] = {self.solver_options: {"threads": args.threads}}
+        self.extra["solving"] = solving
         if args.seq_limit:
             limits = {int(y): float(v) for y, v in json.loads(args.seq_limit).items()}
             self.extra["sector"] = {"co2_sequestration_potential": limits}

@@ -598,6 +598,47 @@ def test_rules_credit_start_and_gb_factor(monkeypatch):
     assert r.credit_env(horizons)["ETS_CREDIT_REMOVALS_FROM_YEAR"] == "2035"
 
 
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("driver", ["rolling", "perfect"])
+def test_load_shedding(monkeypatch, tmp_path, driver, own):
+    """Both drivers and their seed: shedding on a few carriers (run suffix _lsr)
+    unless the config sets its own; other solver settings kept."""
+    monkeypatch.syspath_prepend(str(r.REPO_ROOT / "cluster"))
+    import run_perfect_msr_2060 as pf
+
+    config = {
+        "run": {"name": "base"},
+        "planning_horizons": [2025, 2030, 2035],
+        "solving": {"options": {"load_shedding": {"enable": own}}},
+    }
+    configfile = tmp_path / "config.yaml"
+    configfile.write_text(json.dumps(config))
+    monkeypatch.setattr(
+        "sys.argv", ["run", "--threads", "3", "--configfile", str(configfile)]
+    )
+    overlays = []
+    monkeypatch.setattr(r.w, "window_config", lambda *args: overlays.append(args[5]))
+    seed = r.REPO_ROOT / "results" / "seed.nc"
+    if driver == "rolling":
+        rr = r.RollingRun(r.parse_args())
+        rr.window_overlay((2025, 2030), seed)
+    else:
+        monkeypatch.setattr(pf, "run", lambda args: overlays.append(args))
+        monkeypatch.setattr("sys.argv", [*sys.argv, "--no-tunnel"])
+        pf.main()
+        run = pf.PerfectRun(overlays.pop(), [2025, 2030, 2035], "capguess")
+        run.overlay(seed, 1e-4)
+        rr = run.rr
+    for extra in (rr.extra, *overlays):
+        solving = extra["solving"]
+        assert solving["solver_options"][rr.solver_options]["threads"] == 3
+        assert solving.get("options") == (
+            None if own else {"load_shedding": r.LOAD_SHEDDING}
+        )
+    assert len(overlays) == 1
+    assert ("_lsr" in rr.run, "_lsr" in rr.seed_run) == (not own, not own)
+
+
 def test_perfect_foresight_msr_after_the_reported_years(monkeypatch):
     """--start-2030 in the PF driver: the MSR steps through 2026-2027 at the
     reported emissions first, as in the rolling run."""
