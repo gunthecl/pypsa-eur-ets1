@@ -184,6 +184,10 @@ class ExistingCapacitiesConfig(ConfigModel):
         1,
         description="Number of most recent years with data averaged for the nuclear availability (nuclear_availability_calibration).",
     )
+    observed_generation: str | None = Field(
+        None,
+        description="CSV of observed electricity generation (country, year, siec, twh) that replaces the Eurostat production of the same country, year and siec in nuclear_availability_calibration and renewable_flh_calibration.",
+    )
     baseyear_renewables_fixed: bool = Field(
         False,
         description="No endogenous wind and solar builds in the base year: the base year's extendable wind and solar generators are limited to their installed capacity (p_nom_max = p_nom_min).",

@@ -211,6 +211,7 @@ if __name__ == "__main__":
             params.countries,
             years=params.existing_capacities["nuclear_availability_years"],
             fleet_file=inputs.get("nuclear_fleet"),
+            observed_generation=inputs.get("observed_generation"),
         )
 
     # wind and solar profiles scaled to observed full-load hours: the fleet
@@ -228,6 +229,7 @@ if __name__ == "__main__":
             params.countries,
             calibrated,
             years=params.existing_capacities["renewable_flh_calibration_years"],
+            observed_generation=inputs.get("observed_generation"),
         )
 
     if foresight == "perfect":

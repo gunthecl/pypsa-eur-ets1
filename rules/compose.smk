@@ -255,8 +255,14 @@ def get_compose_inputs(w):
         inputs["grid_path_file"] = grid_path_file
 
     # existing gas matched to a base-year statistic, nuclear policy fleet,
-    # district heating statistics (scripts/add_existing_baseyear.py)
-    for key in ["gas_calibration", "nuclear_fleet", "district_heat_statistics"]:
+    # district heating statistics (scripts/add_existing_baseyear.py), observed
+    # generation (scripts/calibrate_renewables.py)
+    for key in [
+        "gas_calibration",
+        "nuclear_fleet",
+        "district_heat_statistics",
+        "observed_generation",
+    ]:
         if cfg["existing_capacities"].get(key):
             inputs[key] = cfg["existing_capacities"][key]
     # existing biogas plants and solid-biomass power from the Eurostat balances

@@ -718,6 +718,7 @@ existing_capacities:
   renewable_baseyear_additions_share: 1.0
   nuclear_availability_calibration: false
   nuclear_availability_years: 1
+  observed_generation:
   baseyear_renewables_fixed: false
   industry_heat: false
   existing_smr: false

@@ -12,8 +12,9 @@ of the real fleets. Per country and technology group, the profiles are scaled by
 - observed: Eurostat gross electricity production (nrg_bal GEP; solar PV
   RA420, wind RA300) divided by the average IRENA capacity of the same year
   (mean of the end of the previous and of the current year), averaged over the
-  last ``years`` years with data (fewer for countries with shorter series,
-  e.g. GB up to 2019);
+  last ``years`` years with data; ``observed_generation`` replaces the
+  production where given (GB: Eurostat has none after 2019, and the energy
+  balances repeat the 2019 value in later years);
 - model: capacity-weighted mean availability of the network's generators of
   the group, weighted like the existing fleet (p_nom_max within a carrier, the
   IRENA onshore/offshore split between wind carriers).
@@ -47,6 +48,31 @@ GROUPS = {
 }
 
 
+def read_balances(path: str, observed_generation: str | None = None) -> pd.DataFrame:
+    """
+    Eurostat gross electricity production (nrg_bal GEP, TWh), with the values
+    of ``observed_generation`` (CSV: country, year, siec, twh) in place of
+    those of the same country, year and siec. The CSV must reach the last year
+    of the balances, else the average would mix both sources.
+    """
+    bal = pd.read_csv(path)
+    bal = bal[bal.nrg_bal == "GEP"]
+    bal["country"] = bal.country.replace({"EL": "GR", "UK": "GB"})
+    if observed_generation is None:
+        return bal
+    observed = pd.read_csv(observed_generation, comment="#")
+    observed = observed.rename(columns={"twh": "value"}).assign(nrg_bal="GEP")
+    key = ["country", "year", "siec"]
+    last = observed.groupby(["country", "siec"]).year.max()
+    old = last[last < bal.year.max()]
+    if not old.empty:
+        raise ValueError(
+            f"{observed_generation} ends before the balances ({bal.year.max()}): "
+            f"add the later years of {', '.join(map(' '.join, old.index))}"
+        )
+    return pd.concat([bal, observed]).drop_duplicates(key, keep="last")
+
+
 def irena_capacity(countries) -> pd.DataFrame:
     """IRENA capacity (MW, end of year) per (technology, country) x year."""
     irena = pm.data.IRENASTAT().powerplant.convert_country_to_alpha2()
@@ -60,11 +86,9 @@ def observed_full_load_hours(
     balances: pd.DataFrame, capacity: pd.DataFrame, years: int
 ) -> pd.DataFrame:
     """Observed full-load hours per country x group (h/a)."""
-    bal = balances[balances.nrg_bal == "GEP"].copy()
-    bal["country"] = bal.country.replace({"EL": "GR", "UK": "GB"})
     out = {}
     for group, (siec, techs) in GROUPS.items():
-        gen = bal[bal.siec == siec].pivot_table(
+        gen = balances[balances.siec == siec].pivot_table(
             index="country", columns="year", values="value", aggfunc="sum"
         )  # TWh
         tech = "|".join(sorted(set(techs.values())))
@@ -143,6 +167,7 @@ def calibrate_renewable_profiles(
     generators: pd.Index,
     years: int = 4,
     bounds: tuple[float, float] = (0.5, 2.0),
+    observed_generation: str | None = None,
 ) -> pd.DataFrame:
     """
     Scale p_max_pu of ``generators`` (wind and solar carriers) per country and
@@ -155,7 +180,7 @@ def calibrate_renewable_profiles(
     ]
     if generators.empty:
         return pd.DataFrame()
-    balances = pd.read_csv(balances_path)
+    balances = read_balances(balances_path, observed_generation)
     capacity = irena_capacity(countries)
     observed = observed_full_load_hours(balances, capacity, years)
     model = model_full_load_hours(n, capacity, generators)
@@ -219,11 +244,13 @@ def calibrate_nuclear_availability(
     years: int = 1,
     upper: float = 0.95,
     fleet_file: str | None = None,
+    observed_generation: str | None = None,
 ) -> pd.Series:
     """
     Set the availability (static p_max_pu) of all nuclear generators per country
-    to the observed full-load hours / 8760: Eurostat gross nuclear electricity
-    production (N900H) divided by the capacity of the year, mean of the last
+    to the observed full-load hours / 8760: nuclear electricity production
+    (N900H; Eurostat gross production, or ``observed_generation``: net, as the
+    capacities) divided by the capacity of the year, mean of the last
     ``years`` years with data. Replaces the availability of the weather year
     (conventional.nuclear.p_max_pu, e.g. FR 2013: 0.76 against 0.66 in 2024).
     Capacity: that of the model's fleet table (``fleet_file``, the capacity the
@@ -235,10 +262,8 @@ def calibrate_nuclear_availability(
     gens = n.generators.index[n.generators.carrier == "nuclear"]
     if gens.empty:
         return pd.Series(dtype=float)
-    bal = pd.read_csv(balances_path)
-    bal = bal[(bal.nrg_bal == "GEP") & (bal.siec == "N900H")].copy()
-    bal["country"] = bal.country.replace({"EL": "GR", "UK": "GB"})
-    gen = bal.pivot_table(
+    bal = read_balances(balances_path, observed_generation)
+    gen = bal[bal.siec == "N900H"].pivot_table(
         index="country", columns="year", values="value", aggfunc="sum"
     )
     cap = irena_capacity(countries)

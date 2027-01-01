@@ -70,6 +70,9 @@ existing_capacities:
   # of the weather year's (2013)
   nuclear_availability_calibration: true
   nuclear_availability_years: 1
+  # nuclear net generation (the balances only have gross) and GB wind and solar
+  # after 2019, when the Eurostat series ends
+  observed_generation: data/existing_capacities/observed_generation.csv
 
 biomass:
   unsustainable_biogas_latest_use: true
