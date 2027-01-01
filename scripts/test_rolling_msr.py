@@ -639,6 +639,36 @@ def test_load_shedding(monkeypatch, tmp_path, driver, own):
     assert ("_lsr" in rr.run, "_lsr" in rr.seed_run) == (not own, not own)
 
 
+def test_run_folder_keeps_its_unnamed_options(monkeypatch, tmp_path):
+    """A run that has started cannot go on with another value of an option that
+    its name does not show, unless it starts afresh."""
+    config = {
+        "run": {"name": "base"},
+        "planning_horizons": [2025, 2030],
+        "solving": {"options": {"load_shedding": {"enable": True}}},
+    }
+    configfile = tmp_path / "config.yaml"
+    configfile.write_text(json.dumps(config))
+    argv = ["run", "--configfile", str(configfile), "--tag", "_itl"]
+
+    def check(limit, *options):
+        monkeypatch.setattr("sys.argv", [*argv, *options])
+        monkeypatch.setenv("INDUSTRY_TRANSITION_LIMIT", limit)
+        rr = r.RollingRun(r.parse_args())
+        rr.results = tmp_path / rr.run
+        rr.check_run_options()
+        return rr.results
+
+    check("0.2")
+    results = check("0.25")  # nothing solved yet
+    (results / "rolling_msr_progress.json").write_text("{}")
+    check("0.25")
+    with pytest.raises(SystemExit, match="INDUSTRY_TRANSITION_LIMIT: 0.25 -> 0.33"):
+        check("0.33")
+    check("0.33", "--fresh")
+    assert not (results / "rolling_msr_progress.json").exists()
+
+
 def test_perfect_foresight_msr_after_the_reported_years(monkeypatch):
     """--start-2030 in the PF driver: the MSR steps through 2026-2027 at the
     reported emissions first, as in the rolling run."""

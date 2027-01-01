@@ -1228,6 +1228,48 @@ class RollingRun:
         # the base (coarse pass of --warm-start)
         self.extra_exclude = list(getattr(args, "extra_exclude", None) or [])
         self.env = {}
+        # options whose value the run name does not show (check_run_options)
+        self.unnamed_options = {
+            **{
+                var: os.environ.get(var) or None
+                for var in [*ENV_OPTION_TAGS, "ESR_ZERO_YEAR"]
+            },
+            "--industrial-bank-baseline": self.bank_baseline
+            and str(Path(self.bank_baseline).resolve()),
+            "--seq-limit": args.seq_limit and json.loads(args.seq_limit),
+            "--grid-path": args.grid_path and str(Path(args.grid_path).resolve()),
+            "--non-ets-policy": bool(getattr(args, "non_ets_policy", False)),
+            "--non-ets-reduction": getattr(args, "non_ets_reduction", None),
+            "--seed-tag": getattr(args, "seed_tag", ""),
+        }
+        self.fresh = bool(getattr(args, "fresh", False))
+
+    def check_run_options(self) -> None:
+        """
+        Stop if the run continues a folder made with other values of the options
+        that the run name does not show; else store them in run_options.json.
+        """
+        path = self.results / "run_options.json"
+        if self.fresh:  # else a restart would go on with the old windows
+            (self.results / "rolling_msr_progress.json").unlink(missing_ok=True)
+        progress = ["rolling_msr_progress.json", "pfmsr_state.json"]
+        started = any((self.results / name).exists() for name in progress)
+        if started and not path.exists():
+            print(f"[ets] WARNING: options of the first part of {self.run} unknown")
+        elif started:
+            old = json.loads(path.read_text())
+            changed = [
+                f"{key}: {old.get(key)} -> {value}"
+                for key, value in self.unnamed_options.items()
+                if old.get(key) != value
+            ]
+            if changed:
+                raise SystemExit(
+                    f"{self.run} exists with other options ({'; '.join(changed)}): "
+                    "use another --tag, or --fresh (rolling)"
+                )
+        self.results.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.unnamed_options, indent=2))
 
     def snakemake(self, overlay: Path, targets, env: dict, rebuild: bool | None = True):
         w.run_snakemake(
@@ -1254,6 +1296,7 @@ class RollingRun:
         solve rebuilds a shared file - a run in parallel on the same shared
         resources would otherwise hit Snakemake's lock.
         """
+        self.check_run_options()
         overlay = w.write_overlay(
             self.results / "config" / "base.yaml", {"run": {"name": self.base}}
         )
@@ -2080,7 +2123,7 @@ def main() -> None:
     committed_linked = {}  # its UK part (msr_outside_countries)
     rows, summary, committed_windows, committed_premiums = [], {}, [], {}
     handouts = limits = holds = None
-    if progress_path.exists() and not args.fresh:
+    if progress_path.exists():
         progress = json.loads(progress_path.read_text())
         if "committed_linked_by_year" not in progress:
             raise SystemExit(
