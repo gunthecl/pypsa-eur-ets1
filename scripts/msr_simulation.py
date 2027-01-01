@@ -38,7 +38,7 @@ the UK_MSR constants below).
 The auction share of the cap rises linearly from 50 % (2025) to 100 % (2040)
 (assumption); it only limits the intake.
 
-REVIEW_2026 (drivers: --ets-review, run suffix _rvf) switches the cap and the
+REVIEW_2026 (drivers: --ets-review, run suffix _rvg) switches the cap and the
 MSR to the European Commission's proposal of 17 July 2026 for the ETS 1 after
 2030 (see the constants below the cap functions).
 
@@ -193,9 +193,10 @@ EU_ETS_LRF = 0.044
 # seed on (run_rolling_msr.seed_state); the decisions before 2028 still use the
 # published TNAC (decision_tnac_mt).
 # Invalidation is not in COM(2026) 616: holdings above 700 Mt from the end of
-# 2026 (COM(2026) 153 as adopted, PE-CONS 67/26: from its entry into force,
-# assumed before the invalidation of 1 January 2027, counted in 2026; its
-# recital 4 asks for an annual decrease, not specified, not modelled).
+# 2026 (COM(2026) 153 as adopted, PE-CONS 67/1/26 REV 1: from its entry into force,
+# assumed before the invalidation of 1 January 2027, counted in 2026). Its
+# recital 4 asks the ETS review for an annual decrease of this threshold, without
+# a rate; assumption: 4 % a year from 2029, as for the other MSR parameters.
 # Art. 9c(1): 250 Mt auctioned 2031-2040 to buy removals, cancelled by the
 # Commission. Not extra supply here: the drivers credit removals against the
 # cap instead, up to the same volume in 2031-2040 (run_rolling_msr.
@@ -203,7 +204,7 @@ EU_ETS_LRF = 0.044
 REVIEW_2026 = False
 REVIEW_LRF = {2031: 0.037, 2036: 0.017}  # from the year given on
 REVIEW_MSR_FROM_YEAR = 2028  # 12 % intake rate, lower buffer
-REVIEW_DECLINE_FROM_YEAR = 2029  # thresholds, buffer and release -4 %/yr
+REVIEW_DECLINE_FROM_YEAR = 2029  # all MSR thresholds, buffer and release -4 %/yr
 REVIEW_DECLINE_RATE = 0.04
 REVIEW_LOWER_BUFFER_MT = 300.0
 REVIEW_INVALIDATION_FROM_YEAR = 2026
@@ -424,13 +425,13 @@ def intake_rate_for_year(year: int) -> float:
 def invalidation_threshold_mt(year: int) -> float:
     """
     MSR holdings above this volume at the end of `year` are invalidated. By law
-    on 1 January of the next year, whose ETS_RULES value applies.
+    on 1 January of the next year, whose value applies.
     """
     value = rule("msr-invalidation-threshold", year + 1)
     if value is not None:
         return value
     if REVIEW_2026 and year >= REVIEW_INVALIDATION_FROM_YEAR:
-        return REVIEW_INVALIDATION_THRESHOLD_MT
+        return REVIEW_INVALIDATION_THRESHOLD_MT * _review_decline(year + 1)
     return INVALIDATION_THRESHOLD_MT
 
 

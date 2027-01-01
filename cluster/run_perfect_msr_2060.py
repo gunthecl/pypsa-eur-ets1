@@ -635,7 +635,7 @@ def main() -> None:
     parser.add_argument(
         "--ets-review",
         action="store_true",
-        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvf), "
+        help="cap and MSR of the Commission's ETS review proposal (run suffix _rvg), "
         "see run_rolling_msr --ets-review",
     )
     parser.add_argument(

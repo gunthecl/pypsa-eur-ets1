@@ -328,6 +328,18 @@ def test_review_invalidation_above_700_from_the_end_of_2026(monkeypatch):
         assert res.state.msr_stock_mt == pytest.approx(left)
 
 
+def test_review_invalidation_threshold_falls_from_2029(monkeypatch):
+    """The value of the next year holds: invalidation is on 1 January."""
+    monkeypatch.setattr(msr, "REVIEW_2026", True)
+    for year, factor in ((2026, 1), (2027, 1), (2028, 0.96), (2039, 0.96**12)):
+        assert msr.invalidation_threshold_mt(year) == pytest.approx(700 * factor)
+    monkeypatch.setenv("ETS_RULES", '{"msr-invalidation-threshold": {"2030": 700}}')
+    assert msr.invalidation_threshold_mt(2035) == 700.0
+    monkeypatch.delenv("ETS_RULES")
+    monkeypatch.setattr(msr, "REVIEW_2026", False)
+    assert msr.invalidation_threshold_mt(2039) == 400.0
+
+
 def test_no_invalidation(monkeypatch):
     monkeypatch.setenv("ETS_NO_INVALIDATION", "1")
     prev = msr.MsrState(

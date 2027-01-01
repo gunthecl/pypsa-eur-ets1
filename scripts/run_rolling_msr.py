@@ -1129,9 +1129,9 @@ class RollingRun:
         # _fm: ReFuelEU Aviation and FuelEU Maritime mandates (run only; the
         # single-period seed has no mandate)
         conv += "_fm" if self.fuel_mandates else ""
-        # _rvf: cap and MSR of the Commission's ETS review proposal, its 250 Mt
+        # _rvg: cap and MSR of the Commission's ETS review proposal, its 250 Mt
         # for removals as a removal credit cap (run only)
-        conv += "_rvf" if self.ets_review else ""
+        conv += "_rvg" if self.ets_review else ""
         # Industrial Decarbonisation Bank (scripts/industrial_bank.py; run only):
         # _ib phase 1, _ccfd phase 2, _al allowance rule, _ho handout rule,
         # _add baseline, _pg premium per product group, _hb holding premium,
@@ -1886,7 +1886,7 @@ def parse_args():
         "--ets-review",
         action="store_true",
         help="cap and MSR of the European Commission's ETS review proposal of "
-        "17 July 2026 (run suffix _rvf), see msr.REVIEW_2026",
+        "17 July 2026 (run suffix _rvg), see msr.REVIEW_2026",
     )
     add_bank_arguments(parser)
     parser.add_argument(
