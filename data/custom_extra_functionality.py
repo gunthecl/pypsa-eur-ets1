@@ -52,6 +52,10 @@ Each block is switched on by an environment variable set by the drivers
                         in the year FIRST_HORIZON_OIL_HEAT_YEAR (the 2025 seed
                         and the 2025 period of multi-period solves; without
                         it, every single-period solve)
+    FIRST_HORIZON_BIOMASS_PLANTS
+                        BiomassPlantMin-<country>: solid biomass power and
+                        district heating plants burn at least the solid biomass
+                        of this CSV in the same year
     OBSERVED_FOSSIL_POWER
                         FossilPowerMin/Max-<country>-<fuel>: coal, lignite and
                         gas power of one period of a multi-period solve within
@@ -1526,6 +1530,12 @@ def _add_first_horizon_build_cap(n, horizon):
 
 SEED_OIL_BOILERS = ["rural oil boiler", "urban decentral oil boiler"]
 SEED_OIL_BOILER_MAX_LOAD = 0.5
+SEED_BIOMASS_PLANTS = [
+    "solid biomass power",
+    "urban central solid biomass CHP",
+    "urban central solid biomass boiler",
+]
+SEED_BIOMASS_PLANT_MAX_LOAD = 0.8
 
 
 def _add_first_horizon_oil_heat(n, horizon):
@@ -1542,12 +1552,42 @@ def _add_first_horizon_oil_heat(n, horizon):
     boiler stock is too small for the Eurostat oil, which includes LPG).
     Countries missing in the CSV get no minimum.
     """
-    path = os.environ.get("FIRST_HORIZON_OIL_HEAT")
+    _add_first_horizon_fuel_use(
+        n,
+        horizon,
+        "OilHeatMin",
+        os.environ.get("FIRST_HORIZON_OIL_HEAT"),
+        SEED_OIL_BOILERS,
+        SEED_OIL_BOILER_MAX_LOAD,
+    )
+
+
+def _add_first_horizon_biomass_plants(n, horizon):
+    """
+    BiomassPlantMin-<country>: as OilHeatMin, the solid biomass power plants,
+    CHPs and district heating boilers burn at least the biomass of the Eurostat
+    balance (CSV FIRST_HORIZON_BIOMASS_PLANTS, TWh/yr), capped at
+    SEED_BIOMASS_PLANT_MAX_LOAD of the existing plants' full load. The base
+    year's unsustainable biomass must be used in full (e_sum_min), and without
+    this the existing boilers in buildings burn most of it.
+    """
+    _add_first_horizon_fuel_use(
+        n,
+        horizon,
+        "BiomassPlantMin",
+        os.environ.get("FIRST_HORIZON_BIOMASS_PLANTS"),
+        SEED_BIOMASS_PLANTS,
+        SEED_BIOMASS_PLANT_MAX_LOAD,
+    )
+
+
+def _add_first_horizon_fuel_use(n, horizon, name, path, carriers, max_load):
+    """Minimum fuel use per country of the existing plants in the base year."""
     year = os.environ.get("FIRST_HORIZON_OIL_HEAT_YEAR")
     if path is None:
         return
     weighting = n.snapshot_weightings.generators
-    boilers = n.links[n.links.carrier.isin(SEED_OIL_BOILERS)]
+    plants = n.links[n.links.carrier.isin(carriers)]
     if n.investment_periods.empty:
         if horizon is None or (year is not None and horizon != int(year)):
             return
@@ -1556,21 +1596,25 @@ def _add_first_horizon_oil_heat(n, horizon):
             return
         period = weighting.index.get_level_values("period") == int(year)
         weighting = weighting[period]
-        boilers = boilers[n.get_active_assets("Link", int(year))[boilers.index]]
+        plants = plants[n.get_active_assets("Link", int(year))[plants.index]]
     data = pd.read_csv(path, comment="#", index_col="country")
-    oil_twh = data.sum(axis=1)
-    country = link_countries(n, boilers)
+    fuel_twh = data.sum(axis=1)
+    country = link_countries(n, plants)
     hours = weighting.sum()
-    existing_mw = boilers.p_nom.where(~boilers.p_nom_extendable, boilers.p_nom_min)
-    for ct, idx in boilers.groupby(country).groups.items():
-        if ct not in oil_twh.index:
+    existing = ~plants.p_nom_extendable
+    if year is not None:
+        # p_nom_min: existing part of the plants the seed expanded
+        existing &= plants.build_year < int(year)
+    existing_mw = plants.p_nom.where(existing, plants.p_nom_min)
+    for ct, idx in plants.groupby(country).groups.items():
+        if ct not in fuel_twh.index:
             continue
         idx = list(idx)
-        target = oil_twh[ct] * 1e6 * hours / 8760
-        limit = SEED_OIL_BOILER_MAX_LOAD * existing_mw[idx].sum() * hours
+        target = fuel_twh[ct] * 1e6 * hours / 8760
+        limit = max_load * existing_mw[idx].sum() * hours
         if limit < target:
             logging.getLogger(__name__).info(
-                f"OilHeatMin {ct}: {target / 1e6:.2f} TWh capped at {limit / 1e6:.2f}"
+                f"{name} {ct}: {target / 1e6:.2f} TWh capped at {limit / 1e6:.2f}"
             )
         p = n.model["Link-p"].sel({LINK_DIM: idx, "snapshot": weighting.index})
         w = xr.DataArray(
@@ -1579,7 +1623,7 @@ def _add_first_horizon_oil_heat(n, horizon):
             coords={"snapshot": p.indexes["snapshot"]},
         )
         n.model.add_constraints(
-            (p * w).sum() >= min(target, limit), name=f"OilHeatMin-{ct}"
+            (p * w).sum() >= min(target, limit), name=f"{name}-{ct}"
         )
 
 
@@ -1682,6 +1726,7 @@ def custom_extra_functionality(n, snapshots, snakemake):
     # --- capped additions in the first period (2025 seed) ---
     _add_first_horizon_build_cap(n, horizon)
     _add_first_horizon_oil_heat(n, horizon)
+    _add_first_horizon_biomass_plants(n, horizon)
     _add_observed_fossil_power(n)
 
     # --- ETS cap, single-year solve (ETS_CAP_MT, Mt/yr) ---

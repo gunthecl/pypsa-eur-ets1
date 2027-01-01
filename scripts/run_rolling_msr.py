@@ -126,6 +126,8 @@ SEED_BUILD_CAP = 0.25
 # minimum oil use of decentral oil boilers in the first period (seed, and the
 # first period of the windows and perfect foresight): Eurostat 2024
 SEED_OIL_HEAT = REPO_ROOT / "data" / "heating_oil_eurostat_2024.csv"
+# the same for the solid biomass of power and district heating plants
+SEED_BIOMASS_PLANTS = REPO_ROOT / "data" / "biomass_plants_eurostat_2024.csv"
 
 # --- policies outside the EU ETS (--non-ets-policy) ---
 # modelled countries with their own carbon market: the UK ETS is separate
@@ -1199,8 +1201,9 @@ class RollingRun:
             + ("_avm" if self.ets_transport else "")
             + ef
             # _ns: seed cap in real units (no scope scale); _dhc: decentral
-            # heating under the seed build cap; _ohm: oil heating minimum
-            + "_ns_dhc_ohm"
+            # heating under the seed build cap; _ohm: oil heating minimum;
+            # _bpm: biomass minimum of power and district heating plants
+            + "_ns_dhc_ohm_bpm"
         )
         self.shared = REPO_ROOT / "resources" / self.base
         self.results = REPO_ROOT / "results" / self.run
@@ -1281,7 +1284,8 @@ class RollingRun:
         env["ETS_SPARSE_EMISSIONS"] = "1"
         env["GRID_PATH_FILE"] = w.repo_path(self.grid_path)
         # also for the multi-period solves, so their first period burns the
-        # seed's oil
+        # seed's oil and biomass
+        env["FIRST_HORIZON_BIOMASS_PLANTS"] = str(SEED_BIOMASS_PLANTS)
         env["FIRST_HORIZON_OIL_HEAT"] = str(SEED_OIL_HEAT)
         env["FIRST_HORIZON_OIL_HEAT_YEAR"] = str(self.horizons[0])
         env.update(self.env)

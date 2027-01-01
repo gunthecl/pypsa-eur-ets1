@@ -946,6 +946,10 @@ class SectorConfig(BaseModel):
     biomass_boiler: bool = Field(
         True, description="Add option for transforming biomass into heat using boilers."
     )
+    biomass_boiler_follows_demand: bool = Field(
+        False,
+        description="Limit the hourly output of decentral biomass boilers to their capacity times the heat demand relative to its peak, as a boiler only heats its own building. Otherwise they can serve the base load of all buildings of a node.",
+    )
     overdimension_heat_generators: dict[str, float] = Field(
         default_factory=lambda: {"decentral": 1.1, "central": 1.0},
         description="Add option for overdimensioning heating systems by a certain factor. This allows them to cover heat demand peaks e.g. 10% higher than those in the data with a setting of 1.1.",

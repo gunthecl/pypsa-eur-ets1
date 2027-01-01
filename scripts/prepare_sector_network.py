@@ -7581,6 +7581,32 @@ aggregate_dict = {
 }
 
 
+def limit_biomass_boilers_to_demand_profile(n: pypsa.Network) -> None:
+    """
+    Limit the output of the decentral biomass boilers to the heat demand profile.
+
+    A boiler heats its own building, so in each hour it delivers at most the
+    share of its capacity that the heat demand of its bus has of its peak.
+    Without this, the boilers of a node serve the base load of all buildings,
+    as biomass is the cheapest fuel.
+    """
+    links = n.links[
+        n.links.carrier.str.endswith("biomass boiler")
+        & ~n.links.carrier.str.startswith("urban central")
+    ]
+    demand = n.get_switchable_as_dense("Load", "p_set")
+    demand = demand.T.groupby(n.loads.bus).sum().T
+    profile = (demand / demand.max()).reindex(columns=links.bus1).fillna(1.0)
+    profile.columns = links.index
+    n.links_t.p_max_pu = n.links_t.p_max_pu.drop(
+        columns=links.index, errors="ignore"
+    ).join(profile)
+    logger.info(
+        f"{len(links)} decentral biomass boilers follow the heat demand "
+        f"(mean {profile.mean().mean():.2f} of the capacity)"
+    )
+
+
 def cluster_heat_buses(n: pypsa.Network) -> None:
     """
     Cluster residential and service heat buses to one representative bus.

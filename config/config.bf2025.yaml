@@ -86,6 +86,8 @@ sector:
   # aviation and shipping CO2 via emissions buses: EU ETS coverage (intra-EEA
   # flights, maritime with phase-in) and zero-rating of biogenic oil
   transport_emission_buses: true
+  # decentral biomass boilers heat their own building only
+  biomass_boiler_follows_demand: true
   district_heating:
     statistics: data/existing_capacities/district_heat_eurostat.csv
     existing_waste: true

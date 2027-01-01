@@ -5930,6 +5930,11 @@
           "description": "Add option for transforming biomass into heat using boilers.",
           "type": "boolean"
         },
+        "biomass_boiler_follows_demand": {
+          "default": false,
+          "description": "Limit the hourly output of decentral biomass boilers to their capacity times the heat demand relative to its peak, as a boiler only heats its own building. Otherwise they can serve the base load of all buildings of a node.",
+          "type": "boolean"
+        },
         "overdimension_heat_generators": {
           "additionalProperties": {
             "type": "number"
@@ -14588,6 +14593,11 @@
         "biomass_boiler": {
           "default": true,
           "description": "Add option for transforming biomass into heat using boilers.",
+          "type": "boolean"
+        },
+        "biomass_boiler_follows_demand": {
+          "default": false,
+          "description": "Limit the hourly output of decentral biomass boilers to their capacity times the heat demand relative to its peak, as a boiler only heats its own building. Otherwise they can serve the base load of all buildings of a node.",
           "type": "boolean"
         },
         "overdimension_heat_generators": {

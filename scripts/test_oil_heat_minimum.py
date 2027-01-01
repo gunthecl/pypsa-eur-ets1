@@ -85,6 +85,29 @@ def test_multi_period_binds_in_the_base_year_period(oil_csv):
     assert oil[2030] == pytest.approx(0.0)
 
 
+def test_biomass_plants(oil_csv, tmp_path, monkeypatch):
+    """The biomass minimum acts on the plants, capped at 80 % of full load."""
+    csv = tmp_path / "biomass.csv"
+    csv.write_text("country,twh\nAA,0.4\n")
+    monkeypatch.setenv("FIRST_HORIZON_BIOMASS_PLANTS", str(csv))
+    capped = 0.8 * 50 * 8760
+    # the last plant: 50 MW existed, the seed added 50 MW
+    for p_nom, p_nom_min, build_year, expected in [
+        (1000.0, 0.0, 2020, 0.4e6),
+        (50.0, 0.0, 2020, capped),
+        (100.0, 50.0, 2025, capped),
+    ]:
+        n = _network()
+        attrs = ["p_nom", "p_nom_min", "build_year"]
+        n.links.loc["AA0 rural oil boiler", attrs] = [p_nom, p_nom_min, build_year]
+        n.links.loc["AA0 rural oil boiler", "carrier"] = "solid biomass power"
+        n.optimize.create_model()
+        cef._add_first_horizon_biomass_plants(n, 2025)
+        status, _ = n.optimize.solve_model(solver_name="highs")
+        assert status == "ok"
+        assert _oil_by_period(n) == pytest.approx(expected)
+
+
 def test_window_without_the_base_year(oil_csv):
     n = _network([2030, 2035])
     n.optimize.create_model(multi_investment_periods=True)

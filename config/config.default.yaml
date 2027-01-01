@@ -957,6 +957,7 @@ sector:
   resistive_heaters: true
   oil_boilers: false
   biomass_boiler: true
+  biomass_boiler_follows_demand: false
   overdimension_heat_generators:
     decentral: 1.1
     central: 1.0

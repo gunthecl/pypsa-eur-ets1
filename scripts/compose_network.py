@@ -61,6 +61,7 @@ from scripts.prepare_perfect_foresight import main as prepare_perfect_foresight
 from scripts.prepare_sector_network import (
     add_existing_shipping_fleet,
     cluster_heat_buses,
+    limit_biomass_boilers_to_demand_profile,
 )
 from scripts.prepare_sector_network import main as add_sector_components
 
@@ -231,6 +232,10 @@ if __name__ == "__main__":
             years=params.existing_capacities["renewable_flh_calibration_years"],
             observed_generation=inputs.get("observed_generation"),
         )
+
+    # after the brownfield, for the existing boilers as well
+    if sector_mode and params.sector["biomass_boiler_follows_demand"]:
+        limit_biomass_boilers_to_demand_profile(n)
 
     if foresight == "perfect":
         n = prepare_perfect_foresight(n, n_previous, params, current_horizon)
