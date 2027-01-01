@@ -261,7 +261,7 @@ RANGES = {('msr', 'prelim_auction_mt = cap_mt - free_allocated_mt'): ('eu_cap_mt
 
 
 add("""<h1>EU ETS and MSR in PyPSA-Eur (ETS industry version)</h1>
-<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 35, 2026-12-31 (changes in section D).</p>
+<p class="sub">How the EU Emissions Trading System (EU ETS) and its Market Stability Reserve (MSR) are represented in this extension of PyPSA-Eur: the approach, the equations added to the optimisation, the MSR simulation that runs alongside it, and their parameters and assumptions. The logic of the MSR loop comes from the LIMES-EU model: the MSR is simulated year by year outside the optimisation, the allowance supply it returns is passed back to the optimisation, and the two are iterated until their allowance banks agree; model years and calendar years are translated into each other and the rolling windows are set up in the same way. Every equation names the code that implements it. Generated from the repository by doc/ets/build_ets_doc.py; version 36, 2027-01-01 (changes in section D).</p>
 <p><b>In short.</b></p>
 <ul>
 <li>The EU ETS enters the cost optimisation as an allowance bank: the allowances in circulation (TNAC) at the end of a model year equal the previous bank plus supply minus allowance demand, and the bank can never be negative (A.15). The dual of this constraint is the allowance price (A.16).</li>
@@ -832,7 +832,7 @@ add(table("Table C1. Options of the drivers (rolling: scripts/run_rolling_msr.py
     ["env ETS_NO_INVALIDATION=1", "sensitivity: the MSR invalidates no allowances (A.26); off by default; run suffix _noinv", "both"],
     ["env ETS_RULES=&lt;json&gt;", "single cap and MSR rules of a scenario, {rule: {year: value}}, each from its year on instead of the rule of current law or of --ets-review: lrf (% a year of R, A.20; acts from 2028, the caps to 2027 are published; also scales the aviation cap), msr-upper-threshold (Mt) and msr-intake-rate (% of the TNAC) (A.23; the band then ends at threshold / (1 − rate)), msr-lower-threshold and msr-release (Mt, A.25), msr-invalidation-threshold (Mt, A.26; the year is that of the 1 January invalidation, so a value for 2031 acts on the holdings at the end of 2030), removal-credit-from (year, A.6; a changed lrf does not move it). Years from 2027; a value set here has no yearly decline. Off by default; run suffix _rules&lt;hash&gt;", "both"],
     ["env ESR_NO_REMOVALS=1", "stored removals not credited to an ETS do not lower the Effort Sharing emissions (A.17); run suffix _esrnr", "both"],
-    ["env INDUSTRY_EARLY_RETIREMENT=&lt;year&gt;", "minimum load of industrial plants only in their build period, plants older than &lt;year&gt; counted as built then (section B); run tag _er, to be given in --tag (the drivers stop without it)", "both"],
+    ["env INDUSTRY_EARLY_RETIREMENT=&lt;year&gt;", "minimum load of industrial plants only in their build period, plants older than &lt;year&gt; counted as built then (section B); run tag _er, to be given in --tag (the drivers stop without it). The run folder stores the values of such options in run_options.json, and the drivers stop if a started run continues with other values", "both"],
     ["env INDUSTRY_TRANSITION_LIMIT=1 or &lt;share&gt;[,&lt;share 2030&gt;]", "new low-carbon industrial routes per model year at most this share of the sector's demand, default 25 % and 10 % in 2030 (section B); run tag _itl, to be given in --tag", "both"],
     ["env INDUSTRY_TRANSITION_PROCESS_CC=1", "the capture of the other process emissions (process emissions, ferroalloys) also in the industry transition limit, each stream a sector sized by its emissions (section B); needs INDUSTRY_TRANSITION_LIMIT (the drivers stop without it); off by default; run tag _itp, to be given in --tag", "both"],
 ]))
@@ -840,6 +840,10 @@ add(code([("rrm", 'def reported_emissions(year: int) -> tuple[float, float]:', "
 
 # ---- E changes
 add("<h2>D. Changes in this version</h2>")
+add("""<p>Version 36 (2027-01-01), compared with version 35:</p>
+<ul>
+<li>Table C1: run folders store the options their name does not show (run_options.json). No equations changed.</li>
+</ul>""")
 add("""<p>Version 35 (2026-12-31), compared with version 34:</p>
 <ul>
 <li>Table C1: default load shedding of all solves, suffix _lsr of the run and its seed. No equations changed.</li>
