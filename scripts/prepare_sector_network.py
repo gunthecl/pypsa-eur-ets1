@@ -5282,16 +5282,26 @@ def add_hvc(
     Endogenous HVC production (sector.endo_industry.endo_hvc): an HVC load of
     the primary HVC production per node, supplied by naphtha steam crackers
     (optionally electric ones). The furnace CO2 passes an "HVC process
-    emissions" bus per node, from where it is vented or captured.
+    emissions" bus per node, from where it is vented or captured. By-product
+    hydrogen without a use can be flared.
     """
     nodes = spatial.nodes
     p_set = hvc_production(industrial_production_file, nodes, options) / 8760  # t/h
-    if options["endo_industry"]["regional_hvc"]:
+    regional_hvc = options["endo_industry"]["regional_hvc"]
+    if regional_hvc:
         p_set.index += " HVC"
     else:
         p_set = p_set.sum()
 
-    n.add("Carrier", ["HVC", "HVC process emissions", "HVC process emissions CC"])
+    n.add(
+        "Carrier",
+        [
+            "HVC",
+            "HVC process emissions",
+            "HVC process emissions CC",
+            "cracker H2 flaring",
+        ],
+    )
     n.add(
         "Bus",
         spatial.hvc.nodes,
@@ -5391,6 +5401,19 @@ def add_hvc(
             efficiency4=-costs.at[key, "electricity-input"] / NAPHTHA_PER_HVC,
             efficiency5=flows["efficiency5"] / costs.at["gas", "CO2 intensity"],
         )
+
+    # else a fixed fleet without a hydrogen user of its size is infeasible: the
+    # HVC load sets the crackers' output, and with it the hydrogen
+    n.add(
+        "Generator",
+        nodes,
+        suffix=" cracker H2 flaring",
+        bus=nodes + " H2",
+        carrier="cracker H2 flaring",
+        p_nom=H2_PER_HVC * (p_set.values if regional_hvc else p_set),
+        p_min_pu=-1.0,
+        p_max_pu=0.0,
+    )
 
     add_biogenic_naphtha(n, nodes, spatial, flows["efficiency5"])
 
