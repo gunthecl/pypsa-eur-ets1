@@ -5048,6 +5048,7 @@ def add_industry_heat(
     at 100-200 °C comes from boilers or heat pumps, higher temperatures from
     direct firing. Solid biomass and gas are also offered with carbon capture,
     which takes its heat from the plant and its electricity from the grid.
+    Gas and electricity bear the network charges of `industry_heat`.
 
     Parameters
     ----------
@@ -5070,6 +5071,12 @@ def add_industry_heat(
     logger.info("Add endogenous industry process heat supply")
 
     cf = options["industry_heat"]
+    charges = cf["network_charges"]
+    network_charge = {
+        "gas": charges["gas"],
+        "heat pump": charges["electricity"],
+        "electric boiler": charges["electricity"],
+    }
     capture = "biomass CHP capture"
     # input bus, technology for steam, technology for higher temperatures
     supply = {
@@ -5112,7 +5119,8 @@ def add_industry_heat(
                 * costs.at[key, "efficiency"],
                 marginal_cost=vom_factor
                 * costs.at[key, "VOM"]
-                * costs.at[key, "efficiency"],
+                * costs.at[key, "efficiency"]
+                + network_charge.get(tech, 0.0),
                 lifetime=costs.at[key, "lifetime"],
                 p_nom_extendable=True,
                 p_min_pu=cf["min_part_load"],
@@ -5147,6 +5155,8 @@ def add_industry_heat(
                 + costs.at[capture, "capital_cost"]
                 * co2
                 * options["cc_capital_cost_factor"][tech.removeprefix("solid ")],
+                marginal_cost=link["marginal_cost"]
+                + co2 * electricity * charges["electricity"],
             )
             n.add("Link", nodes, suffix=f" {name} CC", carrier=f"{name} CC", **link)
 

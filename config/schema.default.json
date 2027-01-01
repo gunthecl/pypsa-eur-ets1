@@ -6687,6 +6687,19 @@
               "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
               "exclusiveMinimum": 0,
               "type": "number"
+            },
+            "network_charges": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Network charges in EUR/MWh on the electricity (heat pumps, electric boilers, carbon capture) and the gas (lower heating value) used for process heat above 100 \u00b0C.",
+              "propertyNames": {
+                "enum": [
+                  "electricity",
+                  "gas"
+                ]
+              },
+              "type": "object"
             }
           }
         },
@@ -9442,6 +9455,19 @@
           "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
           "exclusiveMinimum": 0,
           "type": "number"
+        },
+        "network_charges": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Network charges in EUR/MWh on the electricity (heat pumps, electric boilers, carbon capture) and the gas (lower heating value) used for process heat above 100 \u00b0C.",
+          "propertyNames": {
+            "enum": [
+              "electricity",
+              "gas"
+            ]
+          },
+          "type": "object"
         }
       }
     },
@@ -15321,6 +15347,19 @@
               "description": "Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
               "exclusiveMinimum": 0,
               "type": "number"
+            },
+            "network_charges": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Network charges in EUR/MWh on the electricity (heat pumps, electric boilers, carbon capture) and the gas (lower heating value) used for process heat above 100 \u00b0C.",
+              "propertyNames": {
+                "enum": [
+                  "electricity",
+                  "gas"
+                ]
+              },
+              "type": "object"
             }
           }
         },

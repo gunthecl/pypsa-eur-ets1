@@ -567,6 +567,10 @@ class _IndustryHeatConfig(BaseModel):
         gt=0,
         description="Variable operation and maintenance cost of hydrogen boilers and firing as a multiple of the gas technology (default 10, a placeholder).",
     )
+    network_charges: dict[Literal["electricity", "gas"], float] = Field(
+        default_factory=lambda: {"electricity": 0.0, "gas": 0.0},
+        description="Network charges in EUR/MWh on the electricity (heat pumps, electric boilers, carbon capture) and the gas (lower heating value) used for process heat above 100 °C.",
+    )
 
 
 class _ShippingFleetConfig(BaseModel):

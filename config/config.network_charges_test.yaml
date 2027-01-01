@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Test: network charges on the electricity and gas for process heat above 100 °C.
+# EU27 averages for non-household consumers in 2025, network costs (NETC) without taxes and levies:
+# - electricity: Eurostat nrg_pc_205_c, 20,000-69,999 MWh/a: 23.5 EUR/MWh
+# - gas: Eurostat nrg_pc_203_c, 100,000-999,999 GJ/a: 1.2839 EUR/GJ (gross calorific value)
+#   x 3.6 x 1.11 = 5.13 EUR/MWh (net calorific value)
+sector:
+  industry_heat:
+    network_charges:
+      electricity: 23.5
+      gas: 5.13

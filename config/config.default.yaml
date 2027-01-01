@@ -1170,6 +1170,9 @@ sector:
       - hydrogen
     hydrogen_capital_cost_factor: 10.0
     hydrogen_vom_factor: 10.0
+    network_charges:
+      electricity: 0.0
+      gas: 0.0
   biomass_to_liquid: true
   biomass_to_liquid_cc: false
   electrobiofuels: true

@@ -2080,6 +2080,7 @@ def add_existing_industry_heat(
     costs: pd.DataFrame,
     spatial: SimpleNamespace,
     baseyear: int,
+    gas_network_charge: float = 0.0,
 ) -> None:
     """
     Existing industry process heat plants (sector.industry_heat): per node and
@@ -2119,6 +2120,8 @@ def add_existing_industry_heat(
             marginal_cost = costs.at[key, "VOM"] * efficiency
             if fuel == "solid biomass" and key == "direct firing solid fuels":
                 marginal_cost += costs.at["biomass boiler", "pelletizing cost"]
+            if fuel == "gas":
+                marginal_cost += gas_network_charge
             carrier = f"{band} industry {fuel}"
             if len(bus0) > 1:  # one fuel bus per node
                 bus0 = pd.Series(bus0, index=n.buses.location[bus0].values)
@@ -2344,6 +2347,7 @@ def main(
             costs,
             spatial,
             baseyear,
+            options["industry_heat"]["network_charges"]["gas"],
         )
 
     fixed = n.links.index[

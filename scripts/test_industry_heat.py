@@ -14,6 +14,7 @@ from scripts.add_existing_baseyear import (
     add_existing_industry_heat,
 )
 from scripts.build_industry_sector_ratios_endogenous import existing_heat_fuel_mix
+from scripts.prepare_sector_network import add_industry_heat
 
 FUEL_ROWS = ["solid", "liquid", "gas", "heat", "biomass", "waste", "other"]
 
@@ -110,7 +111,7 @@ def test_existing_plants_follow_the_fuel_mix(tmp_path):
         oil=SimpleNamespace(nodes=["EU oil"]),
     )
     add_existing_industry_heat(
-        n, tmp_path / "demand.csv", tmp_path / "mix.csv", costs(), spatial, 2025
+        n, tmp_path / "demand.csv", tmp_path / "mix.csv", costs(), spatial, 2025, 5.0
     )
     links = n.links
     heat = (links.p_nom * links.efficiency).groupby(links.carrier).sum()
@@ -119,6 +120,12 @@ def test_existing_plants_follow_the_fuel_mix(tmp_path):
     assert heat["heat500+ industry coal"] == pytest.approx(505)
     assert heat["heat500+ industry oil"] == pytest.approx(505)
     assert "heat100-200 industry solid biomass" not in heat
+    # the network charge is paid on gas only
+    running_cost = links.groupby("carrier").marginal_cost.first()
+    charge = (
+        running_cost["heat500+ industry gas"] - running_cost["heat500+ industry oil"]
+    )
+    assert charge == pytest.approx(5.0)
     assert links.carrier.value_counts()["heat500+ industry coal"] == (
         EXISTING_HEAT_VINTAGES
     )
@@ -127,3 +134,55 @@ def test_existing_plants_follow_the_fuel_mix(tmp_path):
     assert sorted(links.build_year.unique()) == [2003, 2007, 2013, 2017, 2023]
     # no new heat plants in the base year
     assert not links.p_nom_extendable.any()
+
+
+def test_network_charges_on_new_plants():
+    """Per MWh of the input: gas or electricity, with capture also its electricity."""
+
+    def marginal_cost(electricity, gas):
+        nodes = pd.Index(["DE"])
+        n = pypsa.Network()
+        table = costs().reindex(columns=[*costs().columns, "capital_cost", "lifetime"])
+        for tech in ["industrial heat pump high temperature", "electric boiler steam"]:
+            table.loc[tech, ["efficiency", "VOM"]] = [2.0, 1.0]
+        capture = {
+            "capture_rate": 0.9,
+            "electricity-input": 0.1,
+            "compression-electricity-input": 0.1,
+            "heat-input": 0.5,
+            "capital_cost": 1.0,
+        }
+        table = table.reindex(columns=table.columns.union(capture)).astype(float)
+        table.loc["biomass CHP capture", list(capture)] = list(capture.values())
+        technologies = ["gas", "hydrogen", "heat pump", "electric boiler"]
+        options = {
+            "industry_heat": {
+                "network_charges": {"electricity": electricity, "gas": gas},
+                "technologies": {"heat100-200": technologies},
+                "hydrogen_capital_cost_factor": 1.0,
+                "hydrogen_vom_factor": 1.0,
+                "min_part_load": 0.0,
+            },
+            "cc_capital_cost_factor": {"gas": 1.0},
+        }
+        spatial = SimpleNamespace(
+            biomass=SimpleNamespace(nodes=["EU solid biomass"]),
+            gas=SimpleNamespace(nodes=["EU gas"]),
+            co2=SimpleNamespace(nodes=["DE co2 stored"]),
+        )
+        demand = pd.DataFrame({"heat100-200": [1.0]}, index=nodes)
+        cc = {"solid_biomass_for_industry_cc": False, "gas_for_industry_cc": True}
+        add_industry_heat(n, nodes, demand, table, options, cc, spatial)
+        cost = n.links.set_index("carrier").marginal_cost
+        return cost.rename(lambda c: c.removeprefix("heat100-200 industry "))
+
+    charge = marginal_cost(20.0, 5.0) - marginal_cost(0.0, 0.0)
+    assert charge.to_dict() == pytest.approx(
+        {
+            "gas": 5.0,
+            "gas CC": 5.0 + 0.2 * 0.2 * 20.0,
+            "hydrogen": 0.0,
+            "heat pump": 20.0,
+            "electric boiler": 20.0,
+        }
+    )
