@@ -386,7 +386,7 @@ def collapse_grid_vintages(n: pypsa.Network) -> None:
     """
     Merge the transmission vintages of a perfect-foresight network
     (``<name>-<period>`` DC links, prepare_perfect_foresight.add_grid_vintages)
-    into one link per line or DC link with the summed capacity, without
+    into one link per line or DC link with the summed capacity and flow, without
     lifetime and build year - the form of a myopic transport-model solve,
     from which add_brownfield sets the next horizon's minimum grid.
     """
@@ -401,8 +401,16 @@ def collapse_grid_vintages(n: pypsa.Network) -> None:
     merged[capacities] = dc[capacities].groupby(base).sum()
     merged["lifetime"] = np.inf
     merged["build_year"] = 0
+    flows = {}
+    for port in ["p0", "p1"]:
+        flow = n.links_t[port]
+        flow = flow[flow.columns.intersection(dc.index)]
+        flows[port] = flow.T.groupby(base).sum().T
     n.remove("Link", dc.index)
     n.add("Link", merged.index, **merged)
+    for port, flow in flows.items():
+        n.links_t[port] = n.links_t[port].drop(columns=flow.columns, errors="ignore")
+        n.links_t[port] = n.links_t[port].join(flow)
 
 
 def fix_horizon_at_solution(

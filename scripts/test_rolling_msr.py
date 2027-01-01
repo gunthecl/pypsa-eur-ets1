@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
+import pypsa
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -637,6 +639,29 @@ def test_load_shedding(monkeypatch, tmp_path, driver, own):
         )
     assert len(overlays) == 1
     assert ("_lsr" in rr.run, "_lsr" in rr.seed_run) == (not own, not own)
+
+
+def test_grid_vintages_merge_with_their_flows():
+    """Committed networks keep the cross-border flows of the merged vintages."""
+    n = pypsa.Network(snapshots=range(2))
+    n.add("Bus", ["DE", "FR"])
+    vintages = {"1-2025": (2025, 10.0), "1-2030": (2030, 5.0)}
+    for name, (year, p_nom) in vintages.items():
+        n.add(
+            "Link", name, bus0="DE", bus1="FR", carrier="DC", build_year=year,
+            p_nom=p_nom, p_nom_opt=p_nom,
+        )  # fmt: skip
+    n.add("Link", "other", bus0="DE", bus1="FR", carrier="heat")
+    p0 = pd.DataFrame({"1-2025": [4.0, 0.0], "1-2030": [2.0, 1.0], "other": 7.0})
+    n.links_t.p0, n.links_t.p1 = p0, -p0
+
+    r.w.collapse_grid_vintages(n)
+
+    assert n.links.p_nom_opt["1"] == 15.0
+    assert set(n.links_t.p0) == {"1", "other"}
+    assert n.links_t.p0["1"].tolist() == [6.0, 1.0]
+    assert n.links_t.p1["1"].tolist() == [-6.0, -1.0]
+    assert n.links_t.p0["other"].tolist() == [7.0, 7.0]
 
 
 def test_run_folder_keeps_its_unnamed_options(monkeypatch, tmp_path):
